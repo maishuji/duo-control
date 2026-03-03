@@ -13,7 +13,6 @@ struct Cli {
 
 fn main() {
      let _cli = Cli::parse();
-    println!("Hello, world!");
     if let Some(device) = _cli.device {
         let output = serde_json::to_string(&rust_cli_tool::run_lsblk(&device)).unwrap();
          println!("Value: {}", output);

@@ -27,5 +27,5 @@ pub fn run_lsblk(device: &str) -> serde_json::Value {
             }
         }
     }
-    panic!("Device not found");
+    serde_json::json!({})
 }
