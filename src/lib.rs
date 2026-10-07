@@ -1,3 +1,5 @@
+pub mod backlight;
+
 use std::process::Command;
 
 fn run_command(command: &str) -> String {
