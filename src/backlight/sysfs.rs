@@ -68,6 +68,19 @@ pub fn read_trigger(directory: &Path) -> Result<TriggerState, TriggerReadError> 
         .ok_or(TriggerReadError::InvalidFormat)
 }
 
+/// Read the resolved parent driver name of an explicitly specified LED directory.
+///
+/// Driver names are evidence, not proof of keyboard identity or authorization.
+pub fn read_driver_name(directory: &Path) -> io::Result<String> {
+    let target = fs::canonicalize(directory.join("device/driver"))?;
+    target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "driver name is not UTF-8"))
+}
+
 /// List plausible keyboard LED names under a caller-provided LED class root.
 ///
 /// Names alone do not establish device identity or authorize selection.
