@@ -1,0 +1,15 @@
+# Project planning
+
+This directory describes the proposed evolution of the Rust practice project
+into a Debian-first ASUS ROG Zephyrus Duo keyboard-backlight application.
+These documents are proposals, not implemented functionality or a hardware
+compatibility guarantee.
+
+- [Product and implementation plan](zephyrus-duo-plan.md): scope, architecture,
+  hardware and security constraints, milestones, testing, and release gates.
+- [Recommended agent team](agent-team.md): architecture, TDD/validation, and
+  ASUS/Linux integration roles; optional GUI specialization; how to create
+  reusable profiles in `portable-agent-kit`.
+
+Start with the environment and read-only hardware discovery in phase 0. Do not
+begin privileged hardware writes or the GUI before their prerequisite gates.
