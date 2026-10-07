@@ -10,11 +10,11 @@ Install a Rust toolchain that supports edition 2024 (the current code has been t
 cargo test --locked
 ```
 
-The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has a read-only `devices` inventory command; it does not control brightness. `cargo run --locked -- --help` also documents the retained legacy `lsblk` option. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has read-only `devices` inventory and `status` commands; it does not control brightness. `cargo run --locked -- --help` also documents the retained legacy `lsblk` option. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
 
 ## Overview
 
-The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off and status behavior, and fixture-tested **read-only** LED candidate inventory (levels, trigger, and parent driver). The proposed `duo-kbd` commands, GUI, device-selection policy, and production write backend **do not exist yet**.
+The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off behavior, fixture-tested **read-only** LED candidate inventory, and a read-only `status` command that refuses zero or multiple candidates. Candidate identity remains unverified, and there is no production write backend.
 
 The first investigation targets one confirmed GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes**; it is not a compatibility claim for this laptop or the Zephyrus Duo family. Authorization, coexistence with the installed `asusd`, and an owner-approved hardware trial are required before production writes. See the [security and release gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate).
 
@@ -35,7 +35,16 @@ cargo run --locked -- devices
 cargo run --locked -- devices --json
 ```
 
-The command reads `/sys/class/leds` by default. Tests and diagnostics may point it at an explicit fixture root with `--sysfs-root PATH`; the command never writes or chooses a candidate. Missing and malformed candidate attributes appear as per-field errors; a missing root fails with a nonzero exit and a diagnostic on stderr. No candidates is a successful empty inventory. The CLI does not yet provide `status`, `on`, `off`, or brightness-setting commands. The legacy `--device <name>` practice `lsblk` lookup remains available for compatibility.
+The command reads `/sys/class/leds` by default. Tests and diagnostics may point it at an explicit fixture root with `--sysfs-root PATH`; the command never writes or chooses a candidate. Missing and malformed candidate attributes appear as per-field errors; a missing root fails with a nonzero exit and a diagnostic on stderr. No candidates is a successful empty inventory.
+
+Read status only when exactly one candidate exists:
+
+```sh
+cargo run --locked -- status
+cargo run --locked -- status --json
+```
+
+`status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The CLI does not provide `on`, `off`, or brightness-setting commands. The legacy `--device <name>` practice `lsblk` lookup remains available for compatibility.
 
 ## Development / Testing
 
