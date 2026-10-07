@@ -329,13 +329,15 @@ Read-only target inspection and pinned v6.1.12 source show that
 `xyz.ljones.Aura.Brightness` delegates to the daemon's kernel LED path. The
 installed D-Bus policy permits broad calls to the service for configured users
 (including the current account), rather than granting only brightness access;
-`asusd` also restores state during lifecycle handling. This may avoid a
-competing direct sysfs writer, but is not a narrow authorization boundary, and
-upstream labels Debian unsupported. Do not implement a writer yet: compare this
-broad interface with a narrowly scoped helper, including the helper's
-coexistence with the active daemon, then record a security decision. No setter
-was invoked and no hardware was written. See the
-[hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
+`asusd` also restores state during lifecycle handling. The sysfs brightness file
+is mode `0666` on a read-write `/sys`, so a helper would be bypassable unless a
+separate system permission-policy change restricts direct writes. This may avoid
+a competing direct sysfs writer, but is not a narrow authorization boundary,
+and upstream labels Debian unsupported. Do not implement a writer yet: compare
+this broad interface with a scoped helper plus an explicitly authorized
+permission-policy change, including coexistence with the active daemon, then
+record a security decision. No setter was invoked and no hardware was written.
+See the [hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
 Exit: explicit authorization policy, negative/security tests, reviewed privileged
 boundary, and owner approval for a bounded hardware trial. A root-only debug
