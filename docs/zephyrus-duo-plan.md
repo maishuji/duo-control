@@ -168,8 +168,9 @@ but production hardware integration remains future work:
 
 - `backlight/types`: device IDs, capabilities, state, bounded brightness.
 - `backlight/backend`: discovery, read, and authorized write contract.
-- `backlight/service`: on/off operations over a small backend trait are implemented
-  and fake-tested; device selection and production error mapping remain future work.
+- `backlight/service`: on/off and read-only native status operations over a small
+  backend trait are fake-tested; device selection and production error mapping
+  remain future work.
 - `backlight/sysfs`: read-only probing and carefully scoped kernel access.
 - `backlight/fake`: deterministic scenarios without a real laptop.
 - `backlight/dbus`: the selected production authorization/service adapter.
@@ -201,7 +202,8 @@ This is a simple, documented default, not a promise to restore a historical
 level. Remembering the last level across invocations can be a later feature
 with validated, atomic user-local state and a migration policy. The pure
 `BrightnessRange` target calculation and fake-backed service implement these
-on/off defaults; no frontend or production hardware backend calls them yet.
+on/off defaults and read-only status; no frontend or production hardware backend
+calls them yet.
 
 Specify stable JSON fields, human-readable output, and exit behavior before
 implementation: invalid input, unsupported/ambiguous hardware, denied access,

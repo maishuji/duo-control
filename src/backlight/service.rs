@@ -24,6 +24,15 @@ pub enum ServiceError<E> {
     Backend(E),
 }
 
+/// A validated native brightness observation and the selected device's maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BacklightStatus {
+    /// The observed native level; this does not establish visible illumination.
+    pub observed: BrightnessLevel,
+    /// The device-reported native maximum.
+    pub max: u32,
+}
+
 /// Applies the on/off contract to one selected backend and its reported range.
 pub struct BacklightService<B> {
     range: BrightnessRange,
@@ -36,6 +45,18 @@ impl<B: BacklightBackend> BacklightService<B> {
         Ok(Self {
             range: BrightnessRange::new(max)?,
             backend,
+        })
+    }
+
+    /// Read a validated native status without requesting a write.
+    pub fn status(&mut self) -> Result<BacklightStatus, ServiceError<B::Error>> {
+        let observed = self.backend.read_level().map_err(ServiceError::Backend)?;
+        Ok(BacklightStatus {
+            observed: self
+                .range
+                .validate(observed)
+                .map_err(ServiceError::InvalidLevel)?,
+            max: self.range.max(),
         })
     }
 

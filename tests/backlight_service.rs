@@ -122,6 +122,43 @@ fn write_denial_propagates_without_fallback_or_state_change() {
 }
 
 #[test]
+fn status_reports_observed_level_and_native_maximum_without_writing() {
+    for observed in [0, 2, 3] {
+        let mut service =
+            BacklightService::new(3, FakeBackend::at(observed)).expect("usable range");
+        let status = service.status().expect("read succeeds");
+        assert_eq!(status.observed.value(), observed);
+        assert_eq!(status.max, 3);
+        assert!(service.into_backend().writes.is_empty());
+    }
+}
+
+#[test]
+fn status_rejects_out_of_range_observation_without_writing() {
+    let mut service = BacklightService::new(3, FakeBackend::at(4)).expect("usable range");
+    assert_eq!(
+        service.status(),
+        Err(ServiceError::InvalidLevel(BrightnessError::OutOfRange {
+            requested: 4,
+            max: 3,
+        }))
+    );
+    assert!(service.into_backend().writes.is_empty());
+}
+
+#[test]
+fn status_propagates_read_failure_without_writing() {
+    let mut backend = FakeBackend::at(1);
+    backend.fail_read = true;
+    let mut service = BacklightService::new(3, backend).expect("usable range");
+    assert_eq!(
+        service.status(),
+        Err(ServiceError::Backend(FakeError::ReadFailed))
+    );
+    assert!(service.into_backend().writes.is_empty());
+}
+
+#[test]
 fn unusable_device_range_is_rejected_before_service_creation() {
     assert!(matches!(
         BacklightService::new(0, FakeBackend::at(0)),
