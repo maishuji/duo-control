@@ -1,3 +1,5 @@
+pub mod service;
+
 /// A native keyboard brightness range, inclusive from zero to the device maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrightnessRange {

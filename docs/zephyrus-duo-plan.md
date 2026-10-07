@@ -163,11 +163,13 @@ The two service routes are alternatives, not a requirement to build both.
 Use a read-only sysfs adapter for discovery/status and a fake adapter for all
 normal development tests. Frontends must not write sysfs directly.
 
-Suggested library modules, to create later:
+Suggested library modules; the service has a fake-backed core implementation,
+but production hardware integration remains future work:
 
 - `backlight/types`: device IDs, capabilities, state, bounded brightness.
 - `backlight/backend`: discovery, read, and authorized write contract.
-- `backlight/service`: selection, validation, on/off semantics, error mapping.
+- `backlight/service`: on/off operations over a small backend trait are implemented
+  and fake-tested; device selection and production error mapping remain future work.
 - `backlight/sysfs`: read-only probing and carefully scoped kernel access.
 - `backlight/fake`: deterministic scenarios without a real laptop.
 - `backlight/dbus`: the selected production authorization/service adapter.
@@ -198,8 +200,8 @@ nonzero level unchanged, or choosing the device maximum when currently off.
 This is a simple, documented default, not a promise to restore a historical
 level. Remembering the last level across invocations can be a later feature
 with validated, atomic user-local state and a migration policy. The pure
-`BrightnessRange` target calculation implements these on/off defaults; no
-frontend or hardware backend calls it yet.
+`BrightnessRange` target calculation and fake-backed service implement these
+on/off defaults; no frontend or production hardware backend calls them yet.
 
 Specify stable JSON fields, human-readable output, and exit behavior before
 implementation: invalid input, unsupported/ambiguous hardware, denied access,

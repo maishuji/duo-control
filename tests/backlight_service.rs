@@ -1,0 +1,130 @@
+use rust_cli_tool::backlight::service::{BacklightBackend, BacklightService, ServiceError};
+use rust_cli_tool::backlight::{BrightnessError, BrightnessLevel};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FakeError {
+    ReadFailed,
+    WriteDenied,
+}
+
+struct FakeBackend {
+    observed: u32,
+    writes: Vec<u32>,
+    fail_read: bool,
+    fail_write: bool,
+}
+
+impl FakeBackend {
+    fn at(observed: u32) -> Self {
+        Self {
+            observed,
+            writes: Vec::new(),
+            fail_read: false,
+            fail_write: false,
+        }
+    }
+}
+
+impl BacklightBackend for FakeBackend {
+    type Error = FakeError;
+
+    fn read_level(&mut self) -> Result<u32, Self::Error> {
+        if self.fail_read {
+            Err(FakeError::ReadFailed)
+        } else {
+            Ok(self.observed)
+        }
+    }
+
+    fn write_level(&mut self, level: BrightnessLevel) -> Result<(), Self::Error> {
+        if self.fail_write {
+            return Err(FakeError::WriteDenied);
+        }
+        self.writes.push(level.value());
+        self.observed = level.value();
+        Ok(())
+    }
+}
+
+#[test]
+fn on_from_off_writes_device_maximum_only_once() {
+    let mut service = BacklightService::new(3, FakeBackend::at(0)).expect("usable range");
+    service.on().expect("write succeeds");
+    service.on().expect("repeated on needs no write");
+
+    let backend = service.into_backend();
+    assert_eq!(backend.writes, [3]);
+    assert_eq!(backend.observed, 3);
+}
+
+#[test]
+fn on_preserves_a_nonzero_observed_level_without_writing() {
+    let mut service = BacklightService::new(3, FakeBackend::at(2)).expect("usable range");
+    service.on().expect("already lit");
+
+    let backend = service.into_backend();
+    assert!(backend.writes.is_empty());
+    assert_eq!(backend.observed, 2);
+}
+
+#[test]
+fn off_writes_zero_only_when_needed() {
+    let mut service = BacklightService::new(1, FakeBackend::at(1)).expect("usable range");
+    service.off().expect("write succeeds");
+    service.off().expect("repeated off needs no write");
+
+    let backend = service.into_backend();
+    assert_eq!(backend.writes, [0]);
+    assert_eq!(backend.observed, 0);
+}
+
+#[test]
+fn invalid_observed_level_prevents_on_and_off_writes() {
+    let mut on = BacklightService::new(3, FakeBackend::at(4)).expect("usable range");
+    let mut off = BacklightService::new(3, FakeBackend::at(4)).expect("usable range");
+    let expected = ServiceError::InvalidLevel(BrightnessError::OutOfRange {
+        requested: 4,
+        max: 3,
+    });
+
+    assert_eq!(on.on(), Err(expected));
+    assert_eq!(off.off(), Err(expected));
+    assert!(on.into_backend().writes.is_empty());
+    assert!(off.into_backend().writes.is_empty());
+}
+
+#[test]
+fn read_failure_propagates_without_a_write() {
+    let mut backend = FakeBackend::at(0);
+    backend.fail_read = true;
+    let mut service = BacklightService::new(3, backend).expect("usable range");
+
+    assert_eq!(
+        service.on(),
+        Err(ServiceError::Backend(FakeError::ReadFailed))
+    );
+    assert!(service.into_backend().writes.is_empty());
+}
+
+#[test]
+fn write_denial_propagates_without_fallback_or_state_change() {
+    let mut backend = FakeBackend::at(0);
+    backend.fail_write = true;
+    let mut service = BacklightService::new(3, backend).expect("usable range");
+
+    assert_eq!(
+        service.on(),
+        Err(ServiceError::Backend(FakeError::WriteDenied))
+    );
+    let backend = service.into_backend();
+    assert!(backend.writes.is_empty());
+    assert_eq!(backend.observed, 0);
+}
+
+#[test]
+fn unusable_device_range_is_rejected_before_service_creation() {
+    assert!(matches!(
+        BacklightService::new(0, FakeBackend::at(0)),
+        Err(BrightnessError::UnsupportedRange)
+    ));
+}
