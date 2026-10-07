@@ -1,4 +1,5 @@
 pub mod service;
+pub mod sysfs;
 
 /// A native keyboard brightness range, inclusive from zero to the device maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
