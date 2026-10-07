@@ -35,6 +35,62 @@ fn binary_keyboard_accepts_off_and_on_only() {
 }
 
 #[test]
+fn on_selects_maximum_when_currently_off_without_remembering_a_level() {
+    for max in [1, 3, u32::MAX] {
+        let range = BrightnessRange::new(max).expect("positive max must be usable");
+        let target = range
+            .target_for_on(0)
+            .expect("off is a valid observed level");
+        assert_eq!(target.value(), max);
+        assert_eq!(
+            range
+                .target_for_on(target.value())
+                .expect("on again must be valid"),
+            target
+        );
+    }
+}
+
+#[test]
+fn on_preserves_a_nonzero_observed_level() {
+    let range = BrightnessRange::new(3).expect("positive max must be usable");
+    assert_eq!(
+        range
+            .target_for_on(2)
+            .expect("valid observed level")
+            .value(),
+        2
+    );
+    assert_eq!(
+        range
+            .target_for_on(3)
+            .expect("valid observed level")
+            .value(),
+        3
+    );
+}
+
+#[test]
+fn on_refuses_out_of_range_observed_state() {
+    let range = BrightnessRange::new(3).expect("positive max must be usable");
+    assert_eq!(
+        range.target_for_on(4),
+        Err(BrightnessError::OutOfRange {
+            requested: 4,
+            max: 3,
+        })
+    );
+}
+
+#[test]
+fn off_always_targets_zero() {
+    for max in [1, 3, u32::MAX] {
+        let range = BrightnessRange::new(max).expect("positive max must be usable");
+        assert_eq!(range.target_for_off().value(), 0);
+    }
+}
+
+#[test]
 fn zero_maximum_is_not_a_usable_keyboard_range() {
     assert_eq!(
         BrightnessRange::new(0),
