@@ -33,8 +33,8 @@ feature is reliable.
 ## 2. What this repository currently contains
 
 - [`Cargo.toml`](../Cargo.toml): one Rust 2024 package, `rust-cli-tool`, with
-  `clap` derive and `serde_json` dependencies. The product/binary name has not
-  been migrated.
+  `clap` derive, `serde_json`, and `zbus` dependencies. The product/binary name
+  has not been migrated.
 - [`src/main.rs`](../src/main.rs): `devices` provides read-only candidate
   inventory in text or JSON, with an injectable sysfs root for fixtures. The
   `status` command reports evidence only when exactly one candidate exists and
@@ -47,7 +47,12 @@ feature is reliable.
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
   `BacklightBackend` contract and on/off/status operations. Backend acceptance
-  is not proof of visible illumination; there is no production writer.
+  is not proof of visible illumination.
+- [`src/backlight/asusd.rs`](../src/backlight/asusd.rs): an unvalidated Aura
+  D-Bus backend derives the object path from the selected LED's ASUS USB parent,
+  validates contiguous advertised levels, and refuses writes unless the trigger
+  read says `none`. Its injected transport is fake-tested; no CLI command invokes
+  it, and trigger checking is a non-atomic snapshot, not a concurrency guarantee.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -192,7 +197,8 @@ but production hardware integration remains future work:
   Full device identity, selection, trigger-coexistence policy, and production
   access remain future work.
 - `backlight/fake`: deterministic scenarios without a real laptop.
-- `backlight/dbus`: the selected production authorization/service adapter.
+- `backlight/asusd`: the prototype daemon adapter; authorization, trigger race,
+  backend selection, and hardware acceptance remain open.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
@@ -333,11 +339,15 @@ installed D-Bus policy permits broad calls to the service for configured users
 is mode `0666` on a read-write `/sys`, so a helper would be bypassable unless a
 separate system permission-policy change restricts direct writes. This may avoid
 a competing direct sysfs writer, but is not a narrow authorization boundary,
-and upstream labels Debian unsupported. Do not implement a writer yet: compare
-this broad interface with a scoped helper plus an explicitly authorized
-permission-policy change, including coexistence with the active daemon, then
-record a security decision. No setter was invoked and no hardware was written.
-See the [hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
+and upstream labels Debian unsupported. A library adapter now prototypes this
+route with a fake transport; it is not wired to the CLI, and fake tests do not
+validate D-Bus permissions or hardware behavior. Its trigger recheck is not
+atomic, so the race with concurrent privileged changes remains unresolved.
+Before exposing a write command, compare this broad interface with a scoped
+helper plus an explicitly authorized permission-policy change, including
+coexistence with the active daemon, then record a security decision. No setter
+was invoked and no hardware was written. See the
+[hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
 Exit: explicit authorization policy, negative/security tests, reviewed privileged
 boundary, and owner approval for a bounded hardware trial. A root-only debug

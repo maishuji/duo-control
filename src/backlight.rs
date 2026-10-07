@@ -1,3 +1,4 @@
+pub mod asusd;
 pub mod service;
 pub mod sysfs;
 
