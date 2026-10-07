@@ -20,6 +20,54 @@ pub enum LedReadError {
     InvalidLevel(BrightnessError),
 }
 
+/// Observed LED trigger attribute state. Missing is not the same as selected none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TriggerState {
+    /// No trigger attribute was present for an existing LED directory.
+    Missing,
+    /// The name selected by the trigger attribute, including the literal none.
+    Active(String),
+}
+
+/// Failure to inspect an LED trigger attribute.
+#[derive(Debug)]
+pub enum TriggerReadError {
+    /// Reading the LED directory or its trigger attribute failed.
+    Io(io::Error),
+    /// The attribute did not contain exactly one bracketed selection.
+    InvalidFormat,
+}
+
+/// Read the active trigger of an explicitly specified LED directory without writing.
+///
+/// This snapshot does not reserve the trigger or establish a safe write policy.
+pub fn read_trigger(directory: &Path) -> Result<TriggerState, TriggerReadError> {
+    let contents = match fs::read_to_string(directory.join("trigger")) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::metadata(directory).map_err(TriggerReadError::Io)?;
+            return Ok(TriggerState::Missing);
+        }
+        Err(error) => return Err(TriggerReadError::Io(error)),
+    };
+    let mut active = None;
+    for token in contents.split_whitespace() {
+        if token.contains(['[', ']']) {
+            let name = token
+                .strip_prefix('[')
+                .and_then(|token| token.strip_suffix(']'))
+                .filter(|name| !name.is_empty())
+                .ok_or(TriggerReadError::InvalidFormat)?;
+            if active.replace(name).is_some() {
+                return Err(TriggerReadError::InvalidFormat);
+            }
+        }
+    }
+    active
+        .map(|name| TriggerState::Active(name.to_owned()))
+        .ok_or(TriggerReadError::InvalidFormat)
+}
+
 /// List plausible keyboard LED names under a caller-provided LED class root.
 ///
 /// Names alone do not establish device identity or authorize selection.
