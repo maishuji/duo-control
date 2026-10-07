@@ -16,8 +16,10 @@ For the first release:
 - Run CLI and GUI without root; authorize only the narrow hardware write.
 - Provide Debian packages and an honest, configuration-specific support matrix.
 
-Start with one owner's exact laptop configuration on Debian 13 amd64, subject
-to confirmation. Expand to other Duo models only after separate validation.
+Start with the owner's confirmed GX650RX on Debian 12 amd64; see the
+[read-only Phase 0 inventory](hardware-inventory.md). This is not a claim of
+validated write support. Treat Debian 13 compatibility as a separate release
+gate, and expand to other Duo models only after separate validation.
 
 **Not in the MVP:** RGB colors/effects, per-key lighting, boot/sleep lighting
 policy, automatic startup/resume reapplication, idle timeouts, fan profiles,
@@ -31,13 +33,16 @@ feature is reliable.
   `clap` derive and `serde_json` dependencies.
 - [`src/main.rs`](../src/main.rs): a CLI wrapper around `lsblk`, not keyboard
   control.
-- [`src/lib.rs`](../src/lib.rs): subprocess execution and block-device JSON
-  lookup; production `unwrap()` calls and weak error reporting are not a suitable
-  hardware-backend pattern.
-- [`tests/test_main.rs`](../tests/test_main.rs): a placeholder with no tests.
+- [`src/lib.rs`](../src/lib.rs): retains subprocess execution and block-device
+  JSON lookup; production `unwrap()` calls and weak error reporting are not a
+  suitable hardware-backend pattern. The separate
+  [`src/backlight.rs`](../src/backlight.rs) now validates native brightness bounds.
+- [`tests/backlight_levels.rs`](../tests/backlight_levels.rs): deterministic
+  range tests; [`tests/test_main.rs`](../tests/test_main.rs) remains a placeholder.
 - [`README.md`](../README.md): course/template documentation.
-- [Current CI](../.github/workflows/main.yml): builds on Ubuntu; it does not
-  currently run tests or validate Debian, a GUI, or hardware behavior.
+- [Current CI](../.github/workflows/main.yml): uses stable Rust for a locked
+  build and test on Ubuntu PRs; it does not validate Debian, a GUI, or hardware
+  behavior, and its updated workflow has not run in CI yet.
 - [License](../LICENSE): MIT with the original template attribution. Preserve
   required notices when updating project branding.
 
@@ -46,10 +51,14 @@ Do not reuse the `lsblk` subprocess wrapper as a keyboard-control abstraction.
 Retire the practice feature in a dedicated, explicitly agreed migration step;
 do not silently delete it or rewrite history.
 
-Baseline attempt: `cargo test --locked --offline` was blocked before compilation
-because the available Cargo 1.65.0/Rust 1.63.0 toolchain cannot parse edition 2024.
-Rust 1.85 or newer is required for that edition; the eventual dependency set may
-require a newer minimum. No passing test baseline is claimed.
+Local validation: this Zed command environment defaults to Debian's Cargo
+1.65.0/Rust 1.63.0, which cannot parse edition 2024. With the user-local rustup
+stable toolchain (Cargo/Rust 1.99) first on a temporary `PATH`, the initial
+`cargo test --locked` baseline passed with zero tests after fetching missing
+locked crates. The first brightness-range slice now passes four tests with the
+same command. Rust 1.85 or newer is required for edition 2024; a tested
+minimum for the current dependency set remains to be established. Formatting
+still fails in the pre-existing `src/main.rs` indentation; CI has not run.
 
 ## 3. Recommended technical direction
 
