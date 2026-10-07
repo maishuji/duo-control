@@ -171,9 +171,9 @@ but production hardware integration remains future work:
 - `backlight/service`: on/off and read-only native status operations over a small
   backend trait are fake-tested; device selection and production error mapping
   remain future work.
-- `backlight/sysfs`: fixture-tested read-only LED attribute reading and
-  enumeration of plausible keyboard LED names exist; device identity,
-  selection, trigger inspection, and production access remain future work.
+- `backlight/sysfs`: fixture-tested read-only native level and trigger inspection
+  plus plausible LED-name enumeration exist; device identity, selection,
+  trigger-coexistence policy, and production access remain future work.
 - `backlight/fake`: deterministic scenarios without a real laptop.
 - `backlight/dbus`: the selected production authorization/service adapter.
 
