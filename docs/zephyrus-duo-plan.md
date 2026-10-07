@@ -1,7 +1,9 @@
 # Debian-first Zephyrus Duo keyboard-backlight application
 
-Status: proposed plan, 2026-10-06. No hardware support has been validated and no
-application changes are implemented by this document.
+Status: living plan (begun 2026-10-06). The library now has a fake-backed core
+and fixture-backed, read-only LED candidate inventory. The shipped binary remains
+the `lsblk` practice CLI; no keyboard-control CLI, GUI, authorized production
+write backend, or visible hardware response has been validated.
 
 ## 1. Goal and first-release scope
 
@@ -30,19 +32,24 @@ feature is reliable.
 ## 2. What this repository currently contains
 
 - [`Cargo.toml`](../Cargo.toml): one Rust 2024 package, `rust-cli-tool`, with
-  `clap` derive and `serde_json` dependencies.
-- [`src/main.rs`](../src/main.rs): a CLI wrapper around `lsblk`, not keyboard
-  control.
-- [`src/lib.rs`](../src/lib.rs): retains subprocess execution and block-device
-  JSON lookup; production `unwrap()` calls and weak error reporting are not a
-  suitable hardware-backend pattern. The separate
-  [`src/backlight.rs`](../src/backlight.rs) now validates native brightness bounds.
-- [`tests/backlight_levels.rs`](../tests/backlight_levels.rs): deterministic
-  range tests; [`tests/test_main.rs`](../tests/test_main.rs) remains a placeholder.
-- [`README.md`](../README.md): course/template documentation.
-- [Current CI](../.github/workflows/main.yml): uses stable Rust for a locked
-  build and test on Ubuntu PRs; it does not validate Debian, a GUI, or hardware
-  behavior, and its updated workflow has not run in CI yet.
+  `clap` derive and `serde_json` dependencies. The product/binary name has not
+  been migrated.
+- [`src/main.rs`](../src/main.rs) and [`src/lib.rs`](../src/lib.rs): the existing
+  `lsblk` practice CLI. Its production `unwrap()` calls and weak error reporting
+  are not a hardware-backend pattern; it does not invoke keyboard code.
+- [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
+  levels, and pure on/off target calculations.
+- [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
+  `BacklightBackend` contract and on/off/status operations. Backend acceptance
+  is not proof of visible illumination; there is no production writer.
+- [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
+  enumeration and per-candidate level, trigger, and parent-driver observations.
+  An inventory preserves independent failures but does not verify device
+  identity, resolve ambiguity, or select a device for writes. Tests in
+  [`tests/`](../tests) use fakes and fixtures, never live `/sys` writes.
+- [`README.md`](../README.md): current development quickstart and maturity
+  limits. [Current CI](../.github/workflows/main.yml) uses stable Rust for a
+  locked build and test on Ubuntu PRs, not Debian or hardware validation.
 - [License](../LICENSE): MIT with the original template attribution. Preserve
   required notices when updating project branding.
 
@@ -53,12 +60,12 @@ do not silently delete it or rewrite history.
 
 Local validation: this Zed command environment defaults to Debian's Cargo
 1.65.0/Rust 1.63.0, which cannot parse edition 2024. With the user-local rustup
-stable toolchain (Cargo/Rust 1.99) first on a temporary `PATH`, the initial
-`cargo test --locked` baseline passed with zero tests after fetching missing
-locked crates. The first brightness-range slice now passes four tests with the
-same command. Rust 1.85 or newer is required for edition 2024; a tested
-minimum for the current dependency set remains to be established. Formatting
-still fails in the pre-existing `src/main.rs` indentation; CI has not run.
+Cargo/Rust 1.99 first on `PATH`, `cargo test --locked` passed 34 tests after the
+read-only inventory slice; `cargo clippy --all-targets --locked -- -D warnings`
+and targeted Rust formatting checks passed. Rust 1.85 or newer is required for
+edition 2024; a tested minimum for this dependency set remains to be
+established. Project-wide `cargo fmt --check` still fails on pre-existing
+practice-code formatting; the CI workflow has not been verified on a runner.
 
 ## 3. Recommended technical direction
 
@@ -350,8 +357,9 @@ to demonstrate the red phase.
 Plan CI gates for `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 and `cargo test --locked`, with separate CLI-only and GUI/target-Debian jobs.
 Adapt commands to the features chosen later and install GUI system dependencies
-only in GUI jobs. Current formatting/lint debt needs its own assessed baseline;
-these gates are not claimed to pass today. Add a declared minimum-toolchain job.
+only in GUI jobs. Current legacy formatting debt blocks project-wide fmt;
+Clippy and tests have passed locally, but are not yet CI gates. Add a declared
+minimum-toolchain job.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs

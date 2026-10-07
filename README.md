@@ -1,62 +1,51 @@
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://github.com/codespaces/new?hide_repo_select=true&ref=main&repo=665539593)
+# Zephyrus Duo keyboard backlight — Rust prototype
 
-# Rust template
+A Debian-first Rust project working toward safe keyboard-backlight status and control on an ASUS ROG Zephyrus Duo. The package and executable are still named `rust-cli-tool` while the product name and migration are undecided.
 
-_This template repository is part of a 4-week Rust course, [start on week 1 here](https://github.com/alfredodeza/rust-setup) if you want to learn more about Rust!_
+## Getting Started
 
-This Rust template is meant to help you get quickly started with a new project. It is [Codespaces enabled](https://docs.github.com/en/codespaces/overview) and it is pre-configured with useful extensions like the [Rust Analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer&WT.mc_id=academic-0000-alfredodeza) and [GitHub Copilot](https://docs.github.com/en/copilot/quickstart)
+Install a Rust toolchain that supports edition 2024 (the current code has been tested with Rust 1.99). From the repository root, run:
 
-This repository is configured as a GitHub Template, so that you can start fresh with a new repository without carrying the history and commits of this repository. To get started you can click on the "Use this template" green button, or follow this [link directly](https://github.com/alfredodeza/rust-template/generate)
-
-This is the Rust template used as part of the [Rust Bootcamp](https://s.deza.pe/zjo). There are 4 weeks in total:
-
-- [week 1](https://github.com/alfredodeza/rust-setup) 
-- [week 2](https://github.com/alfredodeza/rust-fundamentals)
-- [week 3](https://github.com/alfredodeza/rust-structs-types-enums/)
-- [week 4](https://github.com/alfredodeza/applied-rust)
-- [Rust Template](https://github.com/alfredodeza/rust-template) 👈 You are here!
-  
-
-🚀 **Watch the Video course**
-
-[![O'Reilly](https://learning.oreilly.com/covers/urn:orm:video:28080717VIDEOPAIML/400w/)](https://s.deza.pe/zjo "Rust Bootcamp")
-
-## Get started
-
-To get started with this template, once you've [generated the repository](https://github.com/alfredodeza/rust-template/generate), run the following `cargo` command (replace my-project with the name of your project):
-
-```bash
-cargo init --name my-project .
+```sh
+cargo test --locked
 ```
 
-This will initialize the project with the name you provided. You can now start editing the `src/main.rs` file and start building your project.
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. For the current executable, `cargo run --locked -- --help` shows the **legacy `lsblk` practice CLI**, not keyboard controls. See [Development / Testing](#development--testing) for toolchain notes and the [implementation plan](docs/zephyrus-duo-plan.md) for what comes next.
 
-## Make changes
+## Overview
 
-Make changes to this repository so that it reflects your own project. Start by updating the license which is currently set to MIT. You can do this by editing the `LICENSE` file. You can also update the `README.md` file to reflect a descriptiton of your own project.
+The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off and status behavior, and fixture-tested **read-only** LED candidate inventory (levels, trigger, and parent driver). The proposed `duo-kbd` commands, GUI, device-selection policy, and production write backend **do not exist yet**.
 
-## GitHub Actions
+The first investigation targets one confirmed GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes**; it is not a compatibility claim for this laptop or the Zephyrus Duo family. Authorization, coexistence with the installed `asusd`, and an owner-approved hardware trial are required before production writes. See the [security and release gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate).
 
-This template comes with a GitHub Actions workflow that will run on every push to the repository. The workflow will run `cargo build` and `cargo test` to make sure that your project builds and that all tests pass. You can find the workflow file in `.github/workflows/rust.yml`
+## Installation
 
-## GitHub Codespaces
+There is no end-user keyboard-backlight application or Debian package to install yet. To build the development prototype, use a Rust edition-2024-compatible toolchain and run `cargo build --locked` in this checkout. This builds the legacy executable and the developing library; it does **not** install a keyboard controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
 
-This template is [Codespaces enabled](https://docs.github.com/en/codespaces/overview). This means that you can start a new Codespace from this repository and start working on your project right away. To do this, click on the green "Code" button and select "Open with Codespaces". This will start a new Codespace for you and you can start editing the `src/main.rs` file right away.
+## Usage
 
-## Resources
+```sh
+cargo run --locked -- --help
+```
 
-This template repository is part of a 4-week Rust course, [start on week 1 here](https://github.com/alfredodeza/rust-setup) if you want to learn more about Rust!
+This displays the existing `rust-cli-tool` help for a practice `lsblk --device` wrapper. Do not use it expecting keyboard status, on/off, or brightness commands. The proposed command shapes and their safety gates are documented in the [CLI contract proposal](docs/zephyrus-duo-plan.md#cli-contract-proposal); they are **not available** in the binary. Read-only inventory functions currently exist as a library API, exercised by [fixture tests](tests/led_inventory.rs), not a CLI command.
 
-**O'Reilly Courses**
+## Development / Testing
 
-- [DevOps command-line tools in Python and Rust](https://learning.oreilly.com/videos/devops-command-line-tools/28037639VIDEOPAIML/)
+```sh
+cargo build --locked
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
+```
 
-**Coursera Courses**
+Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. The project-wide `cargo fmt --check` still reports pre-existing formatting in the practice code; check formatting of files you modify with `rustfmt --edition 2024 --check <files>` until the legacy code is migrated. CI currently runs only a locked build and tests on Ubuntu pull requests, not Debian, GUI, or hardware checks.
 
-- [MLOps Machine Learning Operations Specialization](https://www.coursera.org/specializations/mlops-machine-learning-duke)
-- [Linux and Bash for Data Engineering](https://www.coursera.org/learn/linux-and-bash-for-data-engineering-duke)
-- [Open Source Platforms for MLOps](https://www.coursera.org/learn/open-source-platforms-duke)
-- [Python Essentials for MLOps](https://www.coursera.org/learn/python-essentials-mlops-duke)
-- [Web Applications and Command-Line tools for Data Engineering](https://www.coursera.org/learn/web-app-command-line-tools-for-data-engineering-duke)
-- [Python and Pandas for Data Engineering](https://www.coursera.org/learn/python-and-pandas-for-data-engineering-duke)
-- [Scripting with Python and SQL for Data Engineering](https://www.coursera.org/learn/scripting-with-python-sql-for-data-engineering-duke)
+Tests are fixture/fake-backed and require no ASUS device or root. Passing tests **do not** verify visible illumination, daemon compatibility, or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
+
+## Contributing
+
+Report issues or propose small changes with the exact model, OS/kernel, and command or test result where relevant; omit serial numbers, UUIDs, and private logs. Read the [implementation plan](docs/zephyrus-duo-plan.md) before proposing hardware access or a competing writer. No separate contributing policy has been adopted.
+
+## License
+
+[MIT License](LICENSE). The original template copyright and notice are retained in that file.
