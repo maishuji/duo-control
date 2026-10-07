@@ -323,6 +323,14 @@ minimal helper. Write an architecture decision record explaining the selection,
 Debian availability, permissions, coexistence, and maintenance cost. Test with
 fake services and a disposable D-Bus environment first.
 
+Read-only target inspection found the running `xyz.ljones.Asusd` service and an
+`xyz.ljones.Aura` interface with brightness `2` and supported values `0..=3`;
+introspection marks some properties writable. This does not identify a safe
+writer or establish authorization. Before an ADR, verify the exact installed
+`asusd` version against its API documentation and determine write authorization
+and coexistence without invoking mutating calls. See the
+[hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
+
 Exit: explicit authorization policy, negative/security tests, reviewed privileged
 boundary, and owner approval for a bounded hardware trial. A root-only debug
 prototype is not a releasable design.
