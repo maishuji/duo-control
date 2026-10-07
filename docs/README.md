@@ -1,6 +1,6 @@
 # Documentation
 
-This project is moving from a Rust `lsblk` practice CLI toward a Debian-first Zephyrus Duo keyboard-backlight application. The library has fake-backed behavior and fixture-tested read-only discovery, but there is no keyboard-control CLI, GUI, selected production writer, or validated hardware-write support. Start with the [project README](../README.md) for safe build and test instructions.
+This project is moving from a Rust `lsblk` practice CLI toward a Debian-first Zephyrus Duo keyboard-backlight application. The binary now offers read-only `devices` inventory alongside the legacy `--device` lookup. The library has fake-backed behavior and fixture-tested discovery, but there is no brightness-control CLI, GUI, selected production writer, or validated hardware-write support. Start with the [project README](../README.md) for safe build and usage instructions.
 
 ## Reading paths
 

@@ -10,7 +10,7 @@ Install a Rust toolchain that supports edition 2024 (the current code has been t
 cargo test --locked
 ```
 
-The tests use in-memory fakes and repository fixtures; they do not write to hardware. For the current executable, `cargo run --locked -- --help` shows the **legacy `lsblk` practice CLI**, not keyboard controls. See [Development / Testing](#development--testing) for toolchain notes and the [implementation plan](docs/zephyrus-duo-plan.md) for what comes next.
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has a read-only `devices` inventory command; it does not control brightness. `cargo run --locked -- --help` also documents the retained legacy `lsblk` option. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
 
 ## Overview
 
@@ -28,7 +28,14 @@ There is no end-user keyboard-backlight application or Debian package to install
 cargo run --locked -- --help
 ```
 
-This displays the existing `rust-cli-tool` help for a practice `lsblk --device` wrapper. Do not use it expecting keyboard status, on/off, or brightness commands. The proposed command shapes and their safety gates are documented in the [CLI contract proposal](docs/zephyrus-duo-plan.md#cli-contract-proposal); they are **not available** in the binary. Read-only inventory functions currently exist as a library API, exercised by [fixture tests](tests/led_inventory.rs), not a CLI command.
+List read-only keyboard LED candidates and their independently collected driver, brightness, and trigger evidence:
+
+```sh
+cargo run --locked -- devices
+cargo run --locked -- devices --json
+```
+
+The command reads `/sys/class/leds` by default. Tests and diagnostics may point it at an explicit fixture root with `--sysfs-root PATH`; the command never writes or chooses a candidate. Missing and malformed candidate attributes appear as per-field errors; a missing root fails with a nonzero exit and a diagnostic on stderr. No candidates is a successful empty inventory. The CLI does not yet provide `status`, `on`, `off`, or brightness-setting commands. The legacy `--device <name>` practice `lsblk` lookup remains available for compatibility.
 
 ## Development / Testing
 

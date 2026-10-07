@@ -34,9 +34,12 @@ feature is reliable.
 - [`Cargo.toml`](../Cargo.toml): one Rust 2024 package, `rust-cli-tool`, with
   `clap` derive and `serde_json` dependencies. The product/binary name has not
   been migrated.
-- [`src/main.rs`](../src/main.rs) and [`src/lib.rs`](../src/lib.rs): the existing
-  `lsblk` practice CLI. Its production `unwrap()` calls and weak error reporting
-  are not a hardware-backend pattern; it does not invoke keyboard code.
+- [`src/main.rs`](../src/main.rs): `devices` provides read-only candidate
+  inventory in text or JSON, with an injectable sysfs root for fixtures. It
+  does not select a candidate or modify hardware. The legacy `--device` `lsblk`
+  lookup remains available; [`src/lib.rs`](../src/lib.rs) still contains its
+  production `unwrap()` calls and weak error reporting, which are not a
+  hardware-backend pattern.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
@@ -60,9 +63,9 @@ do not silently delete it or rewrite history.
 
 Local validation: this Zed command environment defaults to Debian's Cargo
 1.65.0/Rust 1.63.0, which cannot parse edition 2024. With the user-local rustup
-Cargo/Rust 1.99 first on `PATH`, `cargo test --locked` passed 34 tests after the
-read-only inventory slice; `cargo clippy --all-targets --locked -- -D warnings`
-and targeted Rust formatting checks passed. Rust 1.85 or newer is required for
+Cargo/Rust 1.99 first on `PATH`, `cargo test --locked` passed 40 tests after
+the read-only inventory CLI slice; Clippy with warnings denied and targeted Rust
+formatting checks passed. Rust 1.85 or newer is required for
 edition 2024; a tested minimum for this dependency set remains to be
 established. Project-wide `cargo fmt --check` still fails on pre-existing
 practice-code formatting; the CI workflow has not been verified on a runner.
@@ -201,8 +204,11 @@ duo-kbd on
 duo-kbd brightness set 2
 ```
 
-These are proposed commands, not commands available today. Add `--device <id>`
-for explicit selection; if multiple plausible devices exist, do not guess.
+`devices` and `devices --json` are implemented as read-only candidate inventory
+commands. `--sysfs-root <path>` defaults to `/sys/class/leds` and allows an
+explicit fixture root for testing. The remaining commands below are proposals,
+not available functionality. A future status command must define explicit
+selection and reject ambiguity; inventory names alone do not verify identity.
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
 
@@ -215,9 +221,11 @@ with validated, atomic user-local state and a migration policy. The pure
 on/off defaults and read-only status; no frontend or production hardware backend
 calls them yet.
 
-Specify stable JSON fields, human-readable output, and exit behavior before
-implementation: invalid input, unsupported/ambiguous hardware, denied access,
-and I/O/service failure must be distinguishable. Keep diagnostics on stderr.
+The `devices --json` inventory currently distinguishes successful, missing,
+and failed driver/level/trigger observations; root-level read errors go to
+stderr with a failure exit. Before adding status/control commands, specify their
+stable JSON fields and exit behavior for invalid input, unsupported/ambiguous
+hardware, denied access, and I/O/service failure. Keep diagnostics on stderr.
 
 ### GUI contract proposal
 
@@ -288,9 +296,13 @@ no ASUS hardware, desktop libraries, or root privileges.
 
 ### Phase 2 — Ship read-only discovery and status
 
-Implement fixture-driven sysfs discovery and CLI `devices`/`status`. Reject
-ambiguous devices and unsupported ranges. Replace the practice feature only in
-the agreed migration step, including its README/help update.
+- [x] Fixture-backed LED name, level, trigger, and parent-driver inventory.
+- [x] Read-only `devices` CLI in text and JSON, with fixture-root override and
+  per-candidate errors; it does not select a device.
+- [ ] Define device identity, explicit selection, and ambiguity handling before
+  adding selected-device `status`.
+- [ ] Replace the practice feature only in an agreed migration step, including
+  its README/help update.
 
 Exit: useful status on the target laptop and harmless, understandable behavior
 in containers, VMs, and unsupported machines. No hardware writes yet.
