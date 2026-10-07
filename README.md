@@ -14,7 +14,7 @@ The tests use in-memory fakes and repository fixtures; they do not write to hard
 
 ## Overview
 
-The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off behavior, fixture-tested **read-only** LED candidate inventory, and a read-only `status` command that refuses zero or multiple candidates. Candidate identity remains unverified, and there is no production write backend.
+The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off behavior, fixture-tested **read-only** LED inventory, a read-only `status` command that refuses zero or multiple candidates, and an unvalidated library adapter for the installed `asusd` Aura brightness property. Candidate identity remains unverified; no CLI command invokes the adapter, and no hardware write has been tested.
 
 The first investigation targets one confirmed GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes**; it is not a compatibility claim for this laptop or the Zephyrus Duo family. Authorization, coexistence with the installed `asusd`, and an owner-approved hardware trial are required before production writes. See the [security and release gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate).
 

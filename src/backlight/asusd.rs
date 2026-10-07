@@ -1,0 +1,235 @@
+use super::BrightnessLevel;
+use super::service::BacklightBackend;
+use super::sysfs::{TriggerState, read_trigger};
+use std::fs;
+use std::io;
+use std::path::Path;
+use zbus::blocking::{Connection, Proxy};
+
+const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
+const AURA_INTERFACE: &str = "xyz.ljones.Aura";
+
+/// Minimal Aura operations used by the backlight backend.
+///
+/// This narrow Rust interface does not narrow the permissions granted by the
+/// system D-Bus policy. Implementations must not expose unrelated Aura methods.
+pub trait AuraTransport {
+    /// Read the daemon-reported current keyboard brightness.
+    fn brightness(&mut self) -> io::Result<u32>;
+
+    /// Read the native levels advertised by the daemon.
+    fn supported_brightness(&mut self) -> io::Result<Vec<u32>>;
+
+    /// Request a brightness level through the daemon.
+    fn set_brightness(&mut self, value: u32) -> io::Result<()>;
+}
+
+/// Backend for one sysfs LED candidate managed through the existing asusd service.
+pub struct AsusdBackend<T> {
+    transport: T,
+    led_directory: std::path::PathBuf,
+    max_brightness: u32,
+}
+
+impl<T: AuraTransport> AsusdBackend<T> {
+    /// Build a backend after validating the daemon's advertised native levels.
+    pub fn from_transport(mut transport: T, led_directory: &Path) -> io::Result<Self> {
+        let supported = transport.supported_brightness()?;
+        let max_brightness = validate_supported_brightness(&supported)?;
+        Ok(Self {
+            transport,
+            led_directory: led_directory.to_path_buf(),
+            max_brightness,
+        })
+    }
+
+    /// Return the maximum level advertised by asusd.
+    pub fn max_brightness(&self) -> u32 {
+        self.max_brightness
+    }
+
+    /// Return the injected transport, primarily for isolated tests.
+    pub fn into_transport(self) -> T {
+        self.transport
+    }
+}
+
+impl AsusdBackend<SystemAuraTransport> {
+    /// Connect read-only to the Aura object associated with an LED's USB parent.
+    ///
+    /// Constructing this backend reads D-Bus properties only. Writes occur only
+    /// when the caller later invokes `BacklightBackend::write_level`.
+    pub fn connect(led_directory: &Path) -> io::Result<Self> {
+        let object_path = aura_object_path_for_led(led_directory)?;
+        let connection = Connection::system().map_err(dbus_error)?;
+        let transport = SystemAuraTransport {
+            connection,
+            object_path,
+        };
+        Self::from_transport(transport, led_directory)
+    }
+}
+
+impl<T: AuraTransport> BacklightBackend for AsusdBackend<T> {
+    type Error = io::Error;
+
+    fn read_level(&mut self) -> Result<u32, Self::Error> {
+        self.transport.brightness()
+    }
+
+    fn write_level(&mut self, level: BrightnessLevel) -> Result<(), Self::Error> {
+        if level.value() > self.max_brightness {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "brightness {} exceeds asusd maximum {}",
+                    level.value(),
+                    self.max_brightness
+                ),
+            ));
+        }
+        match read_trigger(&self.led_directory) {
+            Ok(TriggerState::Active(name)) if name == "none" => {}
+            Ok(TriggerState::Active(name)) => {
+                return Err(io::Error::other(format!(
+                    "active LED trigger {name}; refusing brightness write"
+                )));
+            }
+            Ok(TriggerState::Missing) => {
+                return Err(io::Error::other(
+                    "LED trigger state is unavailable; refusing brightness write",
+                ));
+            }
+            Err(error) => {
+                return Err(io::Error::other(format!(
+                    "cannot verify LED trigger state: {error:?}"
+                )));
+            }
+        }
+        self.transport.set_brightness(level.value())
+    }
+}
+
+/// Derive asusd's per-device Aura object path from a keyboard LED's USB parent.
+pub fn aura_object_path_for_led(led_directory: &Path) -> io::Result<String> {
+    let candidate_name = led_directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "LED candidate name is not UTF-8",
+            )
+        })?;
+    if !candidate_name.ends_with(":kbd_backlight") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "asusd backend requires a keyboard backlight LED candidate",
+        ));
+    }
+    let device = fs::canonicalize(led_directory.join("device"))?;
+    for ancestor in device.ancestors() {
+        let vendor_path = ancestor.join("idVendor");
+        let Ok(vendor) = fs::read_to_string(&vendor_path) else {
+            continue;
+        };
+        if vendor.trim() != "0b05" {
+            continue;
+        }
+        let product = read_usb_attribute(ancestor, "idProduct")?;
+        let device_number = read_usb_attribute(ancestor, "devnum")?;
+        let device_path = read_usb_attribute(ancestor, "devpath")?.replace('.', "");
+        for component in [&product, &device_number, &device_path] {
+            if component.is_empty()
+                || !component
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "USB identity contains an invalid D-Bus path component",
+                ));
+            }
+        }
+        return Ok(format!(
+            "/xyz/ljones/aura/{product}_{device_number}_{device_path}"
+        ));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "keyboard LED has no ASUS USB parent for asusd Aura selection",
+    ))
+}
+
+fn read_usb_attribute(device: &Path, attribute: &str) -> io::Result<String> {
+    let value = fs::read_to_string(device.join(attribute))?;
+    Ok(value.trim().to_owned())
+}
+
+fn validate_supported_brightness(supported: &[u32]) -> io::Result<u32> {
+    if supported.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asusd reports no supported brightness levels",
+        ));
+    }
+    let max = u32::try_from(supported.len() - 1).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asusd reports too many brightness levels",
+        )
+    })?;
+    let mut sorted = supported.to_vec();
+    sorted.sort_unstable();
+    if sorted
+        .iter()
+        .copied()
+        .enumerate()
+        .any(|(index, level)| u32::try_from(index) != Ok(level))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asusd brightness levels must be unique and contiguous from zero",
+        ));
+    }
+    Ok(max)
+}
+
+fn dbus_error(error: zbus::Error) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+struct SystemAuraTransport {
+    connection: Connection,
+    object_path: String,
+}
+
+impl SystemAuraTransport {
+    fn proxy(&self) -> io::Result<Proxy<'_>> {
+        Proxy::new(
+            &self.connection,
+            ASUSD_SERVICE,
+            self.object_path.as_str(),
+            AURA_INTERFACE,
+        )
+        .map_err(dbus_error)
+    }
+}
+
+impl AuraTransport for SystemAuraTransport {
+    fn brightness(&mut self) -> io::Result<u32> {
+        self.proxy()?.get_property("Brightness").map_err(dbus_error)
+    }
+
+    fn supported_brightness(&mut self) -> io::Result<Vec<u32>> {
+        self.proxy()?
+            .get_property("SupportedBrightness")
+            .map_err(dbus_error)
+    }
+
+    fn set_brightness(&mut self, value: u32) -> io::Result<()> {
+        self.proxy()?
+            .set_property("Brightness", value)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+}
