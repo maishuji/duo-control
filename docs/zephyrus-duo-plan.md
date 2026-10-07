@@ -197,7 +197,9 @@ For the MVP, define `off` as level `0`; define `on` as leaving an existing
 nonzero level unchanged, or choosing the device maximum when currently off.
 This is a simple, documented default, not a promise to restore a historical
 level. Remembering the last level across invocations can be a later feature
-with validated, atomic user-local state and a migration policy.
+with validated, atomic user-local state and a migration policy. The pure
+`BrightnessRange` target calculation implements these on/off defaults; no
+frontend or hardware backend calls it yet.
 
 Specify stable JSON fields, human-readable output, and exit behavior before
 implementation: invalid input, unsupported/ambiguous hardware, denied access,

@@ -36,6 +36,23 @@ impl BrightnessRange {
         }
         Ok(BrightnessLevel(requested))
     }
+
+    /// Keep a nonzero observed level, or use the device maximum when off.
+    ///
+    /// This only calculates a target; it does not access hardware.
+    pub fn target_for_on(self, observed: u32) -> Result<BrightnessLevel, BrightnessError> {
+        let current = self.validate(observed)?;
+        if observed == 0 {
+            Ok(BrightnessLevel(self.max))
+        } else {
+            Ok(current)
+        }
+    }
+
+    /// Calculate the off target without accessing hardware.
+    pub fn target_for_off(self) -> BrightnessLevel {
+        BrightnessLevel(0)
+    }
 }
 
 impl BrightnessLevel {
