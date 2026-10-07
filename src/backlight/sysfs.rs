@@ -98,6 +98,37 @@ pub fn list_keyboard_led_candidates(class_root: &Path) -> io::Result<Vec<String>
     Ok(names)
 }
 
+/// Independent read-only observations for one plausible LED, not a selected device.
+#[derive(Debug)]
+pub struct CandidateEvidence {
+    /// The LED class entry name, not a verified device identifier.
+    pub name: String,
+    /// Resolved parent-driver name or the failure to obtain it.
+    pub driver: io::Result<String>,
+    /// Validated native level and maximum or the failure to obtain them.
+    pub level: Result<BacklightStatus, LedReadError>,
+    /// Observed trigger state or the failure to read it.
+    pub trigger: Result<TriggerState, TriggerReadError>,
+}
+
+/// Inventory plausible LEDs under a caller-provided root without selecting one.
+///
+/// These independent reads are not atomic and cannot establish device identity
+/// or authorize hardware writes.
+pub fn inventory_keyboard_led_candidates(class_root: &Path) -> io::Result<Vec<CandidateEvidence>> {
+    let mut evidence = Vec::new();
+    for name in list_keyboard_led_candidates(class_root)? {
+        let directory = class_root.join(&name);
+        evidence.push(CandidateEvidence {
+            name,
+            driver: read_driver_name(&directory),
+            level: read_led(&directory),
+            trigger: read_trigger(&directory),
+        });
+    }
+    Ok(evidence)
+}
+
 fn read_number(directory: &Path, attribute: &'static str) -> Result<u32, LedReadError> {
     let contents = fs::read_to_string(directory.join(attribute))
         .map_err(|source| LedReadError::Io { attribute, source })?;
