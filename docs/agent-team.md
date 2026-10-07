@@ -1,8 +1,8 @@
 # Recommended agent team
 
 This is a proposal for reusable profiles in `portable-agent-kit`, not a set of
-agents created or installed by this document. The application roadmap is in
-[the product plan](zephyrus-duo-plan.md).
+agents created or installed by this document. The application roadmap and
+current library status are in [the product plan](zephyrus-duo-plan.md).
 
 ## 1. Architecture: general role, Rust/Linux expertise
 
@@ -235,8 +235,11 @@ failures regardless of the score.
 
 ## 7. Recommended next action
 
-First create the three core profiles in `portable-agent-kit` and resolve the
-Rust toolchain prerequisite. Then ask the integration specialist for a read-only
-inventory of the owner's exact laptop. Feed that evidence to the architect and
-validation engineer before implementing the first fake-backed core behavior.
-Do not start by creating the GUI or a privileged daemon.
+The owner's exact GX650RX has a [read-only inventory](hardware-inventory.md),
+and the Rust library has fake-backed on/off/status logic plus fixture-backed
+candidate observations. Next, review device identity and ambiguity handling,
+then design read-only CLI status with tests before retiring the practice `lsblk`
+command in an agreed migration step. Specialist profiles remain optional; if
+created later, use them to review the installed `asusd` API, authorization,
+trigger coexistence, and exact-model evidence. Do not start the GUI or a
+privileged writer before the [plan's gates](zephyrus-duo-plan.md#7-milestones-and-exit-gates).

@@ -1,17 +1,11 @@
-# Project planning
+# Documentation
 
-This directory describes the proposed evolution of the Rust practice project
-into a Debian-first ASUS ROG Zephyrus Duo keyboard-backlight application.
-The plan and agent team are proposals, not implemented functionality or a
-hardware compatibility guarantee. The inventory records read-only observations.
+This project is moving from a Rust `lsblk` practice CLI toward a Debian-first Zephyrus Duo keyboard-backlight application. The library has fake-backed behavior and fixture-tested read-only discovery, but there is no keyboard-control CLI, GUI, selected production writer, or validated hardware-write support. Start with the [project README](../README.md) for safe build and test instructions.
 
-- [Product and implementation plan](zephyrus-duo-plan.md): scope, architecture,
-  hardware and security constraints, milestones, testing, and release gates.
-- [Recommended agent team](agent-team.md): architecture, TDD/validation, and
-  ASUS/Linux integration roles; optional GUI specialization; how to create
-  reusable profiles in `portable-agent-kit`.
-- [Target hardware inventory](hardware-inventory.md): sanitized, read-only
-  GX650RX evidence and the remaining acceptance gates.
+## Reading paths
 
-Start with the environment and read-only hardware discovery in phase 0. Do not
-begin privileged hardware writes or the GUI before their prerequisite gates.
+- **Understand the project and its gates:** [Implementation plan](zephyrus-duo-plan.md) — intended scope, architecture, proposed CLI/GUI behavior, security constraints, testing, and release milestones. Implemented work is distinguished from proposals.
+- **Check the exact target evidence:** [GX650RX hardware inventory](hardware-inventory.md) — dated read-only observations from Debian 12, with explicit limits. Do not treat the LED's presence as proof that writes change visible lighting.
+- **Coordinate specialist work:** [Agent-team proposal](agent-team.md) — optional roles, TDD handoffs, and review responsibilities; not an installed set of agents.
+
+For development today, run `cargo test --locked` with an edition-2024-compatible toolchain. Tests use fakes and repository fixtures, not host `/sys` writes. Hardware authorization, identity, `asusd` coexistence, and a controlled owner-approved trial remain future gates; see [security and authorization](zephyrus-duo-plan.md#6-security-and-authorization-gate).
