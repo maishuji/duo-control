@@ -20,6 +20,23 @@ pub enum LedReadError {
     InvalidLevel(BrightnessError),
 }
 
+/// List plausible keyboard LED names under a caller-provided LED class root.
+///
+/// Names alone do not establish device identity or authorize selection.
+pub fn list_keyboard_led_candidates(class_root: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(class_root)? {
+        let name = entry?.file_name().into_string().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "LED entry name is not UTF-8")
+        })?;
+        if name.ends_with(":kbd_backlight") {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
 fn read_number(directory: &Path, attribute: &'static str) -> Result<u32, LedReadError> {
     let contents = fs::read_to_string(directory.join(attribute))
         .map_err(|source| LedReadError::Io { attribute, source })?;
