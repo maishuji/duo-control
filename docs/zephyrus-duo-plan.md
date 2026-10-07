@@ -1,9 +1,10 @@
 # Debian-first Zephyrus Duo keyboard-backlight application
 
-Status: living plan (begun 2026-10-06). The library now has a fake-backed core
-and fixture-backed, read-only LED candidate inventory. The shipped binary remains
-the `lsblk` practice CLI; no keyboard-control CLI, GUI, authorized production
-write backend, or visible hardware response has been validated.
+Status: living plan (begun 2026-10-06). The library has a fake-backed core and
+fixture-backed, read-only LED inventory; the binary also has read-only `devices`
+and conservative `status` commands. The legacy `lsblk` lookup remains available.
+No brightness-control CLI, GUI, authorized production write backend, or visible
+hardware response has been validated.
 
 ## 1. Goal and first-release scope
 
@@ -35,11 +36,13 @@ feature is reliable.
   `clap` derive and `serde_json` dependencies. The product/binary name has not
   been migrated.
 - [`src/main.rs`](../src/main.rs): `devices` provides read-only candidate
-  inventory in text or JSON, with an injectable sysfs root for fixtures. It
-  does not select a candidate or modify hardware. The legacy `--device` `lsblk`
-  lookup remains available; [`src/lib.rs`](../src/lib.rs) still contains its
-  production `unwrap()` calls and weak error reporting, which are not a
-  hardware-backend pattern.
+  inventory in text or JSON, with an injectable sysfs root for fixtures. The
+  `status` command reports evidence only when exactly one candidate exists and
+  marks its identity unverified; it refuses zero or multiple candidates. Neither
+  command modifies hardware. The legacy `--device` `lsblk` lookup remains
+  available; [`src/lib.rs`](../src/lib.rs) still contains its production
+  `unwrap()` calls and weak error reporting, which are not a hardware-backend
+  pattern.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
@@ -48,8 +51,9 @@ feature is reliable.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
-  identity, resolve ambiguity, or select a device for writes. Tests in
-  [`tests/`](../tests) use fakes and fixtures, never live `/sys` writes.
+  identity or authorize writes. The CLI's read-only `status` refuses ambiguous
+  candidate sets and reports identity as unverified when exactly one exists.
+  Tests in [`tests/`](../tests) use fakes and fixtures, never live `/sys` writes.
 - [`README.md`](../README.md): current development quickstart and maturity
   limits. [Current CI](../.github/workflows/main.yml) uses stable Rust for a
   locked build and test on Ubuntu PRs, not Debian or hardware validation.
@@ -205,10 +209,12 @@ duo-kbd brightness set 2
 ```
 
 `devices` and `devices --json` are implemented as read-only candidate inventory
-commands. `--sysfs-root <path>` defaults to `/sys/class/leds` and allows an
-explicit fixture root for testing. The remaining commands below are proposals,
-not available functionality. A future status command must define explicit
-selection and reject ambiguity; inventory names alone do not verify identity.
+commands. `status` and `status --json` report the sole candidate only when there
+is exactly one; zero candidates and ambiguous sets fail without choosing. All
+accept `--sysfs-root <path>` for fixture testing, defaulting to `/sys/class/leds`.
+Status explicitly reports identity as unverified; inventory names alone do not
+verify the internal keyboard. The remaining commands below are proposals, not
+available functionality.
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
 
@@ -221,11 +227,12 @@ with validated, atomic user-local state and a migration policy. The pure
 on/off defaults and read-only status; no frontend or production hardware backend
 calls them yet.
 
-The `devices --json` inventory currently distinguishes successful, missing,
-and failed driver/level/trigger observations; root-level read errors go to
-stderr with a failure exit. Before adding status/control commands, specify their
-stable JSON fields and exit behavior for invalid input, unsupported/ambiguous
-hardware, denied access, and I/O/service failure. Keep diagnostics on stderr.
+The `devices --json` inventory distinguishes successful, missing, and failed
+driver/level/trigger observations; root-level read errors go to `stderr` with a
+failure exit. `status --json` returns the sole candidate's evidence with
+`identity: unverified`, and fails with a `stderr` diagnostic for no candidates,
+ambiguity, or root errors. Control-command JSON and exit behavior remain to be
+defined before adding hardware writes.
 
 ### GUI contract proposal
 
@@ -299,8 +306,10 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [x] Fixture-backed LED name, level, trigger, and parent-driver inventory.
 - [x] Read-only `devices` CLI in text and JSON, with fixture-root override and
   per-candidate errors; it does not select a device.
-- [ ] Define device identity, explicit selection, and ambiguity handling before
-  adding selected-device `status`.
+- [x] Define conservative read-only selection: report the only candidate;
+  refuse zero/multiple candidates and mark identity unverified.
+- [ ] Establish stronger internal-keyboard identity evidence before any
+  production writer selects a device.
 - [ ] Replace the practice feature only in an agreed migration step, including
   its README/help update.
 

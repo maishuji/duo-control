@@ -236,10 +236,11 @@ failures regardless of the score.
 ## 7. Recommended next action
 
 The owner's exact GX650RX has a [read-only hardware inventory](hardware-inventory.md),
-and the Rust binary now exposes fixture-testable `devices` inventory without
-selecting a device. Next, review identity and ambiguity policy before adding
-read-only status selection. Keep the legacy `lsblk` lookup until an agreed
-migration step. Specialist profiles remain optional; if created later, use them
-to review the installed `asusd` API, authorization, trigger coexistence, and
-exact-model evidence. Do not start the GUI or a privileged writer before the
-[plan's gates](zephyrus-duo-plan.md#7-milestones-and-exit-gates).
+and the Rust binary exposes fixture-testable `devices` inventory plus read-only
+`status` that refuses zero or multiple candidates and labels a sole candidate's
+identity unverified. Next, establish stronger internal-keyboard identity
+criteria before any production writer selects a device. Keep the legacy `lsblk`
+lookup until an agreed migration step. Specialist profiles remain optional; if
+created later, use them to review the installed `asusd` API, authorization,
+trigger coexistence, and exact-model evidence. Do not start the GUI or a privileged
+writer before the [plan's gates](zephyrus-duo-plan.md#7-milestones-and-exit-gates).

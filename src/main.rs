@@ -32,6 +32,15 @@ enum Commands {
         #[arg(long, value_name = "PATH", default_value = "/sys/class/leds")]
         sysfs_root: PathBuf,
     },
+    /// Report read-only status when exactly one keyboard LED candidate exists.
+    Status {
+        /// Emit a stable JSON status instead of a concise text summary.
+        #[arg(long)]
+        json: bool,
+        /// LED class root (defaults to the Linux keyboard LED class).
+        #[arg(long, value_name = "PATH", default_value = "/sys/class/leds")]
+        sysfs_root: PathBuf,
+    },
 }
 
 fn io_error_kind(error: &io::Error) -> &'static str {
@@ -133,6 +142,53 @@ fn print_devices(root: &std::path::Path, json_output: bool) -> Result<(), io::Er
     Ok(())
 }
 
+fn print_status(root: &std::path::Path, json_output: bool) -> Result<(), io::Error> {
+    let candidates = inventory_keyboard_led_candidates(root)?;
+    let candidate = match candidates.as_slice() {
+        [] => {
+            return Err(io::Error::other("no keyboard LED candidates found"));
+        }
+        [candidate] => candidate,
+        _ => {
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(io::Error::other(format!(
+                "multiple keyboard LED candidates found; refusing to choose: {names}"
+            )));
+        }
+    };
+
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "identity": "unverified",
+                "candidate": candidate_json(candidate),
+            })
+        );
+    } else {
+        let driver = candidate.driver.as_deref().unwrap_or("unavailable");
+        let level = match &candidate.level {
+            Ok(status) => format!("{}/{}", status.observed.value(), status.max),
+            Err(_) => "unavailable".to_owned(),
+        };
+        let trigger = match &candidate.trigger {
+            Ok(TriggerState::Missing) => "missing".to_owned(),
+            Ok(TriggerState::Active(name)) => name.clone(),
+            Err(_) => "unavailable".to_owned(),
+        };
+        println!(
+            "{}: driver={} brightness={} trigger={}",
+            candidate.name, driver, level, trigger
+        );
+        println!("Candidate identity is unverified; observations are read-only.");
+    }
+    Ok(())
+}
+
 fn print_legacy_lsblk(device: &str) -> Result<(), io::Error> {
     let value = rust_cli_tool::run_lsblk(device);
     let output = serde_json::to_string(&value).map_err(io::Error::other)?;
@@ -148,6 +204,7 @@ fn main() -> ExitCode {
     }
     let result = match cli.command {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
+        Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         None => match cli.device {
             Some(device) => print_legacy_lsblk(&device),
             None => Ok(()),
