@@ -28,6 +28,11 @@ impl BrightnessRange {
         Ok(Self { max })
     }
 
+    /// Return the device-reported native maximum.
+    pub fn max(self) -> u32 {
+        self.max
+    }
+
     /// Validate a native brightness level for this range.
     pub fn validate(self, requested: u32) -> Result<BrightnessLevel, BrightnessError> {
         if requested > self.max {
