@@ -32,7 +32,7 @@ Other LED-class entries include network, lock-key and storage LEDs; no second `k
 
 ## ASUS daemon D-Bus inspection
 
-Read-only inspection on 2026-10-08 confirmed this was the recorded GX650RX on Debian 12 with kernel 6.14.0 and BIOS GX650RX.319. The `xyz.ljones.Asusd` system-bus service was owned by the running `asusd` process. Its object tree exposed an `xyz.ljones.Aura` interface.
+Read-only inspection on 2026-10-08 confirmed this was the recorded GX650RX on Debian 12 with kernel 6.14.0 and BIOS GX650RX.319. The `xyz.ljones.Asusd` system-bus service was owned by the running `asusd` process. Its object tree exposed an `xyz.ljones.Aura` interface. `asusctl --version` reported v6.1.12. The earlier `asusd --version` probe printed v6.1.12 but then failed while opening `/etc/asusd/asusd.ron`; do not repeat it.
 
 | Observation | Result | Limit |
 | --- | --- | --- |
@@ -40,9 +40,13 @@ Read-only inspection on 2026-10-08 confirmed this was the recorded GX650RX on De
 | Aura `SupportedBrightness` property | `0, 1, 2, 3` | Read-only `Get`; not proof that setting each level changes visible lighting. |
 | Aura `DeviceType` / `LedMode` | `0` / `2` | Values recorded without assuming their meaning. |
 | Introspection flags | `Brightness`, `LedMode`, and other properties are marked writable | Writable D-Bus properties are a capability, not an authorization or safety decision. No `Set` operation or other mutating method was called. |
-| Current service name and owner | `xyz.ljones.Asusd`, owned by `asusd` | This is local observation; exact daemon version/API compatibility still needs confirmation against installed-version documentation. |
+| Current service name and owner | `xyz.ljones.Asusd`, owned by `asusd` | Confirmed by system-bus listing. The service is started as `/usr/bin/asusd`; `/usr/local/bin/asusd` has the same SHA-256, but is not the systemd `ExecStart`. |
+| Installed D-Bus policy | `/etc/dbus-1/system.d/asusd.conf` allows default users to send to the service; `/usr/share/dbus-1/system.d/asusd.conf` also grants destination access to groups including `users` and `sudo` | The current account is in both groups. This is broad service access, not a property-specific brightness permission. No setter was called. |
+| Package/source status | `dpkg-query` found no package owning `/usr/bin/asusd` | The local installation is not registered as a Debian package; do not infer package-managed upgrade or support behavior. |
 
-The Aura brightness read matched the earlier sysfs snapshot's value of `2`, but those observations were not atomic and do not prove which component owns or applies state. The known `asusd` version is recorded above from the earlier inventory; this inspection did not independently verify it.
+The Aura brightness read matched the earlier sysfs snapshot's value of `2`, but those observations were not atomic and do not prove which component owns or applies state. The command-resolved and systemd daemon binaries have the same SHA-256. Upstream v6.1.12 source documents Aura `set_brightness` as calling the daemon's `KeyboardBacklight::set_brightness`, which writes through the kernel LED path; it does not validate this local binary beyond the version probes above.
+
+The v6.1.12 daemon source also restores brightness during lifecycle handling. Its D-Bus policy grants broad access to the `xyz.ljones.Asusd` destination for configured users/groups, not just the brightness property. Upstream's v6.1.12 README labels Debian unsupported. These facts make the service a plausible way to avoid a competing sysfs writer, but its broad D-Bus surface, local configuration, Debian support status, and trigger behavior require an explicit security/compatibility decision before implementation. Relevant pinned sources: [`Aura` D-Bus implementation](https://github.com/OpenGamingCollective/asusctl/blob/6.1.12/asusd/src/aura_laptop/trait_impls.rs), [`Aura` proxy contract](https://github.com/OpenGamingCollective/asusctl/blob/6.1.12/rog-dbus/src/zbus_aura.rs), [`D-Bus policy`](https://github.com/OpenGamingCollective/asusctl/blob/6.1.12/data/asusd.conf), [`systemd unit`](https://github.com/OpenGamingCollective/asusctl/blob/6.1.12/data/asusd.service), and [v6.1.12 project README](https://github.com/OpenGamingCollective/asusctl/blob/6.1.12/README.md).
 
 ## Evidence limits and next gates
 

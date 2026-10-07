@@ -123,12 +123,14 @@ parent/driver metadata rather than blindly writing one hard-coded path.
 - `/sys/class/backlight` is for displays, not the keyboard. Do not touch it.
 
 `asusctl` is a CLI around `asusd`, with additional controls beyond this project.
-Research against upstream snapshot `dd9fb7c` found a keyboard brightness property
-on `xyz.ljones.Aura`, while `xyz.ljones.Backlight` concerns displays/ScreenPad.
-D-Bus object paths and APIs must be discovered and checked against the installed
-version, not copied as a permanent contract. That upstream snapshot also labels
-Debian unsupported; an upstream feature is not evidence of Debian availability,
-permissions, or support for the owner's model.
+The installed CLI reports v6.1.12, whose pinned upstream source documents
+`xyz.ljones.Aura.Brightness`; the newer `dd9fb7c` research snapshot is v6.5.0,
+not the installed version. Treat D-Bus paths and APIs as version-specific. The
+v6.1.12 source routes its setter through the daemon's keyboard LED sysfs
+controller, and upstream labels Debian unsupported. Neither source nor local
+D-Bus introspection establishes Debian support, narrow authorization, or visible
+hardware behavior on the owner's model; see the
+[dated hardware evidence](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
 **Backend policy:** begin with read-only kernel discovery. If a compatible
 `asusd` already manages the keyboard, evaluate its D-Bus API rather than creating
@@ -323,12 +325,16 @@ minimal helper. Write an architecture decision record explaining the selection,
 Debian availability, permissions, coexistence, and maintenance cost. Test with
 fake services and a disposable D-Bus environment first.
 
-Read-only target inspection found the running `xyz.ljones.Asusd` service and an
-`xyz.ljones.Aura` interface with brightness `2` and supported values `0..=3`;
-introspection marks some properties writable. This does not identify a safe
-writer or establish authorization. Before an ADR, verify the exact installed
-`asusd` version against its API documentation and determine write authorization
-and coexistence without invoking mutating calls. See the
+Read-only target inspection and pinned v6.1.12 source show that
+`xyz.ljones.Aura.Brightness` delegates to the daemon's kernel LED path. The
+installed D-Bus policy permits broad calls to the service for configured users
+(including the current account), rather than granting only brightness access;
+`asusd` also restores state during lifecycle handling. This may avoid a
+competing direct sysfs writer, but is not a narrow authorization boundary, and
+upstream labels Debian unsupported. Do not implement a writer yet: compare this
+broad interface with a narrowly scoped helper, including the helper's
+coexistence with the active daemon, then record a security decision. No setter
+was invoked and no hardware was written. See the
 [hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
 Exit: explicit authorization policy, negative/security tests, reviewed privileged
