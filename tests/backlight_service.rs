@@ -1,5 +1,5 @@
-use rust_cli_tool::backlight::service::{BacklightBackend, BacklightService, ServiceError};
-use rust_cli_tool::backlight::{BrightnessError, BrightnessLevel};
+use duo_control::backlight::service::{BacklightBackend, BacklightService, ServiceError};
+use duo_control::backlight::{BrightnessError, BrightnessLevel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FakeError {

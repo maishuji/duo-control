@@ -1,40 +1,42 @@
-# Debian-first Zephyrus Duo keyboard-backlight application
+# Duo Control for ASUS Duo laptops on Linux
 
 Status: living plan (begun 2026-10-06). The library has a fake-backed core and
-fixture-backed, read-only LED inventory; the binary also has read-only `devices`
-and conservative `status` commands. The former `lsblk` practice lookup has been
-retired. No brightness-control CLI, GUI, authorized production write backend, or
-visible hardware response has been validated.
+fixture-backed, read-only LED inventory; the `duo-control` CLI has read-only
+`devices` and conservative `status` commands. The former `lsblk` practice lookup
+has been retired. No production write command, GUI, or visible hardware response
+has been validated.
 
-## 1. Goal and first-release scope
+## 1. Product direction and initial scope
 
-Evolve this repository into a real Rust application with a scriptable CLI and a
-modern Linux GUI for ASUS ROG Zephyrus Duo keyboard-backlight control.
+The long-term goal is an independent Linux application for ASUS Duo laptops,
+with controls for keyboard backlighting, numpad behavior, and Duo secondary
+screens. Zephyrus Duo and Zenbook Duo are distinct hardware targets: do not
+infer support for one from evidence about the other, and maintain a separate
+validation record for every supported model and control surface.
 
-For the first release:
+The current implementation step remains deliberately read-only:
 
-- Discover the internal keyboard-backlight device and report its capabilities.
-- Read its brightness, turn it off/on, and select a supported brightness level.
-- Present the same operations in an accessible desktop GUI.
-- Run CLI and GUI without root; authorize only the narrow hardware write.
-- Provide Debian packages and an honest, configuration-specific support matrix.
+- Inventory candidate keyboard LEDs and report their available evidence.
+- Show status only when candidate selection is unambiguous, while marking
+  identity unverified.
+- Keep all keyboard writes, numpad controls, and Duo-screen controls disabled
+  until their authorization, interface, and model-specific behavior are reviewed.
 
-Start with the owner's confirmed GX650RX on Debian 12 amd64; see the
-[read-only Phase 0 inventory](hardware-inventory.md). This is not a claim of
-validated write support. Treat Debian 13 compatibility as a separate release
-gate, and expand to other Duo models only after separate validation.
+Begin discovery with the owner's confirmed Zephyrus Duo GX650RX on Debian 12
+amd64; see the [read-only Phase 0 inventory](hardware-inventory.md). This is not
+a claim of validated write support. Zenbook Duo, other Zephyrus models, and
+Debian 13 are separate validation targets.
 
-**Not in the MVP:** RGB colors/effects, per-key lighting, boot/sleep lighting
-policy, automatic startup/resume reapplication, idle timeouts, fan profiles,
-battery limits, firmware changes, primary-display brightness, or ScreenPad
-brightness. Do not grow into a general laptop-control suite before the first
-feature is reliable.
+**Outside the current read-only increment:** keyboard writes, numpad state or
+lighting controls, secondary-screen controls, RGB colors/effects, per-key
+lighting, boot/sleep lighting policy, automatic startup/resume reapplication,
+idle timeouts, fan profiles, battery limits, and firmware changes. Do not
+combine these separate hardware surfaces into one assumed backend.
 
 ## 2. What this repository currently contains
 
-- [`Cargo.toml`](../Cargo.toml): one Rust 2024 package, `rust-cli-tool`, with
-  `clap` derive, `serde_json`, and `zbus` dependencies. The product/binary name
-  has not been migrated.
+- [`Cargo.toml`](../Cargo.toml): one Rust 2024 package named `duo-control`,
+  with `clap` derive, `serde_json`, and `zbus` dependencies.
 - [`src/main.rs`](../src/main.rs): `devices` provides read-only candidate
   inventory in text or JSON, including USB vendor/product and interface
   class/subclass/protocol when available, with an injectable sysfs root for
@@ -98,9 +100,8 @@ locking crate versions. Iced/egui are alternatives if native GNOME-style
 integration is not wanted. A webview stack is unnecessary for this small UI.
 
 Keep GUI dependencies behind a feature or in a later separate package so the
-CLI and its tests build without GTK development libraries. Choose the exact
-package/binary names with the owner before renaming `rust-cli-tool`; CLI examples
-below use the provisional name `duo-kbd`.
+CLI and its tests build without GTK development libraries. The package and CLI
+are named `duo-control`; a later GUI can use the same product name.
 
 ## 4. Hardware facts and assumptions to verify
 
@@ -208,11 +209,11 @@ explicit errors. Do not hide failures behind `{}`, empty strings, or panics.
 ### CLI contract proposal
 
 ```text
-duo-kbd devices --json
-duo-kbd status --json
-duo-kbd off
-duo-kbd on
-duo-kbd brightness set 2
+duo-control devices --json
+duo-control status --json
+duo-control off
+duo-control on
+duo-control brightness set 2
 ```
 
 `devices` and `devices --json` are implemented as read-only candidate inventory

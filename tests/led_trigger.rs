@@ -1,4 +1,4 @@
-use rust_cli_tool::backlight::sysfs::{TriggerReadError, TriggerState, read_trigger};
+use duo_control::backlight::sysfs::{TriggerReadError, TriggerState, read_trigger};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 

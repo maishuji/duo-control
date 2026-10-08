@@ -1,5 +1,5 @@
-use rust_cli_tool::backlight::BrightnessError;
-use rust_cli_tool::backlight::sysfs::{
+use duo_control::backlight::BrightnessError;
+use duo_control::backlight::sysfs::{
     LedReadError, TriggerState, inventory_keyboard_led_candidates,
 };
 use std::io::ErrorKind;
@@ -81,7 +81,7 @@ fn a_missing_class_directory_is_not_reported_as_empty() {
 fn usb_keyboard_fixture() -> (PathBuf, PathBuf) {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "rust-cli-tool-usb-inventory-{}-{}",
+        "duo-control-usb-inventory-{}-{}",
         std::process::id(),
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     ));

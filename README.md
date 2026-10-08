@@ -1,6 +1,6 @@
-# Zephyrus Duo keyboard backlight — Rust prototype
+# Duo Control for ASUS Duo laptops on Linux
 
-A Debian-first Rust project working toward safe keyboard-backlight status and control on an ASUS ROG Zephyrus Duo. The package and executable are still named `rust-cli-tool` while the product name and migration are undecided.
+An independent Rust project for ASUS Duo laptops on Linux. The long-term goal is to provide controls for keyboard backlighting, numpad behavior, and Duo secondary screens across supported models. Current functionality is read-only keyboard discovery and status; no model-wide support or hardware-write support is claimed.
 
 ## Getting Started
 
@@ -14,13 +14,13 @@ The tests use in-memory fakes and repository fixtures; they do not write to hard
 
 ## Overview
 
-The intended product is a scriptable CLI and, later, a desktop GUI for the **internal keyboard backlight**, not the Duo's displays, RGB effects, or general laptop settings. Work so far includes validated native brightness ranges, fake-backed on/off behavior, fixture-tested **read-only** LED inventory, a read-only `status` command that refuses zero or multiple candidates, and an unvalidated library adapter for the installed `asusd` Aura brightness property. Candidate identity remains unverified; no CLI command invokes the adapter, and no hardware write has been tested.
+The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation. Current work remains read-only: fixture-tested LED inventory, `devices` and `status` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Candidate identity remains unverified; no hardware write has been tested.
 
-The first investigation targets one confirmed GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes**; it is not a compatibility claim for this laptop or the Zephyrus Duo family. Authorization, coexistence with the installed `asusd`, and an owner-approved hardware trial are required before production writes. See the [security and release gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate).
+The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes** and does not establish compatibility even for this configuration. Zenbook Duo and other ASUS Duo models are future, separately validated targets. The accepted current policy is read-only; revisit the [security and authorization gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate) before any production write.
 
 ## Installation
 
-There is no end-user keyboard-backlight application or Debian package to install yet. To build the development prototype, use a Rust edition-2024-compatible toolchain and run `cargo build --locked` in this checkout. This builds the read-only CLI and developing library; it does **not** install a keyboard controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
+There is no end-user Duo Control application or Debian package to install yet. To build the development prototype, use Rust 1.89 or newer and run `cargo build --locked` in this checkout. This builds the read-only CLI and developing library; it does **not** install a hardware controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
 
 ## Usage
 
