@@ -286,9 +286,10 @@ chmod/chown workaround as the default installation path.
 
 1. Confirm exact SKU/DMI product and board, BIOS version, Debian release,
    kernel package, desktop/session, and presence/version of ASUS daemons.
-2. Align development and CI toolchains with Rust 2024; pin a tested minimum and
-   verify dependencies and Debian packaging expectations. Do not downgrade the
-   edition just to hide the current environment blocker.
+2. Align development and CI toolchains with Rust 2024; Rust 1.89 is now the
+   declared and locally tested minimum for the locked dependency set. Debian
+   packaging expectations remain to be verified. Do not downgrade the edition
+   just to hide an environment blocker.
 3. Capture relevant LED names, parent drivers, brightness ranges, and triggers.
    No serial numbers, machine UUIDs, or privileged hardware writes are needed.
 4. Record sanitized fixtures and a support matrix row marked **unverified**.
@@ -407,12 +408,12 @@ to demonstrate the red phase.
 | Debian | CLI-only build, GUI build, install/upgrade/remove/purge, policy/dependency compatibility in clean images. |
 | Real hardware | Visible levels/off/on, hotkeys, coexistence, resume, power-source changes, both displays/effects untouched. |
 
-The Ubuntu pull-request workflow now gates changes on project-wide formatting,
-Clippy with warnings denied, a locked build, and locked tests. Adapt commands to
-the features chosen later and add separate CLI-only and GUI/target-Debian jobs
-when those features exist. These workflow changes have been checked locally, but
-have not yet been observed on a GitHub runner. Add a declared minimum-toolchain
-job after a minimum version is established.
+The Ubuntu pull-request workflow gates changes on project-wide formatting,
+Clippy with warnings denied, a locked build, and tests on stable Rust; a separate
+job runs locked tests on the declared Rust 1.89 minimum. Adapt commands to the
+features chosen later and add separate CLI-only and GUI/target-Debian jobs when
+those features exist. The workflow changes have been checked locally, but have
+not yet been observed on a GitHub runner.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs

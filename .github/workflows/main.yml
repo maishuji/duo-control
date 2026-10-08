@@ -20,3 +20,13 @@ jobs:
       run: cargo build --locked
     - name: Test
       run: cargo test --locked
+
+  minimum-rust:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up minimum Rust
+      uses: dtolnay/rust-toolchain@1.89.0
+    - name: Test minimum Rust
+      run: cargo test --locked
