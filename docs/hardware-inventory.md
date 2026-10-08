@@ -21,12 +21,15 @@ The target is **Debian 12**, not the Debian 13 assumed by the original plan. Tre
 | --- | --- | --- |
 | Candidate | `asus::kbd_backlight` under `/sys/class/leds/` | LED-class directory listing |
 | Parent / driver | USB HID device; `/sys/bus/hid/drivers/asus` | LED symlink target and `device/driver` symlink |
+| USB identity | Vendor/product `0b05:19b6`; interface class/subclass/protocol `03/01/01` (HID boot-keyboard interface) | Read-only attributes on the resolved HID and USB interface ancestors; no serial number read |
 | `brightness` | `2` at time of read | LED-class attribute |
 | `max_brightness` | `3` | LED-class attribute |
 | `trigger` | `[none]` selected; other triggers listed | LED-class attribute |
 | `brightness_hw_changed` | Not present in the listed attributes | LED-class directory listing |
 
 Other LED-class entries include network, lock-key and storage LEDs; no second `kbd_backlight` candidate was observed. The observed range suggests native levels `0..=3`, but no writing or visible-level check has been performed. Do not hard-code this candidate or range for other machines.
+
+A further read-only ancestry check on 2026-10-08 confirmed that the LED's resolved HID device is bound to the `asus` driver and belongs to USB vendor/product `0b05:19b6`. Its USB interface reports class/subclass/protocol `03/01/01`, consistent with a HID boot-keyboard interface. This is stronger evidence that the candidate is a keyboard interface, but it does not independently prove that the device is internal rather than an external ASUS keyboard, nor is the product ID alone an allowlist suitable for a production writer.
 
 `asusd` was already running during the original inventory. Do not choose a production write route merely because sysfs appears writable to some caller. The follow-up read-only D-Bus inspection below adds evidence about the installed daemon, but does not establish a safe writer.
 

@@ -317,7 +317,11 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [x] Define conservative read-only selection: report the only candidate;
   refuse zero/multiple candidates and mark identity unverified.
 - [ ] Establish stronger internal-keyboard identity evidence before any
-  production writer selects a device.
+  production writer selects a device. A read-only snapshot now records the
+  candidate's ASUS USB ID (`0b05:19b6`), HID boot-keyboard interface, and `asus`
+  driver; this still does not distinguish an internal keyboard from an external
+  ASUS keyboard or establish a writer-safe allowlist. See the
+  [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [ ] Replace the practice feature only in an agreed migration step, including
   its README/help update.
 
