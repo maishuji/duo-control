@@ -36,8 +36,10 @@ feature is reliable.
   `clap` derive, `serde_json`, and `zbus` dependencies. The product/binary name
   has not been migrated.
 - [`src/main.rs`](../src/main.rs): `devices` provides read-only candidate
-  inventory in text or JSON, with an injectable sysfs root for fixtures. The
-  `status` command reports evidence only when exactly one candidate exists and
+  inventory in text or JSON, including USB vendor/product and interface
+  class/subclass/protocol when available, with an injectable sysfs root for
+  fixtures. This remains observational evidence, not internal-device identity.
+  The `status` command reports evidence only when exactly one candidate exists and
   marks its identity unverified; it refuses zero or multiple candidates. Neither
   command modifies hardware. The former practice `--device` `lsblk` lookup and
   its subprocess wrapper have been removed.
@@ -308,7 +310,7 @@ no ASUS hardware, desktop libraries, or root privileges.
 
 ### Phase 2 — Ship read-only discovery and status
 
-- [x] Fixture-backed LED name, level, trigger, and parent-driver inventory.
+- [x] Fixture-backed LED name, level, trigger, parent-driver, and available USB-interface evidence.
 - [x] Read-only `devices` CLI in text and JSON, with fixture-root override and
   per-candidate errors; it does not select a device.
 - [x] Define conservative read-only selection: report the only candidate;
@@ -316,8 +318,9 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [ ] Establish stronger internal-keyboard identity evidence before any
   production writer selects a device. A read-only snapshot now records the
   candidate's ASUS USB ID (`0b05:19b6`), HID boot-keyboard interface, and `asus`
-  driver; this still does not distinguish an internal keyboard from an external
-  ASUS keyboard or establish a writer-safe allowlist. See the
+  driver; the CLI now displays the available USB/interface attributes per
+  candidate. This still does not distinguish an internal keyboard from an
+  external ASUS keyboard or establish a writer-safe allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
