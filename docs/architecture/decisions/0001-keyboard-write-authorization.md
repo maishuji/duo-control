@@ -1,6 +1,6 @@
 # ADR 0001: Keyboard brightness write authorization
 
-- **Status:** Proposed; owner decision pending
+- **Status:** Accepted for now; owner selected read-only operation
 - **Date:** 2026-10-08
 - **Scope:** The recorded GX650RX on Debian 12 only; no family-wide support claim
 
@@ -38,23 +38,22 @@ for observations and evidence limits.
    boundary. It defers brightness control until the owner chooses and approves a
    viable authorization policy.
 
-## Proposed disposition
+## Decision
 
-Keep the `asusd` adapter disconnected from the CLI as an isolated prototype and
-ship no brightness-setting command or privileged helper for now. Treat the
-existing Aura property as a technical candidate, not as authorization to expose
-its setter. Revisit this proposal only after the owner selects an authorization
-model and the security, identity, and coexistence questions below have answers.
+For now, keep the application read-only. Leave the `asusd` adapter disconnected
+from the CLI, and ship no brightness-setting command or privileged helper. Treat
+the existing Aura property as a technical candidate, not as authorization to
+expose its setter. This decision can be revisited after an authorization model is
+reviewed and the security, identity, and coexistence questions below have answers.
 
-This is a recommendation, not an accepted policy decision. No D-Bus setter,
-sysfs write, permission change, service restart, or hardware experiment is
-authorized by this ADR.
+This decision authorizes no D-Bus setter, sysfs write, permission change, service
+restart, or hardware experiment.
 
 ## Required before reconsidering writes
 
-- The owner explicitly chooses between retaining read-only behavior, accepting
-  the broad existing `asusd` policy, or authorizing investigation of a scoped
-  helper and the required system permission-policy change.
+- Before changing this read-only decision, the owner explicitly chooses whether
+  to accept the broad existing `asusd` policy or authorize investigation of a
+  scoped helper and the required system permission-policy change.
 - Establish an allowlisted identity for the internal keyboard; the observed ASUS
   USB ID and HID keyboard interface do not distinguish it from every external
   ASUS keyboard.
