@@ -410,9 +410,8 @@ to demonstrate the red phase.
 Plan CI gates for `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 and `cargo test --locked`, with separate CLI-only and GUI/target-Debian jobs.
 Adapt commands to the features chosen later and install GUI system dependencies
-only in GUI jobs. Current legacy formatting debt blocks project-wide fmt;
-Clippy and tests have passed locally, but are not yet CI gates. Add a declared
-minimum-toolchain job.
+only in GUI jobs. Project-wide formatting, Clippy, and tests now pass locally but
+are not yet CI gates. Add a declared minimum-toolchain job.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs
