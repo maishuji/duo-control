@@ -319,8 +319,8 @@ no ASUS hardware, desktop libraries, or root privileges.
   production writer selects a device. A read-only snapshot now records the
   candidate's ASUS USB ID (`0b05:19b6`), HID boot-keyboard interface, and `asus`
   driver; the CLI now displays the available USB/interface attributes per
-  candidate. This still does not distinguish an internal keyboard from an
-  external ASUS keyboard or establish a writer-safe allowlist. See the
+  candidate. A udev query exposed topology only, not an internal-versus-external
+  discriminator. This still does not establish a writer-safe allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
