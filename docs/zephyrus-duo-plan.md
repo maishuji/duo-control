@@ -407,11 +407,12 @@ to demonstrate the red phase.
 | Debian | CLI-only build, GUI build, install/upgrade/remove/purge, policy/dependency compatibility in clean images. |
 | Real hardware | Visible levels/off/on, hotkeys, coexistence, resume, power-source changes, both displays/effects untouched. |
 
-Plan CI gates for `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-and `cargo test --locked`, with separate CLI-only and GUI/target-Debian jobs.
-Adapt commands to the features chosen later and install GUI system dependencies
-only in GUI jobs. Project-wide formatting, Clippy, and tests now pass locally but
-are not yet CI gates. Add a declared minimum-toolchain job.
+The Ubuntu pull-request workflow now gates changes on project-wide formatting,
+Clippy with warnings denied, a locked build, and locked tests. Adapt commands to
+the features chosen later and add separate CLI-only and GUI/target-Debian jobs
+when those features exist. These workflow changes have been checked locally, but
+have not yet been observed on a GitHub runner. Add a declared minimum-toolchain
+job after a minimum version is established.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs
