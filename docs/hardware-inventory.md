@@ -11,7 +11,7 @@ Status: **unverified**, read-only snapshot on 2026-10-07. The owner confirmed th
 | OS | Debian GNU/Linux 12 (bookworm) | `/etc/os-release` |
 | Kernel | 6.14.0; installed `linux-image-6.14.0` package version 6.14.0-3 | `uname -r`; `dpkg-query` |
 | ASUS tooling | `asusctl` 6.1.12 and `asusd` 6.1.12 from `/usr/local/bin`; `asusd.service` active, one daemon process | `command -v`, `asusctl --version`, `systemctl is-active`, `pgrep`; daemon version printed during a failed `asusd --version` probe |
-| Desktop / session | Not yet verified | No reliable session evidence collected |
+| Desktop / session | KDE Plasma / X11 | Zed terminal environment variables `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, and `XDG_SESSION_TYPE` read on 2026-10-08; this records the current shell session only |
 
 The target is **Debian 12**, not the Debian 13 assumed by the original plan. Treat Debian 12 on this exact configuration as the first development and hardware-validation target; Debian 13 packaging and compatibility remain separate gates. The running 6.14.0 kernel is not the Debian 12 `linux-image-amd64` meta-package's observed 6.1-series version, so do not infer behavior from the distribution name alone.
 

@@ -285,7 +285,9 @@ chmod/chown workaround as the default installation path.
 ### Phase 0 — Confirm the environment and collect read-only evidence
 
 1. Confirm exact SKU/DMI product and board, BIOS version, Debian release,
-   kernel package, desktop/session, and presence/version of ASUS daemons.
+   kernel package, desktop/session, and presence/version of ASUS daemons. The
+   Zed terminal environment reports KDE Plasma on X11; reconfirm the session for
+   any future GUI acceptance testing.
 2. Align development and CI toolchains with Rust 2024; Rust 1.89 is now the
    declared and locally tested minimum for the locked dependency set. Debian
    packaging expectations remain to be verified. Do not downgrade the edition
