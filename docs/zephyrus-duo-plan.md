@@ -343,11 +343,13 @@ and upstream labels Debian unsupported. A library adapter now prototypes this
 route with a fake transport; it is not wired to the CLI, and fake tests do not
 validate D-Bus permissions or hardware behavior. Its trigger recheck is not
 atomic, so the race with concurrent privileged changes remains unresolved.
-Before exposing a write command, compare this broad interface with a scoped
-helper plus an explicitly authorized permission-policy change, including
-coexistence with the active daemon, then record a security decision. No setter
-was invoked and no hardware was written. See the
-[hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
+A proposed decision record compares the broad Aura interface, a scoped helper
+plus an explicitly authorized permission-policy change, and remaining read-only.
+Its recommendation is to keep the adapter disconnected and ship no write command
+until the owner selects an authorization model. The policy decision remains
+pending; the ADR does not authorize a setter, permission change, or hardware test.
+See the [write-authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
+and [hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
 Exit: explicit authorization policy, negative/security tests, reviewed privileged
 boundary, and owner approval for a bounded hardware trial. A root-only debug
