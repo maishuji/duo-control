@@ -1,4 +1,4 @@
-use rust_cli_tool::backlight::sysfs::read_driver_name;
+use duo_control::backlight::sysfs::read_driver_name;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 

@@ -1,4 +1,4 @@
-use rust_cli_tool::backlight::sysfs::list_keyboard_led_candidates;
+use duo_control::backlight::sysfs::list_keyboard_led_candidates;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 

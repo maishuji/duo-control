@@ -1,6 +1,6 @@
-use rust_cli_tool::backlight::BrightnessRange;
-use rust_cli_tool::backlight::asusd::{AsusdBackend, AuraTransport, aura_object_path_for_led};
-use rust_cli_tool::backlight::service::BacklightBackend;
+use duo_control::backlight::BrightnessRange;
+use duo_control::backlight::asusd::{AsusdBackend, AuraTransport, aura_object_path_for_led};
+use duo_control::backlight::service::BacklightBackend;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -135,7 +135,7 @@ fn writes_only_through_asusd_when_none_trigger_is_confirmed() {
     fixture.remove();
 }
 
-fn brightness_level(value: u32) -> rust_cli_tool::backlight::BrightnessLevel {
+fn brightness_level(value: u32) -> duo_control::backlight::BrightnessLevel {
     BrightnessRange::new(3)
         .expect("usable range")
         .validate(value)
@@ -172,7 +172,7 @@ fn fixture() -> Fixture {
 fn fixture_with_vendor(vendor: &str) -> Fixture {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "rust-cli-tool-asusd-{}-{}",
+        "duo-control-asusd-{}-{}",
         std::process::id(),
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     ));

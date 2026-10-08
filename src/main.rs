@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use rust_cli_tool::backlight::sysfs::{
+use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
 };
@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "rust-cli-tool")]
+#[command(name = "duo-control")]
 #[command(version = "0.0.1")]
 #[command(author = "Quentin Cartier")]
-#[command(about = "Read-only keyboard backlight discovery")]
+#[command(about = "Read-only ASUS Duo hardware discovery")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -50,7 +50,7 @@ fn io_error_kind(error: &io::Error) -> &'static str {
 }
 
 fn level_json(
-    result: &Result<rust_cli_tool::backlight::service::BacklightStatus, LedReadError>,
+    result: &Result<duo_control::backlight::service::BacklightStatus, LedReadError>,
 ) -> Value {
     match result {
         Ok(status) => json!({

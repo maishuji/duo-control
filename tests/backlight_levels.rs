@@ -1,4 +1,4 @@
-use rust_cli_tool::backlight::{BrightnessError, BrightnessRange};
+use duo_control::backlight::{BrightnessError, BrightnessRange};
 
 #[test]
 fn four_level_keyboard_accepts_only_native_levels() {

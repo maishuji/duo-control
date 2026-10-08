@@ -1,5 +1,5 @@
-use rust_cli_tool::backlight::BrightnessError;
-use rust_cli_tool::backlight::sysfs::{LedReadError, read_led};
+use duo_control::backlight::BrightnessError;
+use duo_control::backlight::sysfs::{LedReadError, read_led};
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> PathBuf {

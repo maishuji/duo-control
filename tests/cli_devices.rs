@@ -8,7 +8,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rust-cli-tool"))
+    Command::new(env!("CARGO_BIN_EXE_duo-control"))
         .args(args)
         .output()
         .expect("CLI binary starts")
@@ -155,7 +155,7 @@ fn status_refuses_to_select_when_candidates_are_ambiguous() {
 fn single_candidate_fixture() -> PathBuf {
     static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "rust-cli-tool-status-{}-{}",
+        "duo-control-status-{}-{}",
         std::process::id(),
         NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
