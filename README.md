@@ -49,12 +49,13 @@ cargo run --locked -- status --json
 ## Development / Testing
 
 ```sh
+cargo fmt --all -- --check
 cargo build --locked
 cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. Check formatting of files you modify with `rustfmt --edition 2024 --check <files>`. CI currently runs only a locked build and tests on Ubuntu pull requests, not Debian, GUI, or hardware checks.
+Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. `cargo fmt --all -- --check` now passes locally. CI currently runs only a locked build and tests on Ubuntu pull requests, not formatting, Clippy, Debian, GUI, or hardware checks.
 
 Tests are fixture/fake-backed and require no ASUS device or root. Passing tests **do not** verify visible illumination, daemon compatibility, or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
 
