@@ -81,6 +81,61 @@ pub fn read_driver_name(directory: &Path) -> io::Result<String> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "driver name is not UTF-8"))
 }
 
+/// USB device and interface attributes observed through a keyboard LED's device link.
+///
+/// These values are descriptive evidence only. They do not prove that a device is
+/// internal or authorize selecting it for writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbInterfaceEvidence {
+    /// USB vendor ID read from the interface's parent device.
+    pub vendor_id: String,
+    /// USB product ID read from the interface's parent device.
+    pub product_id: String,
+    /// USB interface class as reported by sysfs.
+    pub interface_class: String,
+    /// USB interface subclass as reported by sysfs.
+    pub interface_subclass: String,
+    /// USB interface protocol as reported by sysfs.
+    pub interface_protocol: String,
+}
+
+/// Read USB device and interface attributes for an explicitly specified LED.
+///
+/// Returns `NotFound` when the LED is not backed by a USB interface.
+pub fn read_usb_interface_evidence(directory: &Path) -> io::Result<UsbInterfaceEvidence> {
+    let device = fs::canonicalize(directory.join("device"))?;
+    for interface in device.ancestors() {
+        let interface_class = match read_sysfs_attribute(interface, "bInterfaceClass") {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let usb_device = interface.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "USB interface has no parent device",
+            )
+        })?;
+        return Ok(UsbInterfaceEvidence {
+            vendor_id: read_sysfs_attribute(usb_device, "idVendor")?,
+            product_id: read_sysfs_attribute(usb_device, "idProduct")?,
+            interface_class,
+            interface_subclass: read_sysfs_attribute(interface, "bInterfaceSubClass")?,
+            interface_protocol: read_sysfs_attribute(interface, "bInterfaceProtocol")?,
+        });
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "LED device is not attached to a USB interface",
+    ))
+}
+
+fn read_sysfs_attribute(directory: &Path, attribute: &str) -> io::Result<String> {
+    Ok(fs::read_to_string(directory.join(attribute))?
+        .trim()
+        .to_owned())
+}
+
 /// List plausible keyboard LED names under a caller-provided LED class root.
 ///
 /// Names alone do not establish device identity or authorize selection.
@@ -105,6 +160,8 @@ pub struct CandidateEvidence {
     pub name: String,
     /// Resolved parent-driver name or the failure to obtain it.
     pub driver: io::Result<String>,
+    /// USB device/interface attributes or the failure to obtain them.
+    pub usb_interface: io::Result<UsbInterfaceEvidence>,
     /// Validated native level and maximum or the failure to obtain them.
     pub level: Result<BacklightStatus, LedReadError>,
     /// Observed trigger state or the failure to read it.
@@ -122,6 +179,7 @@ pub fn inventory_keyboard_led_candidates(class_root: &Path) -> io::Result<Vec<Ca
         evidence.push(CandidateEvidence {
             name,
             driver: read_driver_name(&directory),
+            usb_interface: read_usb_interface_evidence(&directory),
             level: read_led(&directory),
             trigger: read_trigger(&directory),
         });

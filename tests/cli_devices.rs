@@ -53,6 +53,7 @@ fn devices_text_reports_evidence_and_explicitly_does_not_select() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("text is UTF-8");
     assert!(text.contains("asus::kbd_backlight: driver=asus brightness=2/3 trigger=none"));
+    assert!(text.contains("usb=unavailable"));
     assert!(text.contains("Candidates are observations only; none was selected."));
 }
 
@@ -112,6 +113,12 @@ fn status_reports_the_single_candidate_without_claiming_verified_identity() {
     assert_eq!(json["candidate"]["name"], "asus::kbd_backlight");
     assert_eq!(json["candidate"]["level"]["brightness"], 2);
     assert_eq!(json["candidate"]["level"]["max_brightness"], 3);
+    assert_eq!(json["candidate"]["usb_interface"]["status"], "ok");
+    assert_eq!(json["candidate"]["usb_interface"]["vendor_id"], "0b05");
+    assert_eq!(json["candidate"]["usb_interface"]["product_id"], "19b6");
+    assert_eq!(json["candidate"]["usb_interface"]["class"], "03");
+    assert_eq!(json["candidate"]["usb_interface"]["subclass"], "01");
+    assert_eq!(json["candidate"]["usb_interface"]["protocol"], "01");
 }
 
 #[test]
@@ -153,7 +160,19 @@ fn single_candidate_fixture() -> PathBuf {
         NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let led = root.join("asus::kbd_backlight");
+    let usb_device = root.join("devices/usb1/1-3");
+    let usb_interface = usb_device.join("1-3:1.0");
+    let hid_device = usb_interface.join("0003:0B05:19B6.0001");
     std::fs::create_dir_all(&led).expect("create LED fixture");
+    std::fs::create_dir_all(&hid_device).expect("create HID fixture");
+    std::fs::write(usb_device.join("idVendor"), "0b05\n").expect("write vendor ID");
+    std::fs::write(usb_device.join("idProduct"), "19b6\n").expect("write product ID");
+    std::fs::write(usb_interface.join("bInterfaceClass"), "03\n").expect("write interface class");
+    std::fs::write(usb_interface.join("bInterfaceSubClass"), "01\n")
+        .expect("write interface subclass");
+    std::fs::write(usb_interface.join("bInterfaceProtocol"), "01\n")
+        .expect("write interface protocol");
+    std::os::unix::fs::symlink(&hid_device, led.join("device")).expect("link HID device");
     std::fs::write(led.join("brightness"), "2\n").expect("write brightness");
     std::fs::write(led.join("max_brightness"), "3\n").expect("write maximum");
     std::fs::write(led.join("trigger"), "[none] timer\n").expect("write trigger");

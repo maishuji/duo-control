@@ -28,14 +28,14 @@ There is no end-user keyboard-backlight application or Debian package to install
 cargo run --locked -- --help
 ```
 
-List read-only keyboard LED candidates and their independently collected driver, brightness, and trigger evidence:
+List read-only keyboard LED candidates and their independently collected driver, USB interface, brightness, and trigger evidence:
 
 ```sh
 cargo run --locked -- devices
 cargo run --locked -- devices --json
 ```
 
-The command reads `/sys/class/leds` by default. Tests and diagnostics may point it at an explicit fixture root with `--sysfs-root PATH`; the command never writes or chooses a candidate. Missing and malformed candidate attributes appear as per-field errors; a missing root fails with a nonzero exit and a diagnostic on stderr. No candidates is a successful empty inventory.
+The command reads `/sys/class/leds` by default. Tests and diagnostics may point it at an explicit fixture root with `--sysfs-root PATH`; the command never writes or chooses a candidate. USB vendor/product and interface class/subclass/protocol are observations only; missing USB interfaces and malformed candidate attributes appear as per-field errors. These attributes do not prove internal-keyboard identity. A missing root fails with a nonzero exit and a diagnostic on stderr. No candidates is a successful empty inventory.
 
 Read status only when exactly one candidate exists:
 

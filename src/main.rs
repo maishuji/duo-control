@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use rust_cli_tool::backlight::sysfs::{
-    CandidateEvidence, LedReadError, TriggerReadError, TriggerState,
+    CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
 };
 use serde_json::{Value, json};
@@ -86,6 +86,34 @@ fn driver_json(result: &io::Result<String>) -> Value {
     }
 }
 
+fn usb_interface_json(result: &io::Result<UsbInterfaceEvidence>) -> Value {
+    match result {
+        Ok(evidence) => json!({
+            "status": "ok",
+            "vendor_id": evidence.vendor_id,
+            "product_id": evidence.product_id,
+            "class": evidence.interface_class,
+            "subclass": evidence.interface_subclass,
+            "protocol": evidence.interface_protocol,
+        }),
+        Err(error) => json!({ "status": "error", "kind": io_error_kind(error) }),
+    }
+}
+
+fn usb_interface_summary(result: &io::Result<UsbInterfaceEvidence>) -> String {
+    match result {
+        Ok(evidence) => format!(
+            "{}:{} {}/{}/{}",
+            evidence.vendor_id,
+            evidence.product_id,
+            evidence.interface_class,
+            evidence.interface_subclass,
+            evidence.interface_protocol
+        ),
+        Err(_) => "unavailable".to_owned(),
+    }
+}
+
 fn trigger_json(result: &Result<TriggerState, TriggerReadError>) -> Value {
     match result {
         Ok(TriggerState::Missing) => json!({ "status": "missing" }),
@@ -103,6 +131,7 @@ fn candidate_json(candidate: &CandidateEvidence) -> Value {
     json!({
         "name": candidate.name,
         "driver": driver_json(&candidate.driver),
+        "usb_interface": usb_interface_json(&candidate.usb_interface),
         "level": level_json(&candidate.level),
         "trigger": trigger_json(&candidate.trigger),
     })
@@ -129,9 +158,10 @@ fn print_devices(root: &std::path::Path, json_output: bool) -> Result<(), io::Er
                 Ok(TriggerState::Active(name)) => name.clone(),
                 Err(_) => "unavailable".to_owned(),
             };
+            let usb_interface = usb_interface_summary(&candidate.usb_interface);
             println!(
-                "{}: driver={} brightness={} trigger={}",
-                candidate.name, driver, level, trigger
+                "{}: driver={} brightness={} trigger={} usb={}",
+                candidate.name, driver, level, trigger, usb_interface
             );
         }
         println!("Candidates are observations only; none was selected.");
@@ -177,9 +207,10 @@ fn print_status(root: &std::path::Path, json_output: bool) -> Result<(), io::Err
             Ok(TriggerState::Active(name)) => name.clone(),
             Err(_) => "unavailable".to_owned(),
         };
+        let usb_interface = usb_interface_summary(&candidate.usb_interface);
         println!(
-            "{}: driver={} brightness={} trigger={}",
-            candidate.name, driver, level, trigger
+            "{}: driver={} brightness={} trigger={} usb={}",
+            candidate.name, driver, level, trigger, usb_interface
         );
         println!("Candidate identity is unverified; observations are read-only.");
     }
