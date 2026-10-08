@@ -2,9 +2,9 @@
 
 Status: living plan (begun 2026-10-06). The library has a fake-backed core and
 fixture-backed, read-only LED inventory; the binary also has read-only `devices`
-and conservative `status` commands. The legacy `lsblk` lookup remains available.
-No brightness-control CLI, GUI, authorized production write backend, or visible
-hardware response has been validated.
+and conservative `status` commands. The former `lsblk` practice lookup has been
+retired. No brightness-control CLI, GUI, authorized production write backend, or
+visible hardware response has been validated.
 
 ## 1. Goal and first-release scope
 
@@ -39,10 +39,8 @@ feature is reliable.
   inventory in text or JSON, with an injectable sysfs root for fixtures. The
   `status` command reports evidence only when exactly one candidate exists and
   marks its identity unverified; it refuses zero or multiple candidates. Neither
-  command modifies hardware. The legacy `--device` `lsblk` lookup remains
-  available; [`src/lib.rs`](../src/lib.rs) still contains its production
-  `unwrap()` calls and weak error reporting, which are not a hardware-backend
-  pattern.
+  command modifies hardware. The former practice `--device` `lsblk` lookup and
+  its subprocess wrapper have been removed.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
@@ -66,9 +64,8 @@ feature is reliable.
   required notices when updating project branding.
 
 Reuse the repository, Git history, Cargo scaffold, and CLI parsing experience.
-Do not reuse the `lsblk` subprocess wrapper as a keyboard-control abstraction.
-Retire the practice feature in a dedicated, explicitly agreed migration step;
-do not silently delete it or rewrite history.
+Do not reuse the retired `lsblk` subprocess wrapper as a keyboard-control
+abstraction.
 
 Local validation: this Zed command environment defaults to Debian's Cargo
 1.65.0/Rust 1.63.0, which cannot parse edition 2024. With the user-local rustup
@@ -322,8 +319,7 @@ no ASUS hardware, desktop libraries, or root privileges.
   driver; this still does not distinguish an internal keyboard from an external
   ASUS keyboard or establish a writer-safe allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
-- [ ] Replace the practice feature only in an agreed migration step, including
-  its README/help update.
+- [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
 Exit: useful status on the target laptop and harmless, understandable behavior
 in containers, VMs, and unsupported machines. No hardware writes yet.

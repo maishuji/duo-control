@@ -1,6 +1,6 @@
 # Documentation
 
-This project is moving from a Rust `lsblk` practice CLI toward a Debian-first Zephyrus Duo keyboard-backlight application. The binary offers read-only `devices` inventory and `status` commands alongside the legacy `--device` lookup. The library has an unvalidated `asusd` Aura brightness adapter, but the CLI does not invoke it. Candidate identity remains unverified; there is no brightness-control CLI, GUI, or validated hardware-write support. Start with the [project README](../README.md) for safe build and usage instructions.
+This project is a Debian-first Zephyrus Duo keyboard-backlight application prototype, migrated from a Rust `lsblk` practice CLI. The binary offers read-only `devices` inventory and `status` commands. The library has an unvalidated `asusd` Aura brightness adapter, but the CLI does not invoke it. Candidate identity remains unverified; there is no brightness-control CLI, GUI, or validated hardware-write support. Start with the [project README](../README.md) for safe build and usage instructions.
 
 ## Reading paths
 

@@ -12,11 +12,8 @@ use std::process::ExitCode;
 #[command(name = "rust-cli-tool")]
 #[command(version = "0.0.1")]
 #[command(author = "Quentin Cartier")]
-#[command(about = "Read-only keyboard backlight discovery; legacy lsblk lookup")]
+#[command(about = "Read-only keyboard backlight discovery")]
 struct Cli {
-    /// Legacy lsblk device lookup.
-    #[arg(long)]
-    device: Option<String>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -189,26 +186,12 @@ fn print_status(root: &std::path::Path, json_output: bool) -> Result<(), io::Err
     Ok(())
 }
 
-fn print_legacy_lsblk(device: &str) -> Result<(), io::Error> {
-    let value = rust_cli_tool::run_lsblk(device);
-    let output = serde_json::to_string(&value).map_err(io::Error::other)?;
-    println!("Value: {output}");
-    Ok(())
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if cli.command.is_some() && cli.device.is_some() {
-        eprintln!("--device cannot be combined with a subcommand");
-        return ExitCode::FAILURE;
-    }
     let result = match cli.command {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
-        None => match cli.device {
-            Some(device) => print_legacy_lsblk(&device),
-            None => Ok(()),
-        },
+        None => Ok(()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
