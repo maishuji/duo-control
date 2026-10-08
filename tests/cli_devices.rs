@@ -87,11 +87,11 @@ fn devices_reports_root_errors_on_stderr_with_a_failure_exit() {
 }
 
 #[test]
-fn rejects_legacy_device_option_combined_with_a_subcommand() {
-    let output = run(&["--device", "sda", "devices"]);
+fn rejects_the_retired_device_option() {
+    let output = run(&["--device", "sda"]);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be combined"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--device'"));
 }
 
 #[test]
@@ -161,11 +161,11 @@ fn single_candidate_fixture() -> PathBuf {
 }
 
 #[test]
-fn help_keeps_the_legacy_device_option_and_documents_devices() {
+fn help_documents_keyboard_commands_without_the_retired_device_option() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).expect("help is UTF-8");
-    assert!(help.contains("--device"));
+    assert!(!help.contains("--device"));
     assert!(help.contains("devices"));
     assert!(help.contains("status"));
 }

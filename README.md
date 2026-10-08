@@ -10,7 +10,7 @@ Install a Rust toolchain that supports edition 2024 (the current code has been t
 cargo test --locked
 ```
 
-The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has read-only `devices` inventory and `status` commands; it does not control brightness. `cargo run --locked -- --help` also documents the retained legacy `lsblk` option. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has read-only `devices` inventory and `status` commands; it does not control brightness. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
 
 ## Overview
 
@@ -20,7 +20,7 @@ The first investigation targets one confirmed GX650RX on Debian 12. The [read-on
 
 ## Installation
 
-There is no end-user keyboard-backlight application or Debian package to install yet. To build the development prototype, use a Rust edition-2024-compatible toolchain and run `cargo build --locked` in this checkout. This builds the legacy executable and the developing library; it does **not** install a keyboard controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
+There is no end-user keyboard-backlight application or Debian package to install yet. To build the development prototype, use a Rust edition-2024-compatible toolchain and run `cargo build --locked` in this checkout. This builds the read-only CLI and developing library; it does **not** install a keyboard controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
 
 ## Usage
 
@@ -44,7 +44,7 @@ cargo run --locked -- status
 cargo run --locked -- status --json
 ```
 
-`status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The CLI does not provide `on`, `off`, or brightness-setting commands. The legacy `--device <name>` practice `lsblk` lookup remains available for compatibility.
+`status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The CLI does not provide `on`, `off`, or brightness-setting commands.
 
 ## Development / Testing
 
@@ -54,7 +54,7 @@ cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. The project-wide `cargo fmt --check` still reports pre-existing formatting in the practice code; check formatting of files you modify with `rustfmt --edition 2024 --check <files>` until the legacy code is migrated. CI currently runs only a locked build and tests on Ubuntu pull requests, not Debian, GUI, or hardware checks.
+Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. Check formatting of files you modify with `rustfmt --edition 2024 --check <files>`. CI currently runs only a locked build and tests on Ubuntu pull requests, not Debian, GUI, or hardware checks.
 
 Tests are fixture/fake-backed and require no ASUS device or root. Passing tests **do not** verify visible illumination, daemon compatibility, or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
 
