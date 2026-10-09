@@ -322,10 +322,12 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [ ] Establish stronger internal-keyboard identity evidence before any
   production writer selects a device. Read-only snapshots record ASUS USB ID
   `0b05:19b6`, product string `N-KEY Device`, Linux input name `Asus Keyboard`,
-  HID boot-keyboard interface, and the `asus` HID driver. A separate Logitech
-  USB receiver is also visible, but the ASUS product string and USB topology
-  still do not prove the device is built into the chassis or establish a
-  writer-safe allowlist. See the
+  HID boot-keyboard interface, and the `asus` HID driver. Upstream Linux v6.14
+  classifies this product ID as an ASUS ROG N-Key keyboard and enables HID
+  backlight handling; that mapping is not GX650RX-specific. A separate Logitech
+  USB receiver is also visible, but the ASUS descriptors and USB topology still
+  do not prove the device is built into the chassis or establish a writer-safe
+  allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
