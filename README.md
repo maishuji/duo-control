@@ -14,7 +14,7 @@ The tests use in-memory fakes and repository fixtures; they do not write to hard
 
 ## Overview
 
-The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation. Current work remains read-only: fixture-tested LED inventory, `devices` and `status` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Candidate identity remains unverified; no hardware write has been tested.
+The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation; see the [model and hardware-surface matrix](docs/support-matrix.md). Current work remains read-only: fixture-tested LED inventory, `devices` and `status` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Candidate identity remains unverified; no hardware write has been tested.
 
 The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes** and does not establish compatibility even for this configuration. Zenbook Duo and other ASUS Duo models are future, separately validated targets. The accepted current policy is read-only; revisit the [security and authorization gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate) before any production write.
 

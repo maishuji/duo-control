@@ -12,7 +12,8 @@ The long-term goal is an independent Linux application for ASUS Duo laptops,
 with controls for keyboard backlighting, numpad behavior, and Duo secondary
 screens. Zephyrus Duo and Zenbook Duo are distinct hardware targets: do not
 infer support for one from evidence about the other, and maintain a separate
-validation record for every supported model and control surface.
+validation record for every supported model and control surface in the
+[model and hardware-surface matrix](support-matrix.md).
 
 The current implementation step remains deliberately read-only:
 
