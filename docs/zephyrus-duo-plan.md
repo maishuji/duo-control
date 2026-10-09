@@ -294,8 +294,11 @@ chmod/chown workaround as the default installation path.
    declared and locally tested minimum for the locked dependency set. Debian
    packaging expectations remain to be verified. Do not downgrade the edition
    just to hide an environment blocker.
-3. Capture relevant LED names, parent drivers, brightness ranges, and triggers.
-   No serial numbers, machine UUIDs, or privileged hardware writes are needed.
+3. Capture read-only evidence for the relevant surfaces: keyboard LED names,
+   parent drivers, ranges, and triggers; input devices; and display connectors,
+   modes, and status. Avoid collecting serials or raw EDID; if display identity
+   is required, extract only non-serial fields. No privileged hardware writes
+   are needed.
 4. Record sanitized fixtures and a support matrix row marked **unverified**.
 5. Agree project naming, whether to retire `lsblk`, and first-release scope.
 
