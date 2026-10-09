@@ -1,6 +1,6 @@
 # Phase 0 hardware inventory: GX650RX
 
-Status: **unverified**, read-only snapshot on 2026-10-07. The owner confirmed that this is the target machine. This record does not establish working brightness writes or model-wide support.
+Status: **unverified**, read-only inventory begun 2026-10-07 and updated 2026-10-09. The owner confirmed that this is the target machine. This record does not establish working brightness writes or model-wide support.
 
 ## Target configuration
 
@@ -31,6 +31,8 @@ Other LED-class entries include network, lock-key and storage LEDs; no second `k
 
 A further read-only ancestry check on 2026-10-08 confirmed that the LED's resolved HID device is bound to the `asus` driver and belongs to USB vendor/product `0b05:19b6`. Its USB interface reports class/subclass/protocol `03/01/01`, consistent with a HID boot-keyboard interface. A udev property query restricted to non-serial fields returned USB topology properties (`ID_PATH` and `ID_PATH_TAG`) but no `ID_INPUT_KEYBOARD` property. The topology does not distinguish an internal device from an external ASUS keyboard. These observations strengthen the keyboard-interface evidence but do not establish a writer-safe allowlist.
 
+A new read-only snapshot on 2026-10-09 found the USB parent descriptors `ASUSTeK Computer Inc.` / `N-KEY Device`, and the associated Linux input device is named `Asus Keyboard`. It appears on USB topology path `pci-0000:06:00.3-usb-0:3`; no serial number was read. The machine also has a separate Logitech `USB Receiver` (`046d:c548`) and a corresponding `Logitech USB Receiver` input device on a different USB controller/path. This distinguishes the observed ASUS device from that Logitech receiver, but does not prove that the ASUS `N-KEY Device` is physically built into the chassis rather than an external ASUS device. Product strings, a keyboard-class interface, and USB topology alone remain insufficient to establish internal identity.
+
 `asusd` was already running during the original inventory. Do not choose a production write route merely because sysfs appears writable to some caller. The follow-up read-only D-Bus inspection below adds evidence about the installed daemon, but does not establish a safe writer.
 
 ## ASUS daemon D-Bus inspection
@@ -56,7 +58,7 @@ The v6.1.12 daemon source also restores brightness during lifecycle handling. It
 
 - No brightness, trigger, D-Bus write, driver, permission, firmware, or display setting was changed. Hardware status remains **unverified**; the owner must observe actual keyboard response during a separately approved, reversible write trial after authorization and coexistence review.
 - `asusctl --version` reported version 6.1.12 but also printed CLI help. `asusd --version` unexpectedly attempted to read `/etc/asusd/asusd.ron`, received permission denied, and panicked. Do not rerun that command as a version probe or infer daemon API compatibility from it.
-- At the time of this inventory, Zed resolved `/usr/bin/cargo` 1.65 and `/usr/bin/rustc` 1.63 because `~/.cargo/bin` was absent from its `PATH`. With the owner's rustup stable toolchain (Cargo/Rust 1.99) first on a temporary `PATH`, the then-current brightness-range slice passed four tests. This is a dated snapshot, not the current test count; see the [project README](../README.md#development--testing) for development checks. A tested minimum Rust version remains to be established. No physical hardware acceptance is implied by the tests.
-- Still to confirm: exact installed `asusd` version and version-matched API documentation; authorization and write ownership/coexistence without invoking setters; desktop/session; final product and binary naming; and the owner-approved write-test procedure. The former `lsblk` practice command has been retired. Debian 13 compatibility and packaging require their own validation.
+- A previous Zed terminal snapshot resolved `/usr/bin/cargo` 1.65 and `/usr/bin/rustc` 1.63 because `~/.cargo/bin` was absent from `PATH`; this is not the project's supported build toolchain. The project now declares Rust 1.89 as its minimum and documents the validated development checks in the [project README](../README.md#development--testing). Software tests do not imply physical hardware acceptance.
+- The target configuration, installed `asusd` version (6.1.12), current KDE/X11 session, product name (`Duo Control`), and Rust 1.89 minimum are recorded elsewhere in this inventory or the [project README](../README.md). The remaining Phase 2 question is whether the ASUS `N-KEY Device` is demonstrably the built-in keyboard; this read-only evidence does not resolve that. The owner-selected policy remains read-only: any future write-path investigation or hardware test requires a new explicit authorization decision. GUI acceptance and Debian 13 packaging remain separate validation gates.
 
 See the [implementation plan](zephyrus-duo-plan.md) for the staged safety and acceptance gates. Fixture-based software inventory added after this hardware snapshot does not change the **unverified** support status.
