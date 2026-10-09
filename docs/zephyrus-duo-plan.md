@@ -320,11 +320,12 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [x] Define conservative read-only selection: report the only candidate;
   refuse zero/multiple candidates and mark identity unverified.
 - [ ] Establish stronger internal-keyboard identity evidence before any
-  production writer selects a device. A read-only snapshot now records the
-  candidate's ASUS USB ID (`0b05:19b6`), HID boot-keyboard interface, and `asus`
-  driver; the CLI now displays the available USB/interface attributes per
-  candidate. A udev query exposed topology only, not an internal-versus-external
-  discriminator. This still does not establish a writer-safe allowlist. See the
+  production writer selects a device. Read-only snapshots record ASUS USB ID
+  `0b05:19b6`, product string `N-KEY Device`, Linux input name `Asus Keyboard`,
+  HID boot-keyboard interface, and the `asus` HID driver. A separate Logitech
+  USB receiver is also visible, but the ASUS product string and USB topology
+  still do not prove the device is built into the chassis or establish a
+  writer-safe allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
