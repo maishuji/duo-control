@@ -1,3 +1,6 @@
+#[cfg(feature = "experimental-display-writes")]
+pub mod watchdog;
+
 use serde_json::Value;
 use std::io;
 use std::process::Command;
