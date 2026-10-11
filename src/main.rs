@@ -3,6 +3,7 @@ use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
 };
+use duo_control::input::{HidIdentity, inventory_touchpads};
 use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
@@ -36,6 +37,15 @@ enum Commands {
         json: bool,
         /// LED class root (defaults to the Linux keyboard LED class).
         #[arg(long, value_name = "PATH", default_value = "/sys/class/leds")]
+        sysfs_root: PathBuf,
+    },
+    /// List touchpad-name candidates using read-only sysfs metadata only.
+    Touchpads {
+        /// Emit JSON evidence without claiming NumberPad support or state.
+        #[arg(long)]
+        json: bool,
+        /// Input class root (defaults to the Linux input class).
+        #[arg(long, value_name = "PATH", default_value = "/sys/class/input")]
         sysfs_root: PathBuf,
     },
 }
@@ -217,11 +227,79 @@ fn print_status(root: &std::path::Path, json_output: bool) -> Result<(), io::Err
     Ok(())
 }
 
+fn hid_identity_json(result: &io::Result<HidIdentity>) -> Value {
+    match result {
+        Ok(hid) => json!({
+            "status": "ok",
+            "name": hid.name,
+            "id": hid.id,
+            "driver": hid.driver,
+        }),
+        Err(error) => json!({ "status": "error", "kind": io_error_kind(error) }),
+    }
+}
+
+fn print_touchpads(root: &std::path::Path, json_output: bool) -> io::Result<()> {
+    let inventory = inventory_touchpads(root).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot read input class root {}: {error}", root.display()),
+        )
+    })?;
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "candidates": inventory.candidates.iter().map(|candidate| json!({
+                    "input": candidate.input,
+                    "name": candidate.name,
+                    "hid": hid_identity_json(&candidate.hid),
+                    "numberpad": "unverified",
+                })).collect::<Vec<_>>(),
+                "unreadable_inputs": inventory.unreadable_inputs.iter().map(|issue| json!({
+                    "input": issue.input,
+                    "kind": io_error_kind(&issue.source),
+                })).collect::<Vec<_>>(),
+            })
+        );
+    } else {
+        if inventory.candidates.is_empty() {
+            println!("No touchpad-name candidates found.");
+        }
+        for candidate in &inventory.candidates {
+            match &candidate.hid {
+                Ok(hid) => println!(
+                    "{}: name={} hid={} driver={}",
+                    candidate.input, candidate.name, hid.id, hid.driver
+                ),
+                Err(error) => println!(
+                    "{}: name={} hid=unavailable ({})",
+                    candidate.input,
+                    candidate.name,
+                    io_error_kind(error)
+                ),
+            }
+        }
+        for issue in &inventory.unreadable_inputs {
+            println!(
+                "{}: input name unavailable ({})",
+                issue.input,
+                io_error_kind(&issue.source)
+            );
+        }
+        println!(
+            "Touchpad names are heuristics; NumberPad support/state is unverified. No device selected."
+        );
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
+        Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
         None => Ok(()),
     };
     match result {

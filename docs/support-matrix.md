@@ -5,14 +5,19 @@ observed interface is not a support claim: it does not establish that the
 interface controls the intended physical component, that changes work, or that a
 write path is safe. Evidence from one model must not be applied to another.
 
-Last updated: 2026-10-09.
+Last updated: 2026-10-10.
 
 ## Status meanings
 
 - **Observed; unverified:** a candidate interface or device was observed, but its
   physical identity, visible behavior, or safe operation has not been validated.
-- **Not investigated:** no model-specific evidence has been collected. This does
-  not mean the feature is unsupported.
+- **Not investigated:** no model-specific behavior or usable interface has been
+  established. Preliminary searches that find no relevant interface do not
+  establish lack of support. This status does not mean the feature is unsupported.
+- **Owner-confirmed; limited:** the owner confirmed operation on the recorded
+  configuration during the recovery session, but detailed mapping, restoration,
+  persistence, and broader acceptance tests remain incomplete. This is not a
+  family-wide support claim or validation of a Duo Control write backend.
 - **Hardware-validated:** reserved for a separately approved, controlled test
   with owner-observed behavior on the exact model and configuration. No entry
   currently has this status.
@@ -22,13 +27,13 @@ Last updated: 2026-10-09.
 | Exact model | Hardware surface | Read-only evidence | Status |
 | --- | --- | --- | --- |
 | ROG Zephyrus Duo 16 GX650RX (`GX650RX`) | Keyboard backlight | Debian 12, kernel 6.14.0: `asus::kbd_backlight` candidate, ASUS USB ID `0b05:19b6`, USB product `N-KEY Device`, HID interface, and `asus` driver. Upstream Linux v6.14 maps the ID to an ROG N-Key keyboard. Whether this device is the built-in keyboard is not proven; no visible brightness change has been tested. See the [hardware inventory](hardware-inventory.md#keyboard-led-observations). | **Observed; unverified** |
-| ROG Zephyrus Duo 16 GX650RX (`GX650RX`) | Numpad behavior | The `ASUE140F:00 04F3:31F7` input is classified by udev as an ASUS touchpad on I²C-HID. No NumberPad-specific input or control was identified; the standard keyboard NumLock indicator is not evidence of a touchpad NumberPad feature. “Numpad” remains undefined as physical keys, a touchpad feature, or another control surface. | **Not investigated** |
+| ROG Zephyrus Duo 16 GX650RX (`GX650RX`) | Touchpad ASUS NumberPad | ASUS's [GX650RX Windows 11 support page](https://www.asus.com/es/supportonly/gx650rx/helpdesk_download/) lists ASUS NumberPad Driver V17.0.0.27 and V17.0.0.25. Both official driver records list `HID\ASUE140F&Col02`, and the shared GX650R(M/S/W/X) manual describes NumberPad usage. [Checksum-verified static package inspection](hardware-inventory.md#authorized-static-inspection-of-the-windows-package) confirms NumberPad `Col02`, companion Keyboard `Col04`, and GVL layout parameter declarations. A [static binary pass](hardware-inventory.md#static-binary-metadata-and-protocol-limits) found a companion `Col04` reference and driver/service interface clues, but recovered no verified protocol; no package content was executed. The local `ASUE140F:00 04F3:31F7` I²C-HID device exposes mouse-, touchpad-, and keyboard-named inputs; metadata alone does not establish an operational NumberPad. A [sysfs descriptor decode](hardware-inventory.md#hid-descriptor-structure-and-identifier-limits) confirms a standard Keyboard collection and structurally matching vendor Feature report, but neither establishes firmware behavior or Windows `Col02` mapping. The owner reports prior successful use on this unit under Windows and Debian, with a grid hidden while off. A [read-only regression check](hardware-inventory.md#owner-reported-operation-and-current-debian-regression) found the installed NumberPad user service failed, selecting `gx551` and hard-coding X display `:1` while the current session uses `:0`. An [authorized display-only drop-in](hardware-inventory.md#authorized-display-configuration-correction) now sets `:0`. A subsequent [authorized one-shot start](hardware-inventory.md#authorized-one-shot-service-start) of the existing driver succeeded: active/running, zero retries, unchanged `gx551`. The owner subsequently confirmed that long-touch activation works and NumberPad is usable; no XKB reset was required. A later check shows the runtime guard is no longer loaded and the packaged retry policy is effective. The original mismatch is a strengthened startup-regression lead, not a confirmed traceback; keyboard-layout causation is unproven. No NumberPad control was found in reviewed `asusctl` v6.1.12 interfaces. Current usability is owner-confirmed; full key mapping, restoration, session persistence, Windows/Linux collection equivalence, and safe new-writer control remain unvalidated. See the [touchpad investigation](hardware-inventory.md#touchpad-numberpad-investigation) and [upstream runtime safety review](hardware-inventory.md#upstream-runtime-review-and-remaining-gates); the pinned upstream runtime was not run; the installed older runtime was started only under the separately recorded authorization. See the [owner-confirmed recovery](hardware-inventory.md#owner-confirmed-numberpad-recovery). | **Owner-confirmed; limited** |
 | ROG Zephyrus Duo 16 GX650RX (`GX650RX`) | Duo secondary screen | X11/KScreen reports active `eDP` at 3840×2400@120 and `DisplayPort-0` at 3840×1100@60, with the latter positioned below the primary output and reported as 340×100 mm. DRM reports `card0-DP-1` connected and enabled. This is consistent with a Duo secondary panel, but the connector has not been physically identified; no raw EDID was read and no display control was tested. | **Observed; unverified** |
 | ASUS Zenbook Duo (exact SKU not recorded) | Keyboard backlight | No model-specific evidence collected. | **Not investigated** |
-| ASUS Zenbook Duo (exact SKU not recorded) | Numpad behavior | No model-specific evidence collected; behavior is not yet specified. | **Not investigated** |
+| ASUS Zenbook Duo (exact SKU not recorded) | Touchpad ASUS NumberPad | No model-specific evidence collected. | **Not investigated** |
 | ASUS Zenbook Duo (exact SKU not recorded) | Duo secondary screen | No model-specific evidence collected. | **Not investigated** |
 | Other Zephyrus Duo variants (exact SKU not recorded) | Keyboard backlight | No exact model/configuration has been inventoried here. | **Not investigated** |
-| Other Zephyrus Duo variants (exact SKU not recorded) | Numpad behavior | No exact model/configuration has been inventoried here. | **Not investigated** |
+| Other Zephyrus Duo variants (exact SKU not recorded) | Touchpad ASUS NumberPad | No exact model/configuration has been inventoried here. | **Not investigated** |
 | Other Zephyrus Duo variants (exact SKU not recorded) | Duo secondary screen | No exact model/configuration has been inventoried here. | **Not investigated** |
 
 ## How to extend this matrix
