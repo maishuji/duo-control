@@ -244,19 +244,26 @@ fn run_restore_watchdog_using(
 
     ready_writer.write_all(b"READY\n")?;
     ready_writer.flush()?;
-    wait_until_output_is_disabled(kscreen_program, restore_point, Duration::from_secs(10))?;
+    wait_until_output_is_disabled(
+        kscreen_program,
+        &initial_outputs,
+        restore_point,
+        Duration::from_secs(10),
+    )?;
     thread::sleep(delay);
-    restore_output_if_disabled(kscreen_program, restore_point)
+    restore_output_if_disabled(kscreen_program, &initial_outputs, restore_point)
 }
 
 fn wait_until_output_is_disabled(
     kscreen_program: &Path,
+    initial_outputs: &[DisplayOutput],
     restore_point: &DisplayRestorePoint,
     timeout: Duration,
 ) -> io::Result<()> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let outputs = super::inventory_displays_using(kscreen_program)?;
+        verify_other_outputs_unchanged(initial_outputs, &outputs, &restore_point.name)?;
         let output = unique_output(&outputs, &restore_point.name)?;
         if !output.connected {
             return Err(io::Error::new(
@@ -265,19 +272,7 @@ fn wait_until_output_is_disabled(
             ));
         }
         if !output.enabled {
-            let current_mode = output.current_mode.as_ref().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "disabled output has no current mode",
-                )
-            })?;
-            if current_mode.id != restore_point.mode_id || output.position != restore_point.position
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "output changed mode or position before disable was observed",
-                ));
-            }
+            validate_disabled_output_snapshot(output, restore_point)?;
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
@@ -292,6 +287,7 @@ fn wait_until_output_is_disabled(
 
 fn restore_output_if_disabled(
     kscreen_program: &Path,
+    initial_outputs: &[DisplayOutput],
     restore_point: &DisplayRestorePoint,
 ) -> io::Result<()> {
     let outputs = super::inventory_displays_using(kscreen_program)?;
@@ -305,18 +301,8 @@ fn restore_output_if_disabled(
     if output.enabled {
         return Ok(());
     }
-    let current_mode = output.current_mode.as_ref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "disabled output no longer reports a current mode",
-        )
-    })?;
-    if current_mode.id != restore_point.mode_id || output.position != restore_point.position {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "disabled output changed mode or position; refusing stale restore",
-        ));
-    }
+    verify_other_outputs_unchanged(initial_outputs, &outputs, &restore_point.name)?;
+    validate_disabled_output_snapshot(output, restore_point)?;
 
     let output_prefix = format!("output.{}", restore_point.name);
     let arguments = [
@@ -347,6 +333,58 @@ fn restore_output_if_disabled(
         return Err(io::Error::other(
             "KScreen restore did not match the saved mode and position",
         ));
+    }
+    Ok(())
+}
+
+fn validate_disabled_output_snapshot(
+    output: &DisplayOutput,
+    restore_point: &DisplayRestorePoint,
+) -> io::Result<()> {
+    // KScreen clears the selected mode and resets the position for this disabled output.
+    let mode_matches = output
+        .current_mode
+        .as_ref()
+        .map(|mode| mode.id == restore_point.mode_id)
+        .unwrap_or(true);
+    let position_matches = output.position == restore_point.position
+        || output.position == (super::DisplayPosition { x: 0, y: 0 });
+    if mode_matches && position_matches {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "disabled output changed mode or position; refusing stale restore",
+        ))
+    }
+}
+
+fn verify_other_outputs_unchanged(
+    initial_outputs: &[DisplayOutput],
+    current_outputs: &[DisplayOutput],
+    target_name: &str,
+) -> io::Result<()> {
+    let initial_others = initial_outputs
+        .iter()
+        .filter(|output| output.name != target_name)
+        .collect::<Vec<_>>();
+    let current_others = current_outputs
+        .iter()
+        .filter(|output| output.name != target_name)
+        .collect::<Vec<_>>();
+    if initial_others.len() != current_others.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "display inventory changed while the target was disabled",
+        ));
+    }
+    for initial in initial_others {
+        if unique_output(current_outputs, &initial.name)? != initial {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "another display changed while the target was disabled",
+            ));
+        }
     }
     Ok(())
 }
@@ -483,7 +521,7 @@ mod tests {
     }
 
     const ENABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
-    const DISABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":false,"priority":0,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
+    const DISABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":false,"priority":0,"currentModeId":"","modes":[],"pos":{"x":0,"y":0}}]}"#;
 
     fn fake_kscreen_helper(root: &std::path::Path, restore: &str) -> std::path::PathBuf {
         let state = root.join("state.json");
@@ -683,7 +721,7 @@ mod tests {
     fn refuses_stale_restore_and_does_not_write_to_kscreen() {
         let root = test_root("stale");
         fs::create_dir_all(&root).expect("create test directory");
-        let stale = DISABLED_LAYOUT.replace("\"y\":2400", "\"y\":0");
+        let stale = DISABLED_LAYOUT.replace("\"x\":0,\"y\":0", "\"x\":1,\"y\":0");
         let helper = fake_kscreen_helper(&root, "echo unexpected restore >&2\nexit 64");
         fs::write(root.join("state.json"), &stale).expect("install stale layout");
         let restore_point = DisplayRestorePoint {

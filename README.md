@@ -67,7 +67,7 @@ Then, only after separately approving the specific hardware test, the command fo
 target/debug/duo-control display-disable --output DisplayPort-0 --after-seconds 3 --watchdog-program target/debug/duo-control-display-watchdog --experimental-display-write
 ```
 
-The command rejects primary, last-active, disconnected, ambiguous, or stale targets. It arms a detached restore worker before disabling, starts the requested countdown only after KScreen confirms the output is disabled, and restores only if the output is still connected, disabled, and at its original mode and position. A fake-backed test covers the command path; no Duo Control KScreen write has been tested on hardware. This command changes real display state and must not be run without explicit approval for that exact trial. See the [display-control gates](docs/zephyrus-duo-plan.md#display-control-status) for current limits.
+The command rejects primary, last-active, disconnected, ambiguous, or stale targets. It arms a detached restore worker before disabling and starts the countdown only after KScreen confirms the output is disabled. If KScreen clears the disabled output's mode/position (as observed on the target session), restoration uses the pre-disable snapshot only while the other outputs remain unchanged, then verifies the restored mode and position by readback. A fake-backed test covers the command path; no Duo Control KScreen write has been tested on hardware. This command changes real display state and must not be run without explicit approval for that exact trial. See the [display-control gates](docs/zephyrus-duo-plan.md#display-control-status) for current limits.
 
 A development-only experimental build exposes native-level control:
 
