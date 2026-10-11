@@ -357,7 +357,9 @@ mod tests {
             if self.rejected_brightness == Some(value) {
                 return Err(zbus::fdo::Error::AccessDenied("test denial".to_owned()));
             }
-            self.brightness = value;
+            if !self.ignore_writes {
+                self.brightness = value;
+            }
             Ok(())
         }
 
@@ -370,6 +372,16 @@ mod tests {
     struct MockAura {
         brightness: u32,
         rejected_brightness: Option<u32>,
+        ignore_writes: bool,
+    }
+
+    struct OtherInterface;
+
+    #[zbus::interface(name = "example.NotAura")]
+    impl OtherInterface {
+        fn ping(&self) -> &'static str {
+            "pong"
+        }
     }
 
     #[test]
@@ -421,9 +433,21 @@ mod tests {
                     MockAura {
                         brightness: 2,
                         rejected_brightness: Some(2),
+                        ignore_writes: false,
                     },
                 )
             })
+            .and_then(|builder| {
+                builder.serve_at(
+                    "/xyz/ljones/aura/stale",
+                    MockAura {
+                        brightness: 2,
+                        rejected_brightness: None,
+                        ignore_writes: true,
+                    },
+                )
+            })
+            .and_then(|builder| builder.serve_at("/xyz/ljones/aura/not_aura", OtherInterface))
             .and_then(Builder::build)
             .expect("create disposable Aura D-Bus service");
         let connection = Connection::session().expect("connect to disposable D-Bus session");
@@ -455,6 +479,33 @@ mod tests {
         assert_eq!(
             BacklightBackend::read_level(&mut backend).expect("read after denial"),
             3
+        );
+
+        let wrong_interface = AsusdBackend::from_transport(
+            SystemAuraTransport {
+                connection: Connection::session().expect("connect to disposable D-Bus session"),
+                object_path: "/xyz/ljones/aura/not_aura".to_owned(),
+            },
+            &led,
+        );
+        assert!(
+            wrong_interface.is_err(),
+            "wrong Aura interface must fail closed"
+        );
+
+        let stale_transport = SystemAuraTransport {
+            connection: Connection::session().expect("connect to disposable D-Bus session"),
+            object_path: "/xyz/ljones/aura/stale".to_owned(),
+        };
+        let mut stale_backend = AsusdBackend::from_transport(stale_transport, &led)
+            .expect("read stale object's supported levels");
+        let stale_level = BrightnessRange::new(3)
+            .expect("usable range")
+            .validate(3)
+            .expect("construct requested level");
+        assert!(
+            stale_backend.write_level(stale_level).is_err(),
+            "a successful setter with stale readback must not report success"
         );
 
         std::fs::remove_dir_all(led).expect("remove disposable LED fixture");
