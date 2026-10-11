@@ -137,13 +137,15 @@ are named `duo-control`; a later GUI can use the same product name.
 
 ### Secondary-display control recommendation
 
-Keep the display path separate from the keyboard `asusd` writer. For a KDE prototype, prefer the documented `kscreen-doctor` front end over calling `xrandr` directly: on the target, package `kscreen` is version `4:5.27.5-2`; its help exposes read-only JSON/output queries and says a multi-output configuration is applied atomically. Its runtime lists both XRandR and KWayland backend plugins. Separate owner-observed X11 XRandR and KScreen CLI tests confirmed that `DisplayPort-0` is the lower Duo panel and that each tested three-second off/restore returned the prior X11 layout. The KScreen trial used a discovered output/mode identifier, restored the original mode and position, and was verified by KScreen and XRandR readbacks. This is one manually tested operation, not a Duo Control writer; plugin presence is not Wayland validation.
+Keep the display path separate from the keyboard `asusd` writer. For a KDE prototype, prefer the documented `kscreen-doctor` front end over calling `xrandr` directly: on the target, package `kscreen` is version `4:5.27.5-2`; its help exposes read-only JSON/output queries and says a multi-output configuration is applied atomically. Its runtime lists both XRandR and KWayland backend plugins. Separate owner-observed X11 XRandR and KScreen CLI tests confirmed that `DisplayPort-0` is the lower Duo panel and that each tested three-second off/restore returned the prior X11 layout. The KScreen trial used a discovered output/mode identifier, restored the original mode and position, and was verified by KScreen and XRandR readbacks. This is one manually tested operation, not validation of the Duo Control display writer; plugin presence is not Wayland validation.
 
-Use this only as a KDE-specific candidate, not as a generic Linux display API. Start with read-only display inventory. Never hard-code KScreen's numeric output ID (83 in this session); re-discover a connected output on every operation and fail closed if the owner-confirmed mapping is absent or ambiguous. A future disable/enable operation must retain and restore the target output's original mode and placement, and must refuse to disable the primary or last active output. Keep display writes out of the default build and behind their own opt-in; do not add them to the keyboard brightness service. Do not call the KScreen D-Bus `setConfig` method directly until its configuration contract is independently reviewed.
+Keep this as a KDE-specific candidate, not a generic Linux display API. Start with read-only display inventory. Never hard-code KScreen's numeric output or mode IDs; rediscover the layout on every operation and fail closed if the requested connector is absent or ambiguous. The feature-gated `display-disable` prototype snapshots mode and position, refuses primary or last-active outputs, and requires an explicit opt-in. Keep display writes separate from keyboard brightness and out of the default build. Do not call the KScreen D-Bus `setConfig` method directly until its configuration contract is independently reviewed.
 
-A timed disable spans two separate KScreen configuration changes; `kscreen-doctor` provides no automatic rollback if its caller exits after disabling the output. Do not implement or expose a timed Duo Control writer until an independent restoration watchdog can recover the saved configuration even if the main process is interrupted or killed. Fail before disabling if that recovery mechanism cannot be armed, and test normal completion, interruption, watchdog failure, and exact readback using fakes or a disposable session. If a reliable independent watchdog cannot be provided, keep display control manual and read-only in Duo Control.
+A timed disable spans two separate KScreen configuration changes; `kscreen-doctor` provides no automatic rollback if its caller exits after disabling the output. The prototype now starts a detached `setsid` restoration worker, waits for a `READY` handshake after a fresh KScreen preflight, rechecks the saved layout before disabling, and verifies the disabled readback. The worker starts the requested countdown only after it observes the target disabled. The worker restores only when the connector is still connected, disabled, and at the saved mode and position; otherwise it avoids overwriting a changed or already-restored layout. KScreen calls are bounded. Fake-backed tests cover restore success/failure, stale state, already-restored state, readback mismatch, and parent termination. These tests do not validate a real KScreen write, session behavior, or physical panel recovery.
 
-Before claiming display-control support, build and test a fail-closed KScreen path, then validate restoration on the target in each claimed session type, including a separately approved Wayland session. The manual X11 KScreen trial is evidence for one disable/restore operation only. Test missing commands/services, ambiguous output mappings, configuration changes during an off interval, and restoration failures with fixtures or a disposable session where possible. Duo Control exposes read-only KScreen inventory, but has no display write/control API.
+### Display-control status
+
+Duo Control now includes a non-default `experimental-display-writes` build feature with an explicit `display-disable` command and a separately built restore-worker binary. The command form and prerequisites are in the README. Do not run it on a real display without separate, explicit approval for the exact target and duration. No Duo Control display write has yet been tested on hardware. Before claiming display-control support, validate restoration on the target in each claimed session type, including a separately approved Wayland session. The manual X11 KScreen trial is evidence for one manual disable/restore operation only. Continue testing missing commands/services, ambiguous mappings, layout changes during the interval, process termination, and restore failures with fakes or a disposable session.
 
 ## 4. Hardware facts and assumptions to verify
 
@@ -237,7 +239,8 @@ sysfs directly.
 
 The current module boundaries separate the fake-tested brightness core, the
 exact-target Aura adapter, read-only sysfs discovery, and KScreen display
-inventory. Display writes remain future work:
+inventory. The display writer is a separate, feature-gated prototype and remains
+unvalidated on a real display:
 
 - `backlight/types`: device IDs, capabilities, state, bounded brightness.
 - `backlight/backend`: discovery, read, and authorized write contract.
@@ -253,7 +256,7 @@ inventory. Display writes remain future work:
   pre/post trigger checks, readback, and bounded D-Bus calls are implemented and
   covered by fakes/disposable-bus tests. One level-1 decrease/restoration was
   owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
-- `display`: read-only KScreen JSON parsing and output inventory; no screen control.
+- `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype with fake-tested watchdog recovery; live KScreen writes and session support remain unvalidated.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
@@ -269,6 +272,7 @@ duo-control status --json
 duo-control touchpads --json
 duo-control displays --json
 duo-control brightness set 2 --experimental-write # experimental-writes feature only
+duo-control display-disable --output <connector> --after-seconds 3 --watchdog-program <path> --experimental-display-write # experimental-display-writes only
 ```
 
 `devices` and `status` are read-only keyboard LED inventory commands. They accept
@@ -285,7 +289,11 @@ KScreen session; missing helpers or malformed/failed output are errors. The
 owner-confirmed `DisplayPort-0` mapping applies only to the recorded GX650RX X11
 session. `brightness set`, `off`, and `on` exist only in the non-default
 `experimental-writes` build and require `--experimental-write`; hardware writes
-remain narrowly validated and are not release-ready.
+remain narrowly validated and are not release-ready. `display-disable` exists
+only in the non-default `experimental-display-writes` build, requires the
+explicit `--experimental-display-write` flag and watchdog executable path, and
+limits the temporary disable to 1–60 seconds. It has fake-backed coverage only;
+never use it on hardware without approval for that specific trial.
 
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
