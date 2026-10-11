@@ -181,3 +181,182 @@ fn invalid_kscreen_data(message: impl Into<String>) -> io::Error {
         format!("invalid kscreen-doctor JSON: {}", message.into()),
     )
 }
+
+/// State needed to restore an output after a future, separately authorized disable operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayRestorePoint {
+    /// KScreen connector name; this is not a stable identity across machines.
+    pub name: String,
+    /// Mode ID from the same KScreen session; rediscover it before any later operation.
+    pub mode_id: String,
+    /// Position in the current desktop layout.
+    pub position: DisplayPosition,
+}
+
+/// Why an output cannot be safely planned for temporary disablement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayPlanError {
+    /// No output has this connector name.
+    OutputNotFound,
+    /// More than one output has this connector name.
+    AmbiguousOutput,
+    /// KScreen does not report the output as connected.
+    OutputDisconnected,
+    /// KScreen does not report the output as enabled.
+    OutputDisabled,
+    /// The output is primary and must not be disabled.
+    PrimaryOutput,
+    /// Disabling it would leave no other active output.
+    LastActiveOutput,
+    /// KScreen does not report a current mode to restore.
+    MissingCurrentMode,
+}
+
+/// Build a restore point only when the named output is safe to temporarily disable.
+///
+/// This function is pure: it does not invoke KScreen or change display settings.
+pub fn plan_display_disable(
+    outputs: &[DisplayOutput],
+    output_name: &str,
+) -> Result<DisplayRestorePoint, DisplayPlanError> {
+    let mut matches = outputs.iter().filter(|output| output.name == output_name);
+    let output = matches.next().ok_or(DisplayPlanError::OutputNotFound)?;
+    if matches.next().is_some() {
+        return Err(DisplayPlanError::AmbiguousOutput);
+    }
+    if !output.connected {
+        return Err(DisplayPlanError::OutputDisconnected);
+    }
+    if !output.enabled {
+        return Err(DisplayPlanError::OutputDisabled);
+    }
+    if output.primary {
+        return Err(DisplayPlanError::PrimaryOutput);
+    }
+    if !outputs.iter().any(|other| {
+        other.name != output_name
+            && other.connected
+            && other.enabled
+            && other.current_mode.is_some()
+    }) {
+        return Err(DisplayPlanError::LastActiveOutput);
+    }
+    let mode = output
+        .current_mode
+        .as_ref()
+        .ok_or(DisplayPlanError::MissingCurrentMode)?;
+
+    Ok(DisplayRestorePoint {
+        name: output.name.clone(),
+        mode_id: mode.id.clone(),
+        position: output.position,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DisplayMode, DisplayOutput, DisplayPlanError, DisplayPosition, DisplayRestorePoint,
+        plan_display_disable,
+    };
+
+    fn output(name: &str, connected: bool, enabled: bool, primary: bool) -> DisplayOutput {
+        DisplayOutput {
+            name: name.to_owned(),
+            connected,
+            enabled,
+            primary,
+            priority: if primary { 1 } else { 2 },
+            current_mode: (connected && enabled).then(|| DisplayMode {
+                id: format!("mode-{name}"),
+                width: 1920,
+                height: 1080,
+                refresh_rate_hz: 60.0,
+            }),
+            position: DisplayPosition { x: 0, y: 0 },
+        }
+    }
+
+    fn typical_layout() -> Vec<DisplayOutput> {
+        vec![
+            output("eDP", true, true, true),
+            output("DisplayPort-0", true, true, false),
+        ]
+    }
+
+    #[test]
+    fn plans_only_a_connected_enabled_non_primary_output_with_a_restore_mode() {
+        let plan = plan_display_disable(&typical_layout(), "DisplayPort-0");
+
+        assert_eq!(
+            plan,
+            Ok(DisplayRestorePoint {
+                name: "DisplayPort-0".to_owned(),
+                mode_id: "mode-DisplayPort-0".to_owned(),
+                position: DisplayPosition { x: 0, y: 0 },
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_missing_ambiguous_disconnected_disabled_or_primary_outputs() {
+        let layout = typical_layout();
+        assert_eq!(
+            plan_display_disable(&layout, "missing"),
+            Err(DisplayPlanError::OutputNotFound)
+        );
+
+        let ambiguous = vec![
+            output("eDP", true, true, true),
+            output("DisplayPort-0", true, true, false),
+            output("DisplayPort-0", true, true, false),
+        ];
+        assert_eq!(
+            plan_display_disable(&ambiguous, "DisplayPort-0"),
+            Err(DisplayPlanError::AmbiguousOutput)
+        );
+
+        let disconnected = vec![
+            output("eDP", true, true, true),
+            output("DisplayPort-0", false, false, false),
+        ];
+        assert_eq!(
+            plan_display_disable(&disconnected, "DisplayPort-0"),
+            Err(DisplayPlanError::OutputDisconnected)
+        );
+
+        let disabled = vec![
+            output("eDP", true, true, true),
+            output("DisplayPort-0", true, false, false),
+        ];
+        assert_eq!(
+            plan_display_disable(&disabled, "DisplayPort-0"),
+            Err(DisplayPlanError::OutputDisabled)
+        );
+
+        let primary = vec![
+            output("eDP", true, true, false),
+            output("DisplayPort-0", true, true, true),
+        ];
+        assert_eq!(
+            plan_display_disable(&primary, "DisplayPort-0"),
+            Err(DisplayPlanError::PrimaryOutput)
+        );
+    }
+
+    #[test]
+    fn refuses_to_disable_the_last_active_output_or_an_output_without_a_mode() {
+        let only_output = vec![output("DisplayPort-0", true, true, false)];
+        assert_eq!(
+            plan_display_disable(&only_output, "DisplayPort-0"),
+            Err(DisplayPlanError::LastActiveOutput)
+        );
+
+        let mut layout = typical_layout();
+        layout[1].current_mode = None;
+        assert_eq!(
+            plan_display_disable(&layout, "DisplayPort-0"),
+            Err(DisplayPlanError::MissingCurrentMode)
+        );
+    }
+}
