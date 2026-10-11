@@ -66,6 +66,11 @@ prerequisite rather than misrepresented as brightness-only isolation. If that
 boundary is unacceptable on another deployment, that deployment remains
 read-only.
 
+The blocking CLI has no cancellation command. A D-Bus timeout or process
+interruption does not prove that the setter was canceled; users should treat the
+result as uncertain, inspect read-only status, and decide manually rather than
+automatically retrying. Signal-interruption behavior is not yet separately tested.
+
 The helper option is rejected for v0.1 because it would compete with active
 `asusd` and would not form an effective boundary while direct sysfs brightness is
 world-writable. It may be reconsidered only in a later ADR that also replaces

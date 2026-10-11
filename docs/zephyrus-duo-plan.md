@@ -462,9 +462,11 @@ Complete Phase 3 in this order:
    and restart, device removal, stale readback, repeated operations, and no alternate
    writer. The disposable bus test runs with
    `dbus-run-session -- cargo test --locked --lib system_aura_transport_round_trips_a_brightness_write_on_a_disposable_bus -- --ignored`.
-   Explicit cancellation semantics remain untested; the blocking CLI has no
-   separate cancellation operation. The bounded timeout regression verifies that
-   uncertain setters are not retried.
+   The blocking CLI has no cancellation operation. After a timeout or process
+   interruption, setter completion may be uncertain; inspect read-only status and
+   decide manually rather than automatically retrying. Signal-interruption behavior
+   is not separately tested. The bounded timeout regression verifies that uncertain
+   setters are not retried.
 4. **Residual concurrency — read-only review completed, no active trigger observed.**
    The target reports trigger `[none]` and `asusd` is the active Aura service. This
    is not proof that no other process can write the world-writable sysfs attribute.
@@ -483,7 +485,7 @@ Complete Phase 3 in this order:
    state was not tested in this trial. On closer inspection, the owner noticed no
    visible Duo-screen change and said a future test should produce a more clearly
    visible effect than a small brightness adjustment. No display control was tested;
-   RGB effects are unreported. Explicit cancellation semantics and the broader
+   RGB effects are unreported. Signal-interruption behavior and the broader
    acceptance matrix remain open. No further hardware writes are authorized by this
    trial.
 7. **Evidence and decision status — incomplete.** Record the narrow GX650RX result,
