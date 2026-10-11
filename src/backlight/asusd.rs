@@ -92,25 +92,17 @@ impl<T: AuraTransport> BacklightBackend for AsusdBackend<T> {
                 ),
             ));
         }
-        match read_trigger(&self.led_directory) {
-            Ok(TriggerState::Active(name)) if name == "none" => {}
-            Ok(TriggerState::Active(name)) => {
-                return Err(io::Error::other(format!(
-                    "active LED trigger {name}; refusing brightness write"
-                )));
-            }
-            Ok(TriggerState::Missing) => {
-                return Err(io::Error::other(
-                    "LED trigger state is unavailable; refusing brightness write",
-                ));
-            }
-            Err(error) => {
-                return Err(io::Error::other(format!(
-                    "cannot verify LED trigger state: {error:?}"
-                )));
-            }
+        validate_none_trigger(&self.led_directory)?;
+        self.transport.set_brightness(level.value())?;
+
+        let observed = self.transport.brightness()?;
+        if observed != level.value() {
+            return Err(io::Error::other(format!(
+                "asusd accepted brightness {}, but readback reported {observed}",
+                level.value()
+            )));
         }
-        self.transport.set_brightness(level.value())
+        validate_none_trigger(&self.led_directory)
     }
 }
 
@@ -170,6 +162,21 @@ pub fn aura_object_path_for_led(led_directory: &Path) -> io::Result<String> {
         io::ErrorKind::NotFound,
         "keyboard LED has no ASUS USB parent for asusd Aura selection",
     ))
+}
+
+fn validate_none_trigger(led_directory: &Path) -> io::Result<()> {
+    match read_trigger(led_directory) {
+        Ok(TriggerState::Active(name)) if name == "none" => Ok(()),
+        Ok(TriggerState::Active(name)) => Err(io::Error::other(format!(
+            "active LED trigger {name}; refusing brightness write"
+        ))),
+        Ok(TriggerState::Missing) => Err(io::Error::other(
+            "LED trigger state is unavailable; refusing brightness write",
+        )),
+        Err(error) => Err(io::Error::other(format!(
+            "cannot verify LED trigger state: {error:?}"
+        ))),
+    }
 }
 
 fn validate_hid_ancestry(device: &Path) -> io::Result<()> {

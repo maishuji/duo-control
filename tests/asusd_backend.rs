@@ -9,6 +9,7 @@ struct FakeAura {
     supported: Vec<u32>,
     observed: u32,
     writes: Vec<u32>,
+    updates_state: bool,
 }
 
 impl AuraTransport for FakeAura {
@@ -22,7 +23,9 @@ impl AuraTransport for FakeAura {
 
     fn set_brightness(&mut self, value: u32) -> io::Result<()> {
         self.writes.push(value);
-        self.observed = value;
+        if self.updates_state {
+            self.observed = value;
+        }
         Ok(())
     }
 }
@@ -101,6 +104,7 @@ fn reports_asusd_brightness_and_supported_native_range() {
             supported: vec![0, 1, 2, 3],
             observed: 2,
             writes: Vec::new(),
+            updates_state: true,
         },
         &fixture.led,
     )
@@ -124,6 +128,7 @@ fn rejects_an_invalid_asusd_brightness_set() {
                     supported,
                     observed: 0,
                     writes: Vec::new(),
+                    updates_state: true,
                 },
                 &fixture.led,
             )
@@ -171,6 +176,68 @@ fn writes_only_through_asusd_when_none_trigger_is_confirmed() {
     fixture.remove();
 }
 
+#[test]
+fn refuses_success_when_a_trigger_changes_during_the_write() {
+    let fixture = fixture();
+    let mut backend = AsusdBackend::from_transport(
+        TriggerSwitchingAura {
+            observed: 2,
+            trigger: fixture.led.join("trigger"),
+        },
+        &fixture.led,
+    )
+    .expect("contiguous supported levels");
+
+    let error = backend
+        .write_level(brightness_level(1))
+        .expect_err("post-write trigger changed");
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    fixture.remove();
+}
+
+struct TriggerSwitchingAura {
+    observed: u32,
+    trigger: PathBuf,
+}
+
+impl AuraTransport for TriggerSwitchingAura {
+    fn brightness(&mut self) -> io::Result<u32> {
+        Ok(self.observed)
+    }
+
+    fn supported_brightness(&mut self) -> io::Result<Vec<u32>> {
+        Ok(vec![0, 1, 2, 3])
+    }
+
+    fn set_brightness(&mut self, value: u32) -> io::Result<()> {
+        self.observed = value;
+        std::fs::write(&self.trigger, "none [timer]\n")
+    }
+}
+
+#[test]
+fn rejects_a_successful_dbus_call_when_brightness_readback_does_not_match() {
+    let fixture = fixture();
+    let mut backend = AsusdBackend::from_transport(
+        FakeAura {
+            supported: vec![0, 1, 2, 3],
+            observed: 2,
+            writes: Vec::new(),
+            updates_state: false,
+        },
+        &fixture.led,
+    )
+    .expect("contiguous supported levels");
+
+    let result = backend.write_level(brightness_level(1));
+    assert_eq!(
+        result.expect_err("readback mismatch").kind(),
+        io::ErrorKind::Other
+    );
+    assert_eq!(backend.into_transport().writes, [1]);
+    fixture.remove();
+}
+
 fn brightness_level(value: u32) -> duo_control::backlight::BrightnessLevel {
     BrightnessRange::new(3)
         .expect("usable range")
@@ -184,6 +251,7 @@ fn backend(fixture: &Fixture) -> AsusdBackend<FakeAura> {
             supported: vec![0, 1, 2, 3],
             observed: 2,
             writes: Vec::new(),
+            updates_state: true,
         },
         &fixture.led,
     )
