@@ -452,12 +452,13 @@ Complete Phase 3 in this order:
 3. **Isolated negative tests — substantially covered; remaining cases tracked.**
    Fakes and a disposable bus cover invalid/duplicate levels, wrong/missing Aura
    objects, zero/multiple LEDs, hostile USB path components, wrong HID ancestry,
-   missing/active/malformed triggers, denial, bounded delayed setter, service loss,
-   device removal, stale readback, repeated operations, and no alternate writer.
-   The disposable bus test runs with
+   missing/active/malformed triggers, denial, bounded delayed setter, service loss
+   and restart, device removal, stale readback, repeated operations, and no alternate
+   writer. The disposable bus test runs with
    `dbus-run-session -- cargo test --locked --lib system_aura_transport_round_trips_a_brightness_write_on_a_disposable_bus -- --ignored`.
-   A controlled daemon restart and explicit cancellation semantics remain untested;
-   the blocking CLI has no separate cancellation operation.
+   Explicit cancellation semantics remain untested; the blocking CLI has no
+   separate cancellation operation. The bounded timeout regression verifies that
+   uncertain setters are not retried.
 4. **Residual concurrency — read-only review completed, no active trigger observed.**
    The target reports trigger `[none]` and `asusd` is the active Aura service. This
    is not proof that no other process can write the world-writable sysfs attribute.

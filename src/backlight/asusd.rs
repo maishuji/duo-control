@@ -1,6 +1,6 @@
-use super::service::{BacklightBackend, WriteOutcome};
-use super::sysfs::{read_trigger, TriggerState};
 use super::BrightnessLevel;
+use super::service::{BacklightBackend, WriteOutcome};
+use super::sysfs::{TriggerState, read_trigger};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -361,11 +361,11 @@ impl AuraTransport for SystemAuraTransport {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_supported_target, select_exact_led_directory, AsusdBackend, AuraTransport,
-        SystemAuraTransport, ASUSD_SERVICE,
+        ASUSD_SERVICE, AsusdBackend, AuraTransport, SystemAuraTransport, is_supported_target,
+        select_exact_led_directory,
     };
-    use crate::backlight::service::BacklightBackend;
     use crate::backlight::BrightnessRange;
+    use crate::backlight::service::BacklightBackend;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -680,6 +680,25 @@ mod tests {
         assert!(
             BacklightBackend::read_level(&mut backend).is_err(),
             "service disappearance must be reported rather than retried through a fallback"
+        );
+
+        let _restarted_service = Builder::session()
+            .and_then(|builder| builder.name(ASUSD_SERVICE))
+            .and_then(|builder| {
+                builder.serve_at(
+                    object_path,
+                    MockAura {
+                        brightness: 1,
+                        rejected_brightness: None,
+                        ignore_writes: false,
+                    },
+                )
+            })
+            .and_then(Builder::build)
+            .expect("restart disposable Aura service");
+        assert_eq!(
+            BacklightBackend::read_level(&mut backend).expect("read after service restart"),
+            1
         );
 
         std::fs::remove_dir_all(led).expect("remove disposable LED fixture");
