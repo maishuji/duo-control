@@ -137,6 +137,12 @@ pub fn aura_object_path_for_led(led_directory: &Path) -> io::Result<String> {
             continue;
         }
         let product = read_usb_attribute(ancestor, "idProduct")?;
+        if product != "19b6" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unapproved ASUS USB product {product}"),
+            ));
+        }
         let device_number = read_usb_attribute(ancestor, "devnum")?;
         let device_path = read_usb_attribute(ancestor, "devpath")?.replace('.', "");
         for component in [&product, &device_number, &device_path] {
