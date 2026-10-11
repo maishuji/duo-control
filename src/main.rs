@@ -9,6 +9,7 @@ use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
 };
+use duo_control::display::{DisplayOutput, inventory_displays};
 use duo_control::input::{HidIdentity, inventory_touchpads};
 use serde_json::{Value, json};
 use std::io;
@@ -56,6 +57,12 @@ enum Commands {
         experimental_write: bool,
         /// Emit structured JSON success or error output.
         #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Inventory display outputs using read-only KDE KScreen metadata.
+    Displays {
+        /// Emit JSON output instead of a concise text summary.
+        #[arg(long)]
         json: bool,
     },
     /// List touchpad-name candidates using read-only sysfs metadata only.
@@ -388,6 +395,62 @@ fn hid_identity_json(result: &io::Result<HidIdentity>) -> Value {
     }
 }
 
+fn display_json(output: &DisplayOutput) -> Value {
+    json!({
+        "name": output.name,
+        "connected": output.connected,
+        "enabled": output.enabled,
+        "priority": output.priority,
+        "current_mode": output.current_mode.map(|mode| json!({
+            "width": mode.width,
+            "height": mode.height,
+            "refresh_rate_hz": mode.refresh_rate_hz,
+        })),
+        "position": {
+            "x": output.position.x,
+            "y": output.position.y,
+        },
+    })
+}
+
+fn print_displays(json_output: bool) -> io::Result<()> {
+    let outputs = inventory_displays()?;
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "outputs": outputs.iter().map(display_json).collect::<Vec<_>>(),
+            })
+        );
+    } else if outputs.is_empty() {
+        println!("No display outputs found.");
+        println!("No output selected; observations only.");
+    } else {
+        for output in &outputs {
+            let state = match (output.connected, output.enabled) {
+                (true, true) => "connected enabled",
+                (true, false) => "connected disabled",
+                (false, _) => "disconnected",
+            };
+            let mode = output.current_mode.map_or_else(
+                || "unavailable".to_owned(),
+                |mode| {
+                    format!(
+                        "{}x{}@{:.2}Hz",
+                        mode.width, mode.height, mode.refresh_rate_hz
+                    )
+                },
+            );
+            println!(
+                "{}: {} priority={} mode={} position={},{}",
+                output.name, state, output.priority, mode, output.position.x, output.position.y
+            );
+        }
+        println!("No output selected; observations only.");
+    }
+    Ok(())
+}
+
 fn print_touchpads(root: &std::path::Path, json_output: bool) -> io::Result<()> {
     let inventory = inventory_touchpads(root).map_err(|error| {
         io::Error::new(
@@ -449,6 +512,7 @@ fn main() -> ExitCode {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
+        Some(Commands::Displays { json }) => print_displays(json),
         #[cfg(feature = "experimental-writes")]
         Some(Commands::Brightness {
             action,
