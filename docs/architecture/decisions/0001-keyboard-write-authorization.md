@@ -1,14 +1,18 @@
 # ADR 0001: Keyboard brightness write authorization
 
-- **Status:** Accepted for now; owner selected read-only operation
-- **Date:** 2026-10-08
+- **Status:** Accepted direction; `asusd` selected for v0.1, application enablement gated
+- **Date:** 2026-10-11
 - **Scope:** The recorded GX650RX on Debian 12 only; no family-wide support claim
 
 ## Context
 
 The project currently supports read-only LED inventory and status. A library-only
 `asusd` Aura adapter has fake-transport tests, but it is not connected to the CLI
-and has not been tested against D-Bus or hardware. No setter has been invoked.
+and has not been tested against D-Bus or hardware. Separately, the owner approved
+bounded `asusctl -k low` then `asusctl -k med` tests on the recorded GX650RX; the
+owner visually confirmed dimming and a subsequent sysfs read confirmed restoration
+to level 2 with trigger `[none]`. This validates the installed ASUS control path
+for that exact operation, not the library adapter or a Duo Control writer.
 
 Read-only inspection found that the installed `asusd` Aura brightness property
 uses the daemon's kernel LED path, but the installed system-bus policy grants
@@ -24,43 +28,78 @@ for observations and evidence limits.
 
 ## Options
 
-1. **Expose the existing `asusd` Aura setter.** This avoids adding a second
-   brightness writer and uses the existing daemon interface, but gives callers
-   the daemon's broader D-Bus capabilities. It does not provide property-specific
-   authorization, is not yet validated on Debian, and retains the trigger race.
+1. **Use the existing `asusd` Aura setter as the sole writer.** This avoids a
+   competing writer and follows the hardware-validated installed path. Its system
+   policy remains broader than brightness-only, upstream v6.1.12 labels Debian
+   unsupported, and the trigger check/set sequence cannot be atomic.
 2. **Add a narrowly scoped privileged helper.** The helper could validate device
    identity, brightness bounds, trigger state, and caller authorization. It is
    not an effective security boundary while ordinary users can write the sysfs
    attribute directly; enforcing that boundary requires a separately reviewed
    and explicitly authorized system permission-policy change. Coexistence with
    `asusd` must also be resolved.
-3. **Keep the application read-only.** This avoids selecting an unreviewed write
-   boundary. It defers brightness control until the owner chooses and approves a
-   viable authorization policy.
+3. **Keep the application permanently read-only.** This has the smallest attack
+   surface but does not meet the selected product goal after the exact-host write
+   path has been validated.
 
 ## Decision
 
-For now, keep the application read-only. Leave the `asusd` adapter disconnected
-from the CLI, and ship no brightness-setting command or privileged helper. Treat
-the existing Aura property as a technical candidate, not as authorization to
-expose its setter. This decision can be revisited after an authorization model is
-reviewed and the security, identity, and coexistence questions below have answers.
+Select the existing compatible `asusd` Aura D-Bus property as the **only** v0.1
+write path. Continue shipping the current application as read-only until the
+implementation gates below pass; selection of the architecture does not itself
+authorize a hardware test or enable a product setter.
 
-This decision authorizes no D-Bus setter, sysfs write, permission change, service
-restart, or hardware experiment.
+Duo Control will call the typed D-Bus adapter directly. It will not execute
+`asusctl`, write sysfs, install/start/restart/reconfigure `asusd`, modify D-Bus or
+sysfs permissions, add a helper, or fall back to another backend. The target's
+existing broad `asusd` system-bus policy is accepted as an explicit deployment
+prerequisite rather than misrepresented as brightness-only isolation. If that
+boundary is unacceptable on another deployment, that deployment remains
+read-only.
 
-## Required before reconsidering writes
+The helper option is rejected for v0.1 because it would compete with active
+`asusd` and would not form an effective boundary while direct sysfs brightness is
+world-writable. It may be reconsidered only in a later ADR that also replaces
+`asusd` ownership and defines a reviewed system permission policy.
 
-- Before changing this read-only decision, the owner explicitly chooses whether
-  to accept the broad existing `asusd` policy or authorize investigation of a
-  scoped helper and the required system permission-policy change.
-- Establish an allowlisted identity for the internal keyboard; the observed ASUS
-  USB ID and HID keyboard interface do not distinguish it from every external
-  ASUS keyboard.
-- Resolve coexistence and ownership with the active `asusd`, including its
-  lifecycle restoration behavior.
-- Address the trigger-check race or document an acceptable concurrency policy.
-- Review authorization, denial/cancellation, invalid IDs, bounds, device removal,
-  and timeout behavior with fake services and a disposable D-Bus environment.
-- Obtain separate owner approval for a bounded, reversible hardware test only
-  after the preceding reviews pass.
+## Required before enabling Duo Control writes
+
+- Enforce the exact GX650RX compatibility contract: DMI identity, exactly one
+  `asus::kbd_backlight`, ASUS USB `0b05:19b6`, expected HID/driver ancestry,
+  compatible Aura interface/properties, contiguous native levels, and trigger
+  `none`. Dynamic USB device numbers locate the Aura object but are not identity.
+- Perform fail-closed prechecks, one bounded D-Bus setter call, then read back the
+  level and trigger. Report success only when the requested level is observed and
+  the trigger remains `none`; never take over a trigger or retry automatically
+  after uncertain completion.
+- Accept the non-atomic trigger check/set race only for this exact low-impact
+  configuration where no trigger owner is observed. Any active trigger, competing
+  writer, post-write trigger change, or lifecycle restoration conflict is a hard
+  stop that returns the product to read-only operation.
+- Test denial/cancellation, invalid or hostile identity/path data, bounds, zero or
+  multiple candidates, missing/malformed triggers, removal, timeout, daemon loss
+  or restart, stale replies, readback mismatch, repeated commands, and absence of
+  all sysfs/subprocess fallbacks with fakes and a disposable D-Bus service.
+- Define stable CLI text/JSON outcomes and ensure write commands cannot accept a
+  fixture/custom sysfs root. Read-only inventory/status must remain available
+  when compatibility or authorization blocks control.
+- Obtain separate owner approval for one bounded Duo Control adapter trial after
+  software/security review. Record and restore the initial level, require owner-
+  visible confirmation, and verify RGB, NumberPad, and both displays are unchanged.
+- Complete the broader native-level, hotkey, daemon lifecycle, suspend/resume, and
+  AC/battery acceptance matrix before enabling writes in the default package.
+
+## Consequences and stop conditions
+
+- The first write-capable release supports one exact validated configuration, not
+  the GX650 family and not generic ASUS keyboards.
+- Headless, remote, CLI, and future GUI calls rely on the same existing D-Bus
+  authorization; no bypassable application prompt is treated as a security wall.
+- Unknown daemon/API compatibility, identity drift, ambiguity, trigger ownership,
+  denial, timeout, service loss, or readback mismatch disables writes without a
+  fallback writer.
+- Packaging declares `asusd` an externally managed prerequisite and does not claim
+  official Debian support. Failure to provide a truthful dependency/recovery path
+  keeps packaged write support disabled.
+- Any future direct-sysfs or privileged-helper proposal requires a new ADR and
+  explicit authorization for the corresponding system policy changes.

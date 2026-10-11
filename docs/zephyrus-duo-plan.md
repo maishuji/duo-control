@@ -96,9 +96,9 @@ Debian packaging, GUI behavior, or physical hardware; see the
 | GUI | GTK4 + libadwaita through Rust bindings | Native, accessible Linux controls; validate bindings against target Debian libraries. |
 | CLI | Keep `clap` derive | Existing dependency and a good fit for subcommands. |
 | Serialization | Typed data with `serde` + existing `serde_json` | Stable machine-readable status; add `serde` explicitly when derive is needed. |
-| Hardware | Linux LED-class ABI; optional compatible `asusd` adapter | Let kernel drivers handle vendor transport; no raw HID/ACPI default. |
-| Permissions | Compatible existing service, or a narrow D-Bus/polkit helper | Never run the whole GUI as root or grant broad write access. |
-| Packaging | Debian CLI package plus optional GUI/helper packages | Headless use must not pull the entire desktop stack. |
+| Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
+| Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
+| Packaging | Debian CLI package plus an optional GUI package; no helper package in v0.1 | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. |
 
 GTK4/libadwaita is the recommendation, not a dependency change made today. It
 can run outside GNOME, but verify the target desktop, accessibility, theming,
@@ -144,13 +144,20 @@ D-Bus introspection establishes Debian support, narrow authorization, or visible
 hardware behavior on the owner's model; see the
 [dated hardware evidence](hardware-inventory.md#asus-daemon-d-bus-inspection).
 
-**Backend policy:** begin with read-only kernel discovery. If a compatible
-`asusd` already manages the keyboard, evaluate its D-Bus API rather than creating
-a competing writer. Otherwise evaluate the narrow helper over the kernel ABI.
-Select and document one write path per device. Do not automatically install
-`asusd`, silently fall back after authorization denial, or maintain two competing
-writers. Supporting both production backends is not required for the first
-validated release.
+**Backend decision for v0.1:** retain the kernel LED ABI for read-only discovery
+and select the already-installed compatible `asusd` D-Bus interface as the sole
+possible write path on the validated GX650RX. Do not shell out to `asusctl`, write
+sysfs directly, add a privileged helper, or fall back to another writer after any
+D-Bus failure or denial. Duo Control must not install, start, restart, reconfigure,
+or broaden access to `asusd`. If the daemon, API, device identity, or safety checks
+do not match, write commands fail closed while read-only inventory remains usable.
+
+This decision accepts the target machine's existing broad `asusd` system-bus
+policy as an environmental prerequisite; Duo Control's adapter exposes only
+brightness operations and does not pretend its narrow Rust trait narrows D-Bus
+permissions. A helper is explicitly deferred, not a fallback: reconsider it only
+if `asusd` is abandoned as owner and a separate design can also restrict direct
+sysfs writes. Supporting two production writers is out of scope for v0.1.
 
 The inspected `asusd` setter does not check triggers. An adapter must recheck
 trigger state immediately before calling it and document that server-side
@@ -187,9 +194,11 @@ flowchart TB
     driver --> keyboard
 ```
 
-The two service routes are alternatives, not a requirement to build both.
-Use a read-only sysfs adapter for discovery/status and a fake adapter for all
-normal development tests. Frontends must not write sysfs directly.
+The diagram shows the long-term alternatives considered. The v0.1 decision
+selects only the existing compatible `asusd` route; the helper branch is rejected
+for this release and is not a fallback. Use a read-only sysfs adapter for discovery/
+status and a fake adapter for normal development tests. Frontends must not write
+sysfs directly.
 
 Suggested library modules; the service has a fake-backed core implementation,
 but production hardware integration remains future work:
@@ -204,8 +213,9 @@ but production hardware integration remains future work:
   Full device identity, selection, trigger-coexistence policy, and production
   access remain future work.
 - `backlight/fake`: deterministic scenarios without a real laptop.
-- `backlight/asusd`: the prototype daemon adapter; authorization, trigger race,
-  backend selection, and hardware acceptance remain open.
+- `backlight/asusd`: the selected prototype daemon adapter; exact-host compatibility,
+  pre/post trigger checks, readback, timeout/service-loss behavior, CLI connection,
+  and Duo Control hardware acceptance remain gated by Phase 3.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
@@ -270,11 +280,13 @@ brightness changes without overwriting the owner's hotkey actions.
 
 ## 6. Security and authorization gate
 
-LED brightness is normally readable but not writable by an ordinary user.
-Do not use `sudo` for the GUI, a setuid application, world-writable sysfs, broad
-hidraw/USB permissions, or an arbitrary-path privileged writer.
+LED brightness is normally readable but not writable by an ordinary user. On the
+recorded host, however, the brightness attribute is already world-writable; Duo
+Control must not reproduce, widen, or rely on that condition as its write path.
+Do not use `sudo` for the GUI, a setuid application, broad hidraw/USB permissions,
+or an arbitrary-path privileged writer.
 
-If a custom helper is necessary:
+For any future custom-helper proposal after v0.1:
 
 - Expose only discover/read/set-level operations on validated keyboard IDs.
 - Check authorization against the actual D-Bus sender for every write; define
@@ -294,6 +306,40 @@ If a custom helper is necessary:
 A generic udev `MODE`/`GROUP` rule changes device-node permissions; it is not an
 automatic solution for sysfs attribute permissions. Do not ship an unreviewed
 chmod/chown workaround as the default installation path.
+
+### Selected v0.1 write policy
+
+The following choices are fixed for the first write-capable milestone:
+
+1. `asusd` is the only writer. The CLI and future GUI call the typed D-Bus adapter;
+   they never invoke `asusctl`, accept a caller-supplied object/sysfs path, or fall
+   back to direct sysfs.
+2. Writes are available only for the exact allowlisted target configuration:
+   GX650RX DMI identity, one `asus::kbd_backlight` candidate, ASUS USB
+   `0b05:19b6`, expected HID/driver ancestry, compatible Aura object/properties,
+   contiguous native levels, and trigger `none`. Dynamic USB numbers and paths
+   may be used to locate the matching Aura object but are not stable identity.
+3. The existing system D-Bus policy is the authorization boundary. Duo Control
+   neither widens it nor claims brightness-only isolation. An explicit CLI write
+   command is sufficient intent; no bypassable TTY prompt is added. Authorized
+   local and remote/headless invocations have the same semantics.
+4. Every write is fail-closed: pre-read level and trigger, validate the target,
+   issue one bounded D-Bus setter call, then read back level and trigger. Success
+   requires the requested level to be observed and trigger to remain `none`.
+   Never change a trigger to make a write succeed.
+5. The trigger check/set sequence cannot be atomic because enforcement is outside
+   `asusd`. For v0.1, accept this residual low-impact race only on the validated
+   configuration where no trigger owner has been observed. Any active trigger,
+   post-write trigger change, competing writer, or restoration conflict disables
+   writes and is a release stop condition.
+6. Unknown daemon/API versions, zero or multiple candidates, identity drift,
+   malformed levels, authorization denial, timeout, service restart/removal, or
+   readback mismatch are errors. They never trigger retries through another
+   backend. Automatic retries of a setter are forbidden because completion may
+   be unknown after a timeout.
+7. Write support is introduced behind development/test gating and is not enabled
+   in a packaged release until fake/disposable-bus tests and a separately approved
+   exact-host acceptance run pass. Read-only commands stay available independently.
 
 ## 7. Milestones and exit gates
 
@@ -340,15 +386,26 @@ no ASUS hardware, desktop libraries, or root privileges.
   per-candidate errors; it does not select a device.
 - [x] Define conservative read-only selection: report the only candidate;
   refuse zero/multiple candidates and mark identity unverified.
-- [ ] Establish stronger internal-keyboard identity evidence before any
-  production writer selects a device. Read-only snapshots record ASUS USB ID
+- [x] Establish exact-unit internal-keyboard identity for the observed
+  brightness path before considering a production writer. Read-only snapshots
+  record ASUS USB ID
   `0b05:19b6`, product string `N-KEY Device`, Linux input name `Asus Keyboard`,
   HID boot-keyboard interface, and the `asus` HID driver. Upstream Linux v6.14
   classifies this product ID as an ASUS ROG N-Key keyboard and enables HID
   backlight handling; that mapping is not GX650RX-specific. A separate Logitech
-  USB receiver is also visible, but the ASUS descriptors and USB topology still
-  do not prove the device is built into the chassis or establish a writer-safe
-  allowlist. See the
+  USB receiver is also visible. The matching ASUS USB port reports
+  `removable=fixed` and ACPI `connect_type=hardwired`, with raw firmware
+  location `0x80000003`; these strengthen the built-in-device hypothesis but
+  classify the port/connection, not the attached device's chassis identity. The
+  ASUS descriptors and port topology alone do not prove the device is built
+  into the chassis. The owner confirms no external keyboard is connected (only
+  a USB-C headset and wireless mouse); together with the hardwired-port metadata,
+  this makes the internal keyboard the strong working identification for a
+  separately approved, bounded hardware test. In two specifically approved
+  `asusctl -k low` / `asusctl -k med` trials, the owner confirmed dimming on the
+  laptop keyboard and the restored kernel state read level 2 with trigger
+  `[none]`. This confirms the candidate path controls the built-in keyboard on
+  this exact unit, but is not a production writer-safe allowlist. See the
   [hardware inventory](hardware-inventory.md#keyboard-led-observations).
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
@@ -356,52 +413,92 @@ Exit: useful status on the target laptop and harmless, understandable behavior
 in containers, VMs, and unsupported machines. No hardware writes from Duo Control.
 The separate NumberPad recovery used an explicitly authorized start of the
 already-installed external driver; the owner confirmed long-touch activation
-and usability. This limited observation does not unblock the keyboard-writer
-identity/security gates or establish suspend/resume, every-key mapping, or
+and usability. This limited NumberPad observation does not itself satisfy keyboard-writer
+security gates or establish suspend/resume, every-key mapping, or
 family-wide support. See the [recovery record](hardware-inventory.md#owner-confirmed-numberpad-recovery).
 
-### Phase 3 — Validate one authorized write path
+### Phase 3 — Validate the selected `asusd` write path
 
-Time-box a compatibility/security spike: existing compatible `asusd`, or a
-minimal helper. Write an architecture decision record explaining the selection,
-Debian availability, permissions, coexistence, and maintenance cost. Test with
-fake services and a disposable D-Bus environment first.
+The architectural choice is now fixed for v0.1: use the existing compatible
+`asusd` Aura D-Bus property as the only writer; add no helper, direct-sysfs path,
+`asusctl` subprocess, or fallback backend. The [authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
+records why. The installed `asusctl` path has produced owner-observed dimming and
+restoration, but Duo Control's adapter remains disconnected and unvalidated.
 
-Read-only target inspection and pinned v6.1.12 source show that
-`xyz.ljones.Aura.Brightness` delegates to the daemon's kernel LED path. The
-installed D-Bus policy permits broad calls to the service for configured users
-(including the current account), rather than granting only brightness access;
-`asusd` also restores state during lifecycle handling. The sysfs brightness file
-is mode `0666` on a read-write `/sys`, so a helper would be bypassable unless a
-separate system permission-policy change restricts direct writes. This may avoid
-a competing direct sysfs writer, but is not a narrow authorization boundary,
-and upstream labels Debian unsupported. A library adapter now prototypes this
-route with a fake transport; it is not wired to the CLI, and fake tests do not
-validate D-Bus permissions or hardware behavior. Its trigger recheck is not
-atomic, so the race with concurrent privileged changes remains unresolved.
-The owner selected read-only operation for now. The decision record compares
-the broad Aura interface, a scoped helper plus an explicitly authorized
-permission-policy change, and remaining read-only. The adapter remains
-disconnected and no write command will ship under this decision. Revisiting it
-requires a new explicit authorization decision; this ADR does not authorize a
-setter, permission change, or hardware test.
-See the [write-authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
-and [hardware inventory](hardware-inventory.md#asus-daemon-d-bus-inspection).
+Complete Phase 3 in this order:
 
-Exit: explicit authorization policy, negative/security tests, reviewed privileged
-boundary, and owner approval for a bounded hardware trial. A root-only debug
-prototype is not a releasable design.
+1. **Freeze the compatibility contract.** Define the exact DMI, LED name, USB
+   vendor/product, HID/driver ancestry, Aura interface/properties, supported-level
+   shape, and trigger state required before constructing a write-capable backend.
+   Keep dynamic USB device numbers out of the allowlist. Decide how compatible
+   daemon APIs are detected without invoking the unsafe `asusd --version` probe.
+2. **Make writes observable.** Change the backend contract so a setter performs
+   bounded prechecks and returns requested plus observed state only after D-Bus
+   readback. Re-read the trigger after the call. Represent mismatch, uncertain
+   completion, service loss, identity drift, and trigger conflict explicitly.
+3. **Complete isolated negative tests first.** With fake transports and a
+   disposable D-Bus service, cover invalid/duplicate levels, wrong object or
+   interface, zero/multiple devices, hostile ancestry/path data, active/missing/
+   malformed triggers, denial, cancellation, timeout, daemon disappearance or
+   restart, device removal, stale replies, readback mismatch, repeated commands,
+   and proof that no sysfs/subprocess fallback occurs.
+4. **Review residual concurrency risk.** Verify that no trigger owner is active
+   on the target and document the non-atomic trigger-check/set race as accepted
+   only for this low-impact exact-host operation. Stop write enablement if a
+   trigger owner or competing writer appears; do not add automatic restoration
+   writes after uncertain completion.
+5. **Expose an experimental CLI only after steps 1–4 pass.** Add native-level
+   `brightness set`, `off`, and `on` through the shared service. Production writes
+   always use `/sys/class/leds` for identity/prechecks; `--sysfs-root` remains
+   read-only/test-only. Define stable text/JSON output and exit categories before
+   connecting hardware.
+6. **Run one separately approved adapter acceptance session.** Record initial
+   level and trigger; exercise Duo Control—not `asusctl`—for one transition;
+   confirm readback and owner-visible behavior; restore the starting level; and
+   confirm RGB effects and both displays are unchanged. Do not restart services,
+   modify policy, or test additional levels under that approval unless stated.
+7. **Update evidence and decision status.** Only after the adapter trial passes,
+   mark the write path validated for this exact configuration and allow Phase 4.
+   Otherwise disconnect the CLI commands and keep the release read-only.
+
+Hard stops for Phase 3 are: rejection of the existing broad D-Bus trust boundary;
+identity or API ambiguity; any need for direct-sysfs fallback; active triggers;
+unresolved competing ownership/restoration; non-deterministic timeout behavior;
+or failure to restore and visibly confirm the exact-host test. A privileged helper
+is not an escape hatch under the current world-writable sysfs policy.
+
+Exit: one fail-closed `asusd` adapter with complete isolated negative tests,
+reviewed residual race/authorization assumptions, stable CLI semantics, and a
+separately approved successful Duo Control hardware trial. No package modifies
+system policy or manages `asusd`.
 
 ### Phase 4 — Complete the CLI and validate on real hardware
 
-Add `off`, `on`, and `brightness set` with tests. With explicit consent, verify
-every supported native level, visible off/on, hotkeys, other-daemon coexistence,
-service restart, suspend/resume, and AC/battery behavior. Test rather than
-promise firmware-state persistence. Restore the initial level where possible;
-do not alter triggers or effects to make a test pass.
+After Phase 3 exits successfully:
 
-Exit: one documented, exact validated configuration; honest observed-state
-reporting; no unintended changes to RGB behavior or either display.
+1. Finish `brightness set <native-level>`, `off`, and `on` with identical text/JSON
+   semantics, deterministic exit categories, readback-based success, and no saved
+   historical level. `on` keeps a nonzero observed level or selects the native
+   maximum when off, as already defined.
+2. Keep read-only inventory/status usable when write compatibility fails. Report
+   why control is disabled without advertising the machine as unsupported.
+3. With explicit approval for each grouped session, verify native levels `0..=3`,
+   visible off/on, keyboard hotkeys before and after Duo Control writes, external
+   `asusctl` changes reflected by status, daemon restart, suspend/resume, and AC/
+   battery transitions. Record the starting state and restore it after each group.
+4. Confirm no trigger takeover, stuck state, RGB/effect change, NumberPad change,
+   or change to either display. Test rather than promise firmware persistence.
+5. Repeat failure checks on the host for service loss and identity drift without
+   intentionally corrupting policy or disconnecting internal hardware. Unsafe or
+   destructive fault injection remains fixture/disposable-bus only.
+6. Independently review the implementation and evidence before enabling writes in
+   the default build/package for the exact validated configuration.
+
+Exit: one documented exact configuration with every advertised operation visibly
+validated, observed-state reporting after every write, hotkey/daemon lifecycle
+coexistence evidence, safe restoration, and no unintended RGB, NumberPad, or
+display changes. All other configurations remain read-only until separately
+validated.
 
 ### Phase 5 — Build the modern GUI
 
@@ -415,7 +512,7 @@ configuration; CLI-only builds remain independent of GUI libraries.
 
 ### Phase 6 — Package and release a narrow, honest v0.1
 
-Produce Debian packages with correct runtime dependencies, optional GUI/helper
+Produce Debian packages with correct runtime dependencies, optional GUI
 installation, desktop entry/icon, help/man documentation, and uninstall behavior.
 Test install, upgrade, remove, and purge in a clean Debian VM, including policy
 files, missing hardware, and preservation of administrator settings.
@@ -435,7 +532,7 @@ to demonstrate the red phase.
 | Pure core | Bounds, binary/four-level ranges, on/off defaults, selection, error mapping, repeated actions. |
 | Sysfs fixtures | Missing/multiple/collision-named LEDs, malformed values, symlinks, triggers, permission errors, removal, incomplete attributes. |
 | CLI integration | Parsing/help, stdout/stderr, JSON schema, exit categories, invalid levels, unavailable hardware/service. |
-| D-Bus/helper | Caller authorization, denial/cancellation, hostile IDs/paths, bounds, trigger refusal/recheck and concurrency limitations, timeout/restart, no fallback after denial, no display/RGB operations. |
+| `asusd` D-Bus | Compatibility/identity allowlist, denial/cancellation, hostile IDs/paths, bounds, trigger refusal and pre/post recheck, accepted concurrency limitation, timeout/restart/uncertain completion, readback mismatch, and proof of no subprocess/sysfs fallback or display/RGB operations. |
 | GUI | Presenter/state tests, asynchronous updates, stale responses, accessible controls, manual desktop smoke tests. |
 | Debian | CLI-only build, GUI build, install/upgrade/remove/purge, policy/dependency compatibility in clean images. |
 | Real hardware | Visible levels/off/on, hotkeys, coexistence, resume, power-source changes, both displays/effects untouched. |
@@ -476,15 +573,40 @@ Use the recommended [agent team](agent-team.md) for evidence, decisions, test
 contracts, scoped implementation, and independent review. The owner supplies
 hardware observations and approves privileged/external actions.
 
-## 10. Decisions to confirm before implementation
+## 10. Decisions fixed now and evidence deferred
 
-- Exact laptop SKU, BIOS, Debian release/kernel, desktop, and ASUS software.
-- Final project and binary names; whether the old practice command is retained.
-- GTK4/libadwaita preference and target desktop/session support.
-- Backend/authorization policy, especially headless and remote CLI use.
-- Acceptance of MVP `on` semantics versus adding remembered-level persistence.
-- Whether packaging is personal distribution first or a later Debian archive
-  contribution; a `.deb` alone is not official Debian inclusion.
+The following decisions are fixed so implementation does not repeatedly reopen
+architecture questions:
+
+- Product/binary name: `duo-control`; the practice `lsblk` command stays retired.
+- First write-capable target: only the recorded GX650RX configuration. Other Duo
+  models and hardware surfaces require separate evidence and acceptance gates.
+- Writer: compatible pre-existing `asusd` D-Bus only. No `asusctl` subprocess,
+  direct sysfs writer, helper, automatic daemon installation/management, or
+  backend fallback in v0.1.
+- Authorization: accept the host's existing `asusd` system-bus policy as a stated
+  prerequisite; Duo Control does not widen or replace it. Headless and remote CLI
+  calls have the same semantics as local calls when D-Bus already authorizes the
+  account. Do not add a bypassable confirmation prompt as a security mechanism.
+- Safety: exact-host allowlist, exactly one candidate, trigger `none`, native
+  bounds, bounded calls, pre/post checks, mandatory readback, no automatic setter
+  retry after uncertain completion, and fail-closed behavior on every mismatch.
+- CLI semantics: native integer levels; `off` means `0`; `on` preserves an
+  observed nonzero level or selects maximum when off; no remembered-level state
+  in v0.1. Write commands never accept a custom sysfs root.
+- Delivery: CLI first; GTK4/libadwaita GUI only after the shared service and CLI
+  pass hardware acceptance. Package initially for the owner's Debian system;
+  do not describe it as official Debian support or archive inclusion.
+- NumberPad and secondary-screen control remain separate tracks. Their observed
+  behavior does not authorize or broaden keyboard-backlight writes.
+
+The following are evidence tasks, not open architecture choices: exact daemon API
+compatibility detection; disposable-bus negative-test results; trigger/lifecycle
+coexistence on the target; Duo Control adapter hardware acceptance; every native
+level, hotkey, restart, suspend/resume, and power-source behavior; compatible GTK
+crate/runtime versions; and clean Debian package install/upgrade/removal evidence.
+If any required evidence fails, the predetermined fallback is read-only operation,
+not a second writer or weakened guardrail.
 
 ## References and evidence limits
 
@@ -503,6 +625,7 @@ guaranteed behavior on an uninspected laptop:
 - [Debian Policy](https://www.debian.org/doc/debian-policy/)
 - [Rust 2024 toolchain requirement](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
 
-No GX550, GX551, GX650, or other Duo variant was hardware-validated here.
-Presence of an interface, an upstream model entry, or successful readback is not
-sufficient evidence to advertise model-wide support.
+Only the recorded GX650RX brightness decrease/restoration operation was
+hardware-validated here. No GX550, GX551, other GX650 configuration, or other Duo
+variant was validated. Presence of an interface, an upstream model entry, or
+successful readback is not sufficient evidence to advertise model-wide support.
