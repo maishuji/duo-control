@@ -79,9 +79,10 @@ combine these separate hardware surfaces into one assumed backend.
   the physical Duo panel.
 - [`src/display/watchdog.rs`](../src/display/watchdog.rs): behind the separate
   `experimental-display-writes` feature, starts a process in a new session using
-  util-linux `setsid`; a fake-worker test confirms it survives parent termination.
-  This is only a detachment primitive, not a ready or restoring watchdog, and no
-  display write path uses it yet.
+  util-linux `setsid` and waits for its one-shot `READY` handshake. Fake-worker
+  tests confirm it survives parent termination and rejects a worker that exits
+  before readiness. This is not yet a display-restoring watchdog, and no display
+  write path uses it.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device

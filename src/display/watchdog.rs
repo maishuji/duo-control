@@ -1,23 +1,90 @@
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
-/// Start a watchdog process in a new session so it can outlive its caller.
+/// A detached process and its one-shot readiness handshake.
+pub struct DetachedProcess {
+    child: Child,
+    readiness: Receiver<io::Result<String>>,
+}
+
+impl DetachedProcess {
+    /// Wait for the worker to write the exact line `READY` within `timeout`.
+    pub fn wait_until_ready(&self, timeout: Duration) -> io::Result<()> {
+        let line = match self.readiness.recv_timeout(timeout) {
+            Ok(result) => result?,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "detached worker did not become ready in time",
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "detached worker exited before the readiness handshake",
+                ));
+            }
+        };
+        if line.trim_end() != "READY" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "detached worker returned an invalid readiness message",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Wait for the detached worker to exit. Normally a caller should not need this.
+    pub fn wait(mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
+    }
+}
+
+/// Start a worker in a new session so it can outlive its caller.
 ///
-/// This function only detaches the process; it does not confirm that the worker
-/// is ready or capable of restoring a display. A caller must complete a separate
-/// readiness handshake before making any display change. It requires util-linux
-/// `setsid` and returns an error if that program cannot be started.
-pub fn spawn_detached_process(program: &Path, arguments: &[OsString]) -> io::Result<Child> {
-    Command::new("setsid")
+/// The caller must wait for the worker's readiness handshake and verify that it
+/// can restore the requested state before making any display change. This
+/// requires util-linux `setsid` and returns an error if that program cannot be
+/// started.
+pub fn spawn_detached_process(
+    program: &Path,
+    arguments: &[OsString],
+) -> io::Result<DetachedProcess> {
+    let mut child = Command::new("setsid")
         .args(["--fork", "--wait"])
         .arg(program)
         .args(arguments)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("detached worker stdout pipe was not available"))?;
+    let (readiness_sender, readiness) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout)
+            .read_line(&mut line)
+            .and_then(|count| {
+                if count == 0 {
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "detached worker exited before the readiness handshake",
+                    ))
+                } else {
+                    Ok(line)
+                }
+            });
+        let _ = readiness_sender.send(result);
+    });
+    Ok(DetachedProcess { child, readiness })
 }
 
 #[cfg(test)]
@@ -48,7 +115,10 @@ mod tests {
             let ready = std::env::var_os("DUO_WATCHDOG_TEST_READY")
                 .expect("ready path is supplied by the outer test");
             let worker = std::path::PathBuf::from(worker);
-            let mut worker = spawn_detached_process(&worker, &[]).expect("spawn detached worker");
+            let worker = spawn_detached_process(&worker, &[]).expect("spawn detached worker");
+            worker
+                .wait_until_ready(Duration::from_secs(5))
+                .expect("worker readiness handshake");
             fs::write(ready, b"ready").expect("write ready marker");
             let _ = worker.wait();
             return;
@@ -66,7 +136,7 @@ mod tests {
         let restored = root.join("restored");
         fs::write(
             &worker,
-            "#!/bin/sh\nsleep 1\nprintf restored > \"$DUO_WATCHDOG_TEST_RESTORED\"\n",
+            "#!/bin/sh\nprintf 'READY\\n'\nsleep 1\nprintf restored > \"$DUO_WATCHDOG_TEST_RESTORED\"\n",
         )
         .expect("write fake watchdog");
         fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
@@ -97,5 +167,27 @@ mod tests {
         fs::remove_dir_all(root).expect("remove test directory");
         assert!(restored_in_time, "detached worker did not finish in time");
         assert_eq!(contents.as_deref(), Some(b"restored".as_slice()));
+    }
+
+    #[test]
+    fn refuses_worker_that_exits_before_readiness() {
+        let root = std::env::temp_dir().join(format!(
+            "duo-control-watchdog-no-ready-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create test directory");
+        let worker_path = root.join("fake-watchdog");
+        fs::write(&worker_path, "#!/bin/sh\nexit 0\n").expect("write fake watchdog");
+        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755))
+            .expect("make fake watchdog executable");
+
+        let worker = spawn_detached_process(&worker_path, &[]).expect("spawn detached worker");
+        let error = worker
+            .wait_until_ready(Duration::from_secs(5))
+            .expect_err("worker without readiness signal must be rejected");
+        let _ = worker.wait();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        fs::remove_dir_all(root).expect("remove test directory");
     }
 }
