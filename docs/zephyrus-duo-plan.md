@@ -71,8 +71,10 @@ combine these separate hardware surfaces into one assumed backend.
   confirmed on the exact GX650RX; other levels and lifecycle/coexistence remain
   unvalidated, and the trigger check/set sequence remains non-atomic.
 - [`src/display.rs`](../src/display.rs): read-only KScreen JSON parsing and
-  connected/enabled output, current-mode, and position observations. It never
-  changes output configuration or infers the physical Duo panel.
+  connected/enabled/primary output, current mode ID and dimensions, and position
+  observations. Primary status follows KScreen's enabled-plus-priority-1 rule;
+  mode IDs are session-specific. It never changes output configuration or
+  infers the physical Duo panel.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -266,7 +268,8 @@ refuses zero or multiple candidates and explicitly leaves identity unverified.
 without selecting a device or inferring NumberPad state.
 
 `displays` invokes only `kscreen-doctor --json` and reports connector names,
-connection/enabled observations, current modes, and layout positions. It selects
+connection/enabled/primary observations, current modes with session-specific
+mode IDs, and layout positions. It selects
 no output and makes no physical-panel identity claim. It requires a working KDE
 KScreen session; missing helpers or malformed/failed output are errors. The
 owner-confirmed `DisplayPort-0` mapping applies only to the recorded GX650RX X11

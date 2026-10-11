@@ -11,6 +11,8 @@ pub struct DisplayOutput {
     pub connected: bool,
     /// Whether KScreen reports the output as enabled in the current layout.
     pub enabled: bool,
+    /// Whether KScreen marks this enabled output as primary.
+    pub primary: bool,
     /// KScreen's current output priority; this is not a stable identifier.
     pub priority: u32,
     /// Current mode when KScreen reports a selected mode.
@@ -19,9 +21,11 @@ pub struct DisplayOutput {
     pub position: DisplayPosition,
 }
 
-/// The current dimensions and refresh rate reported by KScreen.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The current mode identifier and dimensions reported by KScreen.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DisplayMode {
+    /// Mode identifier from this KScreen inventory; not stable across sessions.
+    pub id: String,
     /// Horizontal pixel count.
     pub width: u32,
     /// Vertical pixel count.
@@ -101,6 +105,7 @@ fn parse_output(value: &Value) -> io::Result<DisplayOutput> {
         name,
         connected,
         enabled,
+        primary: enabled && priority == 1,
         priority,
         current_mode,
         position,
@@ -133,6 +138,7 @@ fn parse_current_mode(output: &Value) -> io::Result<Option<DisplayMode>> {
         .ok_or_else(|| invalid_kscreen_data("invalid current mode refresh rate"))?;
 
     Ok(Some(DisplayMode {
+        id: current_mode_id.to_owned(),
         width,
         height,
         refresh_rate_hz,

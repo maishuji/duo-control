@@ -53,7 +53,7 @@ cargo run --locked -- displays
 cargo run --locked -- displays --json
 ```
 
-`displays` invokes `kscreen-doctor --json` and reports connected/enabled observations, current modes, and positions. It requires a running KScreen session and returns an error if the helper is missing or fails. It does not select a Duo screen, infer hardware identity, or change output settings. The lower Duo screen was owner-confirmed as `DisplayPort-0` only on the recorded GX650RX X11 session; no Duo Control display writer is implemented.
+`displays` invokes `kscreen-doctor --json` and reports connected/enabled and primary-output observations, current modes with session-specific mode IDs, and positions. It requires a running KScreen session and returns an error if the helper is missing or fails. It does not select a Duo screen, infer hardware identity, or change output settings. The lower Duo screen was owner-confirmed as `DisplayPort-0` only on the recorded GX650RX X11 session; no Duo Control display writer is implemented.
 
 A development-only experimental build exposes native-level control:
 
