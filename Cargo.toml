@@ -14,6 +14,11 @@ clap = { version = "4.5.60", features = ["derive"] }
 serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
 
+[[bin]]
+name = "duo-control-display-watchdog"
+path = "src/bin/display_watchdog.rs"
+required-features = ["experimental-display-writes"]
+
 [[test]]
 name = "cli_brightness"
 path = "tests/cli_brightness.rs"
