@@ -4,6 +4,8 @@ use super::sysfs::{TriggerState, read_trigger};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use zbus::blocking::connection::Builder as ConnectionBuilder;
 use zbus::blocking::{Connection, Proxy};
 
 const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
@@ -13,6 +15,7 @@ const LED_CLASS_DIRECTORY: &str = "/sys/class/leds";
 const GX650RX_LED_NAME: &str = "asus::kbd_backlight";
 const GX650RX_PRODUCT_NAME: &str = "ROG Zephyrus Duo 16 GX650RX_GX650RX";
 const GX650RX_BOARD_NAME: &str = "GX650RX";
+const DBUS_METHOD_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Minimal Aura operations used by the backlight backend.
 ///
@@ -68,7 +71,7 @@ impl AsusdBackend<SystemAuraTransport> {
         validate_system_target()?;
         let led_directory = select_exact_led_directory(Path::new(LED_CLASS_DIRECTORY))?;
         let object_path = aura_object_path_for_led(&led_directory)?;
-        let connection = Connection::system().map_err(dbus_error)?;
+        let connection = configured_connection(ConnectionBuilder::system().map_err(dbus_error)?)?;
         let transport = SystemAuraTransport {
             connection,
             object_path,
@@ -297,6 +300,13 @@ fn dbus_error(error: zbus::Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
+fn configured_connection(builder: ConnectionBuilder) -> io::Result<Connection> {
+    builder
+        .method_timeout(DBUS_METHOD_TIMEOUT)
+        .build()
+        .map_err(dbus_error)
+}
+
 struct SystemAuraTransport {
     connection: Connection,
     object_path: String,
@@ -342,7 +352,6 @@ mod tests {
     use crate::backlight::service::BacklightBackend;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use zbus::blocking::Connection;
     use zbus::blocking::connection::Builder;
 
     #[zbus::interface(name = "xyz.ljones.Aura")]
@@ -450,7 +459,14 @@ mod tests {
             .and_then(|builder| builder.serve_at("/xyz/ljones/aura/not_aura", OtherInterface))
             .and_then(Builder::build)
             .expect("create disposable Aura D-Bus service");
-        let connection = Connection::session().expect("connect to disposable D-Bus session");
+        let connection = super::configured_connection(
+            Builder::session().expect("build disposable D-Bus session connection"),
+        )
+        .expect("connect to disposable D-Bus session with a bounded timeout");
+        assert_eq!(
+            connection.method_timeout(),
+            Some(super::DBUS_METHOD_TIMEOUT)
+        );
         let led = disposable_led_fixture();
         let mut backend = AsusdBackend::from_transport(
             SystemAuraTransport {
@@ -483,7 +499,10 @@ mod tests {
 
         let wrong_interface = AsusdBackend::from_transport(
             SystemAuraTransport {
-                connection: Connection::session().expect("connect to disposable D-Bus session"),
+                connection: super::configured_connection(
+                    Builder::session().expect("build disposable D-Bus session connection"),
+                )
+                .expect("connect to disposable D-Bus session with a bounded timeout"),
                 object_path: "/xyz/ljones/aura/not_aura".to_owned(),
             },
             &led,
@@ -494,7 +513,10 @@ mod tests {
         );
 
         let stale_transport = SystemAuraTransport {
-            connection: Connection::session().expect("connect to disposable D-Bus session"),
+            connection: super::configured_connection(
+                Builder::session().expect("build disposable D-Bus session connection"),
+            )
+            .expect("connect to disposable D-Bus session with a bounded timeout"),
             object_path: "/xyz/ljones/aura/stale".to_owned(),
         };
         let mut stale_backend = AsusdBackend::from_transport(stale_transport, &led)
