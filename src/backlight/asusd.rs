@@ -357,7 +357,7 @@ mod tests {
     use crate::backlight::service::BacklightBackend;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use zbus::blocking::connection::Builder;
 
     #[zbus::interface(name = "xyz.ljones.Aura")]
@@ -412,14 +412,29 @@ mod tests {
         }
     }
 
-    struct SlowAura;
+    static SLOW_SET_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    struct SlowAura {
+        brightness: u32,
+    }
 
     #[zbus::interface(name = "xyz.ljones.Aura")]
     impl SlowAura {
         #[zbus(property)]
         fn brightness(&self) -> u32 {
-            std::thread::sleep(Duration::from_millis(100));
-            2
+            self.brightness
+        }
+
+        #[zbus(property)]
+        fn set_brightness(&mut self, value: u32) {
+            SLOW_SET_CALLS.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(500));
+            self.brightness = value;
+        }
+
+        #[zbus(property)]
+        fn supported_brightness(&self) -> Vec<u32> {
+            vec![0, 1, 2, 3]
         }
     }
 
@@ -529,7 +544,9 @@ mod tests {
                 )
             })
             .and_then(|builder| builder.serve_at("/xyz/ljones/aura/not_aura", OtherInterface))
-            .and_then(|builder| builder.serve_at("/xyz/ljones/aura/slow", SlowAura))
+            .and_then(|builder| {
+                builder.serve_at("/xyz/ljones/aura/slow", SlowAura { brightness: 2 })
+            })
             .and_then(Builder::build)
             .expect("create disposable Aura D-Bus service");
         let connection = super::configured_connection(
@@ -622,7 +639,8 @@ mod tests {
             "a successful setter with stale readback must not report success"
         );
 
-        let mut slow_transport = SystemAuraTransport {
+        SLOW_SET_CALLS.store(0, Ordering::Relaxed);
+        let slow_transport = SystemAuraTransport {
             connection: super::configured_connection(
                 Builder::session().expect("build disposable D-Bus session connection"),
                 Duration::from_millis(20),
@@ -630,16 +648,22 @@ mod tests {
             .expect("connect with a short test timeout"),
             object_path: "/xyz/ljones/aura/slow".to_owned(),
         };
-        let timeout_error = slow_transport
-            .brightness()
-            .expect_err("a delayed Aura response must time out");
+        let mut slow_backend = AsusdBackend::from_transport(slow_transport, &led)
+            .expect("read slow service capabilities");
+        let slow_level = BrightnessRange::new(3)
+            .expect("usable range")
+            .validate(3)
+            .expect("construct requested level");
+        let call_started = Instant::now();
+        slow_backend
+            .write_level(slow_level)
+            .expect_err("a delayed Aura setter must time out");
         assert!(
-            timeout_error
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("timed out"),
-            "unexpected delayed-call error: {timeout_error}"
+            call_started.elapsed() < Duration::from_millis(200),
+            "the setter should return before the delayed service response"
         );
+        std::thread::sleep(Duration::from_millis(520));
+        assert_eq!(SLOW_SET_CALLS.load(Ordering::Relaxed), 1);
 
         drop(_service);
         assert!(
