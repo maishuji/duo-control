@@ -312,7 +312,103 @@ impl AuraTransport for SystemAuraTransport {
 
 #[cfg(test)]
 mod tests {
-    use super::is_supported_target;
+    use super::{ASUSD_SERVICE, AsusdBackend, SystemAuraTransport, is_supported_target};
+    use crate::backlight::BrightnessRange;
+    use crate::backlight::service::BacklightBackend;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zbus::blocking::Connection;
+    use zbus::blocking::connection::Builder;
+
+    #[zbus::interface(name = "xyz.ljones.Aura")]
+    impl MockAura {
+        #[zbus(property)]
+        fn brightness(&self) -> u32 {
+            self.brightness
+        }
+
+        #[zbus(property)]
+        fn set_brightness(&mut self, value: u32) -> zbus::fdo::Result<()> {
+            if self.rejected_brightness == Some(value) {
+                return Err(zbus::fdo::Error::AccessDenied("test denial".to_owned()));
+            }
+            self.brightness = value;
+            Ok(())
+        }
+
+        #[zbus(property)]
+        fn supported_brightness(&self) -> Vec<u32> {
+            vec![0, 1, 2, 3]
+        }
+    }
+
+    struct MockAura {
+        brightness: u32,
+        rejected_brightness: Option<u32>,
+    }
+
+    #[test]
+    #[ignore = "requires an isolated D-Bus session; run under dbus-run-session"]
+    fn system_aura_transport_round_trips_a_brightness_write_on_a_disposable_bus() {
+        let object_path = "/xyz/ljones/aura/19b6_2_3";
+        let _service = Builder::session()
+            .and_then(|builder| builder.name(ASUSD_SERVICE))
+            .and_then(|builder| {
+                builder.serve_at(
+                    object_path,
+                    MockAura {
+                        brightness: 2,
+                        rejected_brightness: Some(2),
+                    },
+                )
+            })
+            .and_then(Builder::build)
+            .expect("create disposable Aura D-Bus service");
+        let connection = Connection::session().expect("connect to disposable D-Bus session");
+        let led = disposable_led_fixture();
+        let mut backend = AsusdBackend::from_transport(
+            SystemAuraTransport {
+                connection,
+                object_path: object_path.to_owned(),
+            },
+            &led,
+        )
+        .expect("read service capabilities");
+
+        let level = BrightnessRange::new(3)
+            .expect("usable range")
+            .validate(3)
+            .expect("construct level");
+        let outcome = backend
+            .write_level(level)
+            .expect("set and verify through D-Bus");
+        assert_eq!(outcome.requested, 3);
+        assert_eq!(outcome.observed, 3);
+
+        let denied_level = BrightnessRange::new(3)
+            .expect("usable range")
+            .validate(2)
+            .expect("construct denied level");
+        assert!(backend.write_level(denied_level).is_err());
+        assert_eq!(
+            BacklightBackend::read_level(&mut backend).expect("read after denial"),
+            3
+        );
+
+        std::fs::remove_dir_all(led).expect("remove disposable LED fixture");
+    }
+
+    fn disposable_led_fixture() -> PathBuf {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let led = std::env::temp_dir().join(format!(
+            "duo-control-dbus-led-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&led).expect("create disposable LED fixture");
+        std::fs::write(led.join("trigger"), "[none] timer\n").expect("write trigger fixture");
+        led
+    }
 
     #[test]
     fn accepts_the_recorded_exact_gx650rx_product_and_board() {

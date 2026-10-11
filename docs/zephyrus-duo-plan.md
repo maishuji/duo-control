@@ -441,7 +441,9 @@ Complete Phase 3 in this order:
    interface, zero/multiple devices, hostile ancestry/path data, active/missing/
    malformed triggers, denial, cancellation, timeout, daemon disappearance or
    restart, device removal, stale replies, readback mismatch, repeated commands,
-   and proof that no sysfs/subprocess fallback occurs.
+   and proof that no sysfs/subprocess fallback occurs. Run the real transport
+   smoke under a disposable session bus with
+   `dbus-run-session -- cargo test --locked --lib system_aura_transport_round_trips_a_brightness_write_on_a_disposable_bus -- --ignored`.
 4. **Review residual concurrency risk.** Verify that no trigger owner is active
    on the target and document the non-atomic trigger-check/set race as accepted
    only for this low-impact exact-host operation. Stop write enablement if a
