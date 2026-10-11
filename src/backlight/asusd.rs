@@ -103,6 +103,16 @@ impl<T: AuraTransport> BacklightBackend for AsusdBackend<T> {
                 ),
             ));
         }
+        let observed = self.transport.brightness()?;
+        if observed > self.max_brightness {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "asusd pre-write brightness {observed} exceeds supported maximum {}",
+                    self.max_brightness
+                ),
+            ));
+        }
         validate_none_trigger(&self.led_directory)?;
         self.transport.set_brightness(level.value())?;
 

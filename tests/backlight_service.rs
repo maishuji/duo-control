@@ -54,6 +54,28 @@ impl BacklightBackend for FakeBackend {
 }
 
 #[test]
+fn set_writes_the_requested_native_level_and_returns_observed_state() {
+    let mut service = BacklightService::new(3, FakeBackend::at(1)).expect("usable range");
+    let outcome = service.set(2).expect("write requested level");
+    assert_eq!(outcome.requested, 2);
+    assert_eq!(outcome.observed, 2);
+    assert_eq!(service.into_backend().writes, [2]);
+}
+
+#[test]
+fn set_rejects_out_of_range_levels_without_writing() {
+    let mut service = BacklightService::new(3, FakeBackend::at(1)).expect("usable range");
+    assert_eq!(
+        service.set(4),
+        Err(ServiceError::InvalidLevel(BrightnessError::OutOfRange {
+            requested: 4,
+            max: 3,
+        }))
+    );
+    assert!(service.into_backend().writes.is_empty());
+}
+
+#[test]
 fn on_from_off_writes_device_maximum_only_once() {
     let mut service = BacklightService::new(3, FakeBackend::at(0)).expect("usable range");
     let outcome = service.on().expect("write succeeds");

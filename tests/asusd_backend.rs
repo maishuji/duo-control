@@ -155,6 +155,28 @@ fn rejects_an_invalid_asusd_brightness_set() {
 }
 
 #[test]
+fn refuses_to_write_when_prewrite_brightness_is_out_of_range() {
+    let fixture = fixture();
+    let mut backend = AsusdBackend::from_transport(
+        FakeAura {
+            supported: vec![0, 1, 2, 3],
+            observed: 4,
+            writes: Vec::new(),
+            updates_state: true,
+        },
+        &fixture.led,
+    )
+    .expect("contiguous supported levels");
+
+    let error = backend
+        .write_level(brightness_level(1))
+        .expect_err("invalid pre-write state must fail closed");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(backend.into_transport().writes.is_empty());
+    fixture.remove();
+}
+
+#[test]
 fn refuses_to_write_when_trigger_is_active_or_unknown() {
     let active_trigger_fixture = fixture();
     let mut active_trigger_backend = backend(&active_trigger_fixture);

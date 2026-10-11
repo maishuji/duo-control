@@ -78,6 +78,15 @@ impl<B: BacklightBackend> BacklightService<B> {
         })
     }
 
+    /// Request an exact native brightness level and return its verified readback.
+    pub fn set(&mut self, value: u32) -> Result<WriteOutcome, ServiceError<B::Error>> {
+        let target = self
+            .range
+            .validate(value)
+            .map_err(ServiceError::InvalidLevel)?;
+        self.write_target(target)
+    }
+
     /// Request on and return the verified requested and observed native levels.
     pub fn on(&mut self) -> Result<WriteOutcome, ServiceError<B::Error>> {
         let observed = self.backend.read_level().map_err(ServiceError::Backend)?;
