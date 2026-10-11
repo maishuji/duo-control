@@ -97,6 +97,22 @@ fn rejects_leds_without_an_asus_usb_parent() {
 }
 
 #[test]
+fn rejects_hostile_usb_path_components() {
+    for (attribute, value) in [
+        ("devnum", "2/../../evil"),
+        ("devpath", "3/../../evil"),
+        ("devnum", "2.3"),
+    ] {
+        let fixture = fixture();
+        let device = fixture.root.join("devices/usb1/1-4");
+        std::fs::write(device.join(attribute), value).expect("write hostile USB attribute");
+        let error = aura_object_path_for_led(&fixture.led).expect_err("hostile path rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        fixture.remove();
+    }
+}
+
+#[test]
 fn reports_asusd_brightness_and_supported_native_range() {
     let fixture = fixture();
     let mut backend = AsusdBackend::from_transport(
@@ -163,6 +179,17 @@ fn refuses_to_write_when_trigger_is_active_or_unknown() {
     );
     assert!(missing_trigger_backend.into_transport().writes.is_empty());
     missing_trigger_fixture.remove();
+}
+
+#[test]
+fn refuses_to_call_asusd_after_the_selected_led_is_removed() {
+    let fixture = fixture();
+    let mut backend = backend(&fixture);
+    std::fs::remove_dir_all(&fixture.led).expect("remove selected LED fixture");
+
+    assert!(backend.write_level(brightness_level(1)).is_err());
+    assert!(backend.into_transport().writes.is_empty());
+    fixture.remove();
 }
 
 #[test]
