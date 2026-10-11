@@ -100,6 +100,8 @@ fn displays_json_reports_outputs_without_selecting_or_claiming_hardware_identity
     assert_eq!(outputs[0]["name"], "DisplayPort-0");
     assert_eq!(outputs[0]["connected"].as_bool(), Some(true));
     assert_eq!(outputs[0]["enabled"].as_bool(), Some(true));
+    assert_eq!(outputs[0]["primary"].as_bool(), Some(false));
+    assert_eq!(outputs[0]["current_mode"]["id"], "mode-lower");
     assert_eq!(outputs[0]["current_mode"]["width"], 3840);
     assert_eq!(outputs[0]["current_mode"]["height"], 1100);
     assert_eq!(outputs[0]["position"]["x"], 0);
@@ -107,6 +109,8 @@ fn displays_json_reports_outputs_without_selecting_or_claiming_hardware_identity
     assert_eq!(outputs[1]["name"], "DisplayPort-1");
     assert_eq!(outputs[1]["connected"].as_bool(), Some(false));
     assert_eq!(outputs[2]["name"], "eDP");
+    assert_eq!(outputs[2]["primary"].as_bool(), Some(true));
+    assert_eq!(outputs[1]["primary"].as_bool(), Some(false));
     assert!(value.get("selected").is_none());
     assert!(value.get("duo_screen").is_none());
     assert!(String::from_utf8_lossy(&output.stdout).contains("60.02"));
@@ -120,6 +124,7 @@ fn displays_text_reports_observations_without_selecting_an_output() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("text is UTF-8");
     assert!(text.contains("DisplayPort-0: connected enabled"));
+    assert!(text.contains("primary=false"));
     assert!(text.contains("3840x1100"));
     assert!(text.contains("position=0,2400"));
     assert!(text.contains("No output selected; observations only."));

@@ -400,8 +400,10 @@ fn display_json(output: &DisplayOutput) -> Value {
         "name": output.name,
         "connected": output.connected,
         "enabled": output.enabled,
+        "primary": output.primary,
         "priority": output.priority,
-        "current_mode": output.current_mode.map(|mode| json!({
+        "current_mode": output.current_mode.as_ref().map(|mode| json!({
+            "id": mode.id,
             "width": mode.width,
             "height": mode.height,
             "refresh_rate_hz": mode.refresh_rate_hz,
@@ -432,7 +434,7 @@ fn print_displays(json_output: bool) -> io::Result<()> {
                 (true, false) => "connected disabled",
                 (false, _) => "disconnected",
             };
-            let mode = output.current_mode.map_or_else(
+            let mode = output.current_mode.as_ref().map_or_else(
                 || "unavailable".to_owned(),
                 |mode| {
                     format!(
@@ -442,8 +444,14 @@ fn print_displays(json_output: bool) -> io::Result<()> {
                 },
             );
             println!(
-                "{}: {} priority={} mode={} position={},{}",
-                output.name, state, output.priority, mode, output.position.x, output.position.y
+                "{}: {} primary={} priority={} mode={} position={},{}",
+                output.name,
+                state,
+                output.primary,
+                output.priority,
+                mode,
+                output.position.x,
+                output.position.y
             );
         }
         println!("No output selected; observations only.");
