@@ -145,7 +145,7 @@ A timed disable spans two separate KScreen configuration changes; `kscreen-docto
 
 ### Display-control status
 
-Duo Control now includes a non-default `experimental-display-writes` build feature with an explicit `display-disable` command and a separately built restore-worker binary. The command form and prerequisites are in the README. Do not run it on a real display without separate, explicit approval for the exact target and duration. No Duo Control display write has yet been tested on hardware. Before claiming display-control support, validate restoration on the target in each claimed session type, including a separately approved Wayland session. The manual X11 KScreen trial is evidence for one manual disable/restore operation only. Continue testing missing commands/services, ambiguous mappings, layout changes during the interval, process termination, and restore failures with fakes or a disposable session.
+Duo Control includes a non-default `experimental-display-writes` build feature with an explicit `display-disable` command and a separately built restore-worker binary. The command form and prerequisites are in the README. Each real display trial requires separate, explicit approval for its target and duration. In one owner-approved trial on the GX650RX X11 session, the owner saw the lower `DisplayPort-0` display return after three seconds; final KScreen readback confirmed mode `103` and position `0,2400`, with `eDP` still primary. The first attempt exposed that KScreen clears a disabled output's current mode and position; the watchdog was corrected to restore from its saved snapshot and refuse if other outputs change, then the single successful trial confirmed the fix. This is evidence for one operation on one X11 session, not general display support. Wayland and other session types remain unvalidated. Continue testing layout changes, process termination, and restore failures with fakes or a disposable session.
 
 ## 4. Hardware facts and assumptions to verify
 
@@ -256,7 +256,7 @@ unvalidated on a real display:
   pre/post trigger checks, readback, and bounded D-Bus calls are implemented and
   covered by fakes/disposable-bus tests. One level-1 decrease/restoration was
   owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
-- `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype with fake-tested watchdog recovery; live KScreen writes and session support remain unvalidated.
+- `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype with fake-tested watchdog recovery and one owner-confirmed X11 trial on the target; other session types remain unvalidated.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
