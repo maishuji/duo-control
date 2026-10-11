@@ -187,4 +187,10 @@ fn help_documents_keyboard_commands_without_the_retired_device_option() {
     assert!(!help.contains("--device"));
     assert!(help.contains("devices"));
     assert!(help.contains("status"));
+    if !cfg!(feature = "experimental-writes") {
+        assert!(
+            !help.contains("brightness"),
+            "experimental writer must stay absent from the default CLI"
+        );
+    }
 }

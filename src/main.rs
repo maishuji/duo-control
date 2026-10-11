@@ -1,4 +1,10 @@
 use clap::{Parser, Subcommand};
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::BrightnessError;
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::asusd::AsusdBackend;
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::service::{BacklightService, ServiceError, WriteOutcome};
 use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
@@ -13,7 +19,7 @@ use std::process::ExitCode;
 #[command(name = "duo-control")]
 #[command(version = "0.0.1")]
 #[command(author = "Quentin Cartier")]
-#[command(about = "Read-only ASUS Duo hardware discovery")]
+#[command(about = "ASUS Duo hardware discovery and guarded keyboard control")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -39,6 +45,19 @@ enum Commands {
         #[arg(long, value_name = "PATH", default_value = "/sys/class/leds")]
         sysfs_root: PathBuf,
     },
+    /// Set keyboard brightness through the exact-target Aura adapter.
+    #[cfg(feature = "experimental-writes")]
+    Brightness {
+        /// Native brightness operation.
+        #[command(subcommand)]
+        action: BrightnessCommand,
+        /// Require explicit opt-in to the unvalidated hardware write path.
+        #[arg(long, global = true)]
+        experimental_write: bool,
+        /// Emit structured JSON success or error output.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
         /// Emit JSON evidence without claiming NumberPad support or state.
@@ -48,6 +67,136 @@ enum Commands {
         #[arg(long, value_name = "PATH", default_value = "/sys/class/input")]
         sysfs_root: PathBuf,
     },
+}
+
+#[cfg(feature = "experimental-writes")]
+#[derive(Subcommand)]
+enum BrightnessCommand {
+    /// Set an exact native brightness level.
+    Set { level: u32 },
+    /// Turn the keyboard backlight off.
+    Off,
+    /// Turn the keyboard backlight on, restoring the maximum only when off.
+    On,
+}
+
+#[cfg(feature = "experimental-writes")]
+struct ControlFailure {
+    kind: &'static str,
+    message: String,
+}
+
+#[cfg(feature = "experimental-writes")]
+fn service_failure(error: ServiceError<io::Error>) -> ControlFailure {
+    match error {
+        ServiceError::InvalidLevel(error) => ControlFailure {
+            kind: "invalid_level",
+            message: format!("{error:?}"),
+        },
+        ServiceError::Backend(error) => ControlFailure {
+            kind: "write_failed",
+            message: error.to_string(),
+        },
+        ServiceError::VerificationMismatch {
+            expected,
+            requested,
+            observed,
+        } => ControlFailure {
+            kind: "verification_failed",
+            message: format!("expected {expected}, requested {requested}, observed {observed}"),
+        },
+    }
+}
+
+#[cfg(feature = "experimental-writes")]
+fn control_exit_code(kind: &str) -> ExitCode {
+    match kind {
+        "experimental_opt_in_required" | "invalid_level" => ExitCode::from(2),
+        "control_unavailable" => ExitCode::from(3),
+        "write_failed" => ExitCode::from(4),
+        "verification_failed" => ExitCode::from(5),
+        _ => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(feature = "experimental-writes")]
+fn emit_control_result(
+    result: Result<WriteOutcome, ControlFailure>,
+    json_output: bool,
+) -> ExitCode {
+    match result {
+        Ok(outcome) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({
+                        "status": "ok",
+                        "requested": outcome.requested,
+                        "observed": outcome.observed,
+                    })
+                );
+            } else {
+                println!(
+                    "Keyboard brightness: requested {}, observed {}.",
+                    outcome.requested, outcome.observed
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({
+                        "status": "error",
+                        "kind": error.kind,
+                        "message": error.message,
+                    })
+                );
+            } else {
+                eprintln!("error [{}]: {}", error.kind, error.message);
+            }
+            control_exit_code(error.kind)
+        }
+    }
+}
+
+#[cfg(feature = "experimental-writes")]
+fn run_brightness(
+    action: BrightnessCommand,
+    experimental_write: bool,
+    json_output: bool,
+) -> ExitCode {
+    if !experimental_write {
+        return emit_control_result(
+            Err(ControlFailure {
+                kind: "experimental_opt_in_required",
+                message: "pass --experimental-write to enable the unvalidated hardware writer"
+                    .to_owned(),
+            }),
+            json_output,
+        );
+    }
+
+    let result = (|| {
+        let backend = AsusdBackend::connect().map_err(|error| ControlFailure {
+            kind: "control_unavailable",
+            message: error.to_string(),
+        })?;
+        let mut service = BacklightService::new(backend.max_brightness(), backend).map_err(
+            |error: BrightnessError| ControlFailure {
+                kind: "control_unavailable",
+                message: format!("invalid backend brightness range: {error:?}"),
+            },
+        )?;
+        match action {
+            BrightnessCommand::Set { level } => service.set(level),
+            BrightnessCommand::Off => service.off(),
+            BrightnessCommand::On => service.on(),
+        }
+        .map_err(service_failure)
+    })();
+    emit_control_result(result, json_output)
 }
 
 fn io_error_kind(error: &io::Error) -> &'static str {
@@ -300,6 +449,12 @@ fn main() -> ExitCode {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
+        #[cfg(feature = "experimental-writes")]
+        Some(Commands::Brightness {
+            action,
+            experimental_write,
+            json,
+        }) => return run_brightness(action, experimental_write, json),
         None => Ok(()),
     };
     match result {

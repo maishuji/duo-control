@@ -1,6 +1,6 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-An independent Rust project for ASUS Duo laptops on Linux. The long-term goal is to provide controls for keyboard backlighting, numpad behavior, and Duo secondary screens across supported models. Current functionality is read-only keyboard LED discovery/status and touchpad metadata inventory; no model-wide support or Duo Control hardware-write support is claimed.
+An independent Rust project for ASUS Duo laptops on Linux. The long-term goal is to provide controls for keyboard backlighting, numpad behavior, and Duo secondary screens across supported models. The default build provides read-only keyboard LED discovery/status and touchpad metadata inventory; no model-wide support or Duo Control hardware-write support is claimed.
 
 ## Getting Started
 
@@ -10,13 +10,13 @@ Install Rust 1.89 or newer (the declared minimum is tested with the locked depen
 cargo test --locked
 ```
 
-The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable has read-only `devices`, `status`, and `touchpads` commands; it does not control brightness or NumberPad. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. The default executable has read-only `devices`, `status`, and `touchpads` commands and does not control hardware. A non-default `experimental-writes` build feature exposes guarded keyboard-brightness commands, but this path has not passed Duo Control hardware acceptance and must not be used until the separate acceptance session is explicitly approved. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
 
 ## Overview
 
-The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation; see the [model and hardware-surface matrix](docs/support-matrix.md). Current application functionality remains read-only: fixture-tested LED and touchpad inventories, `devices`, `status`, and `touchpads` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Automatic inventory still reports identity as unverified, while exact-host evidence and an owner-observed brightness test identify the GX650RX path separately. The plan selects compatible pre-existing `asusd` as the only future v0.1 writer, subject to fail-closed software and hardware gates. Separately, the owner confirmed NumberPad usability using an existing external driver after a service-display correction; that does not validate a Duo Control writer.
+The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation; see the [model and hardware-surface matrix](docs/support-matrix.md). The default build remains read-only and provides fixture-tested LED and touchpad inventories plus `devices`, `status`, and `touchpads`. The non-default `experimental-writes` feature connects guarded `brightness set`, `off`, and `on` commands to the `asusd` Aura adapter; they require `--experimental-write`, accept no caller-supplied sysfs path, and are not hardware-validated by Duo Control. Automatic inventory still reports identity as unverified, while exact-host evidence and an owner-observed `asusctl` brightness test identify the GX650RX path separately. The plan selects compatible pre-existing `asusd` as the only v0.1 writer, subject to fail-closed software and hardware gates. Separately, the owner confirmed NumberPad usability using an existing external driver; that does not validate a Duo Control writer.
 
-The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12. An owner-approved `asusctl` test confirmed a visible keyboard-brightness decrease and restoration on this exact unit; it does not validate the application's unconnected write adapter or other models. Zenbook Duo and other ASUS Duo models are future, separately validated targets. The application remains read-only; review the [security and authorization gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate) before considering a production write.
+The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12. An owner-approved `asusctl` test confirmed a visible keyboard-brightness decrease and restoration on this exact unit; it does not validate Duo Control's adapter or other models. Zenbook Duo and other ASUS Duo models are future, separately validated targets. The default application remains read-only; review the [security and authorization gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate) before considering hardware use of the experimental feature.
 
 ## Installation
 
@@ -44,7 +44,15 @@ cargo run --locked -- status
 cargo run --locked -- status --json
 ```
 
-`status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The CLI does not provide `on`, `off`, or brightness-setting commands.
+`status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The default CLI has no write commands.
+
+A development-only experimental build exposes native-level control:
+
+```sh
+cargo run --locked --features experimental-writes -- brightness --help
+```
+
+The `brightness set <level>`, `brightness off`, and `brightness on` operations also require `--experimental-write`; success reports requested and read-back levels, while JSON errors include a stable category. Exit codes are `0` success, `2` invalid request or missing opt-in, `3` control unavailable, `4` write failure, and `5` verification failure. These commands have **not** been tried by Duo Control on hardware. Do not invoke them until the separately approved hardware-acceptance step in the [plan](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates). The feature is not enabled by default, and no write command accepts `--sysfs-root`.
 
 Inventory touchpad-name candidates and their HID metadata without opening input event streams:
 
@@ -63,12 +71,13 @@ The command neither selects a device nor reports NumberPad enabled state. Its `n
 cargo fmt --all -- --check
 cargo build --locked
 cargo test --locked
+cargo test --locked --features experimental-writes --all-targets
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
 Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. `cargo fmt --all -- --check` now passes locally. CI runs formatting, Clippy, a locked build, and tests on stable Rust, plus locked tests on Rust 1.89. It does not yet validate Debian, GUI, or hardware behavior.
 
-Tests are fixture/fake-backed and require no ASUS device or root. Passing tests **do not** verify visible illumination, daemon compatibility, or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
+Tests are fixture/fake-backed and require no ASUS device or root. The disposable-bus test exercises D-Bus protocol behavior without contacting the system bus. Passing tests **do not** verify visible illumination, exact-host adapter behavior, daemon lifecycle coexistence, or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
 
 ## Contributing
 
