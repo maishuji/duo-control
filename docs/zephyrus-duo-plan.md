@@ -77,6 +77,11 @@ combine these separate hardware surfaces into one assumed backend.
   ambiguous, disconnected, disabled, primary, last-active, or mode-less outputs
   and captures a restore point; it never changes output configuration or infers
   the physical Duo panel.
+- [`src/display/watchdog.rs`](../src/display/watchdog.rs): behind the separate
+  `experimental-display-writes` feature, starts a process in a new session using
+  util-linux `setsid`; a fake-worker test confirms it survives parent termination.
+  This is only a detachment primitive, not a ready or restoring watchdog, and no
+  display write path uses it yet.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
