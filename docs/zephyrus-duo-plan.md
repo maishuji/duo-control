@@ -1,10 +1,12 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-Status: living plan (begun 2026-10-06). The library has a fake-backed core and
-fixture-backed, read-only LED inventory; the `duo-control` CLI has read-only
-`devices` and conservative `status` commands. The former `lsblk` practice lookup
-has been retired. No production write command, GUI, or visible hardware response
-has been validated.
+Status: living plan (begun 2026-10-06). The default build remains read-only and
+provides fixture-backed LED and touchpad inventory. A non-default
+`experimental-writes` feature now exposes guarded `brightness set`, `off`, and
+`on` commands through the fake-tested core and isolated-bus-tested `asusd` adapter.
+The feature is not enabled in the default build; no Duo Control hardware write,
+GUI, or visible response has been validated. The former `lsblk` practice lookup
+has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -15,14 +17,15 @@ infer support for one from evidence about the other, and maintain a separate
 validation record for every supported model and control surface in the
 [model and hardware-surface matrix](support-matrix.md).
 
-The current implementation step remains deliberately read-only:
+The default build and packaged product remain deliberately read-only:
 
 - Inventory candidate keyboard LEDs and report their available evidence.
 - Inventory touchpad-name candidates and HID metadata without input-event monitoring or NumberPad controls.
 - Show status only when candidate selection is unambiguous, while marking
   identity unverified.
-- Keep all keyboard writes, numpad controls, and Duo-screen controls disabled
-  until their authorization, interface, and model-specific behavior are reviewed.
+- Keep keyboard writes out of the default build. An explicit development feature
+  exposes guarded commands for software validation only; hardware use remains
+  blocked until the separate acceptance session is approved and passes.
 
 Begin discovery with the owner's confirmed Zephyrus Duo GX650RX on Debian 12
 amd64; see the [read-only Phase 0 inventory](hardware-inventory.md). This is not
@@ -44,21 +47,25 @@ combine these separate hardware surfaces into one assumed backend.
   class/subclass/protocol when available, with an injectable sysfs root for
   fixtures. This remains observational evidence, not internal-device identity.
   The `status` command reports evidence only when exactly one candidate exists and
-  marks its identity unverified; it refuses zero or multiple candidates. Neither
-  command modifies hardware. The `touchpads` command separately inventories
-  input-class name/HID metadata in text or JSON, without selecting a device or
-  inferring NumberPad state. The former practice `--device` `lsblk` lookup and
-  its subprocess wrapper have been removed.
+  marks its identity unverified; it refuses zero or multiple candidates. The
+  default CLI has no writer. The non-default `experimental-writes` feature adds
+  guarded `brightness set`, `off`, and `on`; these require `--experimental-write`,
+  emit stable text/JSON outcomes and exit categories, and accept no sysfs-root
+  override. The `touchpads` command separately inventories input-class name/HID
+  metadata without selecting a device or inferring NumberPad state. The former
+  practice `--device` `lsblk` lookup and its subprocess wrapper have been removed.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
-  `BacklightBackend` contract and on/off/status operations. Backend acceptance
+  `BacklightBackend` contract and set/on/off/status operations. Backend acceptance
   is not proof of visible illumination.
-- [`src/backlight/asusd.rs`](../src/backlight/asusd.rs): an unvalidated Aura
-  D-Bus backend derives the object path from the selected LED's ASUS USB parent,
-  validates contiguous advertised levels, and refuses writes unless the trigger
-  read says `none`. Its injected transport is fake-tested; no CLI command invokes
-  it, and trigger checking is a non-atomic snapshot, not a concurrency guarantee.
+- [`src/backlight/asusd.rs`](../src/backlight/asusd.rs): a GX650RX-restricted Aura
+  D-Bus adapter derives the object path from the selected LED's ASUS USB parent,
+  validates contiguous advertised levels, bounds D-Bus calls, disables cached
+  properties, and checks pre/post trigger and brightness observations. Fake and
+  disposable-bus tests cover denial, mismatch, service loss, timeouts, and other
+  failures. This is software/protocol validation only: no Duo Control hardware
+  write has been tried, and the trigger check/set sequence remains non-atomic.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -419,49 +426,56 @@ family-wide support. See the [recovery record](hardware-inventory.md#owner-confi
 
 ### Phase 3 — Validate the selected `asusd` write path
 
-The architectural choice is now fixed for v0.1: use the existing compatible
+The architectural choice is fixed for v0.1: use the existing compatible
 `asusd` Aura D-Bus property as the only writer; add no helper, direct-sysfs path,
 `asusctl` subprocess, or fallback backend. The [authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
-records why. The installed `asusctl` path has produced owner-observed dimming and
-restoration, but Duo Control's adapter remains disconnected and unvalidated.
+records why. Owner-approved `asusctl` trials showed dimming and restoration, but
+Duo Control has not written to hardware. The experimental CLI is behind the
+non-default `experimental-writes` Cargo feature and requires `--experimental-write`.
+It is not production-enabled.
 
 Complete Phase 3 in this order:
 
-1. **Freeze the compatibility contract.** Define the exact DMI, LED name, USB
-   vendor/product, HID/driver ancestry, Aura interface/properties, supported-level
-   shape, and trigger state required before constructing a write-capable backend.
-   Keep dynamic USB device numbers out of the allowlist. Decide how compatible
-   daemon APIs are detected without invoking the unsafe `asusd --version` probe.
-2. **Make writes observable.** Change the backend contract so a setter performs
-   bounded prechecks and returns requested plus observed state only after D-Bus
-   readback. Re-read the trigger after the call. Represent mismatch, uncertain
-   completion, service loss, identity drift, and trigger conflict explicitly.
-3. **Complete isolated negative tests first.** With fake transports and a
-   disposable D-Bus service, cover invalid/duplicate levels, wrong object or
-   interface, zero/multiple devices, hostile ancestry/path data, active/missing/
-   malformed triggers, denial, cancellation, timeout, daemon disappearance or
-   restart, device removal, stale replies, readback mismatch, repeated commands,
-   and proof that no sysfs/subprocess fallback occurs. Run the real transport
-   smoke under a disposable session bus with
+1. **Compatibility contract — implemented and read-only checked.** The code
+   requires exact DMI/board, one `asus::kbd_backlight`, ASUS USB `0b05:19b6`, the
+   expected HID `asus` driver and boot-keyboard interface, Aura brightness
+   properties, contiguous levels, and trigger `none`. Dynamic USB numbers locate
+   the Aura object only. A read-only target check on 2026-10-11 observed Debian 12,
+   kernel 6.14.0, BIOS `GX650RX.319`, one candidate at `2/3`, interface `03/01/01`,
+   trigger `[none]`, and active `asusd`; Aura introspection exposed the expected
+   `Brightness` and `SupportedBrightness` properties. This did not write hardware.
+2. **Observable writes — implemented in code, not hardware-validated.** A write
+   validates requested and pre-write levels, checks trigger `none`, makes one
+   bounded D-Bus setter call, verifies level readback, and rechecks the trigger.
+   The D-Bus proxy disables property caching so timeout behavior cannot be bypassed
+   by stale cached values. No retry follows uncertain completion.
+3. **Isolated negative tests — substantially covered; remaining cases tracked.**
+   Fakes and a disposable bus cover invalid/duplicate levels, wrong/missing Aura
+   objects, zero/multiple LEDs, hostile USB path components, wrong HID ancestry,
+   missing/active/malformed triggers, denial, bounded delayed setter, service loss,
+   device removal, stale readback, repeated operations, and no alternate writer.
+   The disposable bus test runs with
    `dbus-run-session -- cargo test --locked --lib system_aura_transport_round_trips_a_brightness_write_on_a_disposable_bus -- --ignored`.
-4. **Review residual concurrency risk.** Verify that no trigger owner is active
-   on the target and document the non-atomic trigger-check/set race as accepted
-   only for this low-impact exact-host operation. Stop write enablement if a
-   trigger owner or competing writer appears; do not add automatic restoration
-   writes after uncertain completion.
-5. **Expose an experimental CLI only after steps 1–4 pass.** Add native-level
-   `brightness set`, `off`, and `on` through the shared service. Production writes
-   always use `/sys/class/leds` for identity/prechecks; `--sysfs-root` remains
-   read-only/test-only. Define stable text/JSON output and exit categories before
-   connecting hardware.
-6. **Run one separately approved adapter acceptance session.** Record initial
-   level and trigger; exercise Duo Control—not `asusctl`—for one transition;
-   confirm readback and owner-visible behavior; restore the starting level; and
-   confirm RGB effects and both displays are unchanged. Do not restart services,
-   modify policy, or test additional levels under that approval unless stated.
-7. **Update evidence and decision status.** Only after the adapter trial passes,
-   mark the write path validated for this exact configuration and allow Phase 4.
-   Otherwise disconnect the CLI commands and keep the release read-only.
+   A controlled daemon restart and explicit cancellation semantics remain untested;
+   the blocking CLI has no separate cancellation operation.
+4. **Residual concurrency — read-only review completed, no active trigger observed.**
+   The target reports trigger `[none]` and `asusd` is the active Aura service. This
+   is not proof that no other process can write the world-writable sysfs attribute.
+   The non-atomic trigger-check/set race remains accepted only for this one target;
+   any observed competing writer or trigger owner is a hard stop.
+5. **Experimental CLI — implemented behind `experimental-writes`.** The feature is
+   absent from the default build; enabled builds still require `--experimental-write`.
+   `brightness set`, `off`, and `on` go through the shared service, have stable
+   text/JSON results and exit categories, and do not accept `--sysfs-root`.
+   No command was run with the write opt-in.
+6. **Adapter acceptance — BLOCKED pending separate explicit owner approval.** A
+   future session must record and restore initial level/trigger, use Duo Control,
+   confirm readback and visible behavior, and confirm RGB effects and both displays
+   remain unchanged. No approval is implied by read-only inspection or disposable
+   bus tests.
+7. **Evidence and decision status — not complete.** Keep the default build and
+   packaged release read-only until a separately approved adapter trial passes.
+   Only then consider Phase 4.
 
 Hard stops for Phase 3 are: rejection of the existing broad D-Bus trust boundary;
 identity or API ambiguity; any need for direct-sysfs fallback; active triggers;

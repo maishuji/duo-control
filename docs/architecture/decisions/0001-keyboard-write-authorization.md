@@ -6,13 +6,15 @@
 
 ## Context
 
-The project currently supports read-only LED inventory and status. A library-only
-`asusd` Aura adapter has fake-transport tests, but it is not connected to the CLI
-and has not been tested against D-Bus or hardware. Separately, the owner approved
-bounded `asusctl -k low` then `asusctl -k med` tests on the recorded GX650RX; the
-owner visually confirmed dimming and a subsequent sysfs read confirmed restoration
-to level 2 with trigger `[none]`. This validates the installed ASUS control path
-for that exact operation, not the library adapter or a Duo Control writer.
+The default application remains read-only. The `asusd` Aura adapter now has
+fake-transport and disposable-session-bus tests, and a non-default
+`experimental-writes` Cargo feature exposes `brightness set`, `off`, and `on`
+behind an additional `--experimental-write` opt-in. No Duo Control command has
+been run against hardware. Separately, the owner approved bounded
+`asusctl -k low` then `asusctl -k med` tests on the recorded GX650RX; the owner
+visually confirmed dimming and a subsequent sysfs read confirmed restoration to
+level 2 with trigger `[none]`. This validates the installed ASUS control path for
+that exact operation, not Duo Control's writer.
 
 Read-only inspection found that the installed `asusd` Aura brightness property
 uses the daemon's kernel LED path, but the installed system-bus policy grants
@@ -61,6 +63,11 @@ The helper option is rejected for v0.1 because it would compete with active
 `asusd` and would not form an effective boundary while direct sysfs brightness is
 world-writable. It may be reconsidered only in a later ADR that also replaces
 `asusd` ownership and defines a reviewed system permission policy.
+
+The non-default CLI feature is for software validation only. It is not enabled in
+the default build or a packaged release. Exact-host adapter acceptance still
+requires separate owner approval; the disposable-bus tests do not grant permission
+to invoke a mutating command on the system bus.
 
 ## Required before enabling Duo Control writes
 

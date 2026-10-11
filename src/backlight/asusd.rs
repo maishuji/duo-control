@@ -1,6 +1,6 @@
-use super::BrightnessLevel;
 use super::service::{BacklightBackend, WriteOutcome};
-use super::sysfs::{TriggerState, read_trigger};
+use super::sysfs::{read_trigger, TriggerState};
+use super::BrightnessLevel;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -319,7 +319,8 @@ fn configured_connection(builder: ConnectionBuilder, timeout: Duration) -> io::R
     builder.method_timeout(timeout).build().map_err(dbus_error)
 }
 
-struct SystemAuraTransport {
+/// The concrete system-bus D-Bus transport for the exact-target Aura backend.
+pub struct SystemAuraTransport {
     connection: Connection,
     object_path: String,
 }
@@ -360,11 +361,11 @@ impl AuraTransport for SystemAuraTransport {
 #[cfg(test)]
 mod tests {
     use super::{
-        ASUSD_SERVICE, AsusdBackend, AuraTransport, SystemAuraTransport, is_supported_target,
-        select_exact_led_directory,
+        is_supported_target, select_exact_led_directory, AsusdBackend, AuraTransport,
+        SystemAuraTransport, ASUSD_SERVICE,
     };
-    use crate::backlight::BrightnessRange;
     use crate::backlight::service::BacklightBackend;
+    use crate::backlight::BrightnessRange;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
