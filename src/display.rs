@@ -2,8 +2,12 @@
 pub mod watchdog;
 
 use serde_json::Value;
-use std::io;
-use std::process::Command;
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// One display output observed through the active KDE KScreen backend.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,9 +52,11 @@ pub struct DisplayPosition {
 
 /// Query the current KScreen output inventory without changing the display layout.
 pub fn inventory_displays() -> io::Result<Vec<DisplayOutput>> {
-    let output = Command::new("kscreen-doctor")
-        .arg("--json")
-        .output()
+    inventory_displays_using(Path::new("kscreen-doctor"))
+}
+
+fn inventory_displays_using(program: &Path) -> io::Result<Vec<DisplayOutput>> {
+    let output = run_kscreen_program(program, &[OsString::from("--json")], Duration::from_secs(5))
         .map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -68,6 +74,87 @@ pub fn inventory_displays() -> io::Result<Vec<DisplayOutput>> {
     }
 
     parse_kscreen_outputs(&output.stdout)
+}
+
+fn run_kscreen_program(
+    program: &Path,
+    arguments: &[OsString],
+    timeout: Duration,
+) -> io::Result<Output> {
+    let mut attempts = 0;
+    let mut child = loop {
+        match Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 3 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("KScreen stdout pipe was not available"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("KScreen stderr pipe was not available"))?;
+    let stdout_reader = spawn_pipe_reader(stdout);
+    let stderr_reader = spawn_pipe_reader(stderr);
+    let deadline = Instant::now() + timeout;
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = collect_pipe(stdout_reader);
+                let _ = collect_pipe(stderr_reader);
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "kscreen-doctor exceeded the command timeout",
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = collect_pipe(stdout_reader);
+                let _ = collect_pipe(stderr_reader);
+                return Err(error);
+            }
+        }
+    };
+
+    Ok(Output {
+        status,
+        stdout: collect_pipe(stdout_reader)?,
+        stderr: collect_pipe(stderr_reader)?,
+    })
+}
+
+fn spawn_pipe_reader(mut pipe: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn collect_pipe(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| io::Error::other("KScreen output reader panicked"))?
 }
 
 fn parse_kscreen_outputs(bytes: &[u8]) -> io::Result<Vec<DisplayOutput>> {
@@ -260,8 +347,11 @@ pub fn plan_display_disable(
 mod tests {
     use super::{
         DisplayMode, DisplayOutput, DisplayPlanError, DisplayPosition, DisplayRestorePoint,
-        plan_display_disable,
+        plan_display_disable, run_kscreen_program,
     };
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
     fn output(name: &str, connected: bool, enabled: bool, primary: bool) -> DisplayOutput {
         DisplayOutput {
@@ -345,6 +435,26 @@ mod tests {
             plan_display_disable(&primary, "DisplayPort-0"),
             Err(DisplayPlanError::PrimaryOutput)
         );
+    }
+
+    #[test]
+    fn times_out_and_kills_a_stalled_kscreen_helper() {
+        let path = std::env::temp_dir().join(format!(
+            "duo-control-kscreen-timeout-{}",
+            std::process::id()
+        ));
+        fs::write(&path, "#!/bin/sh\nexec sleep 30\n").expect("write fake KScreen helper");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .expect("make fake KScreen helper executable");
+
+        let started = Instant::now();
+        let error = run_kscreen_program(&path, &[], Duration::from_millis(50))
+            .expect_err("stalled helper must time out");
+        let elapsed = started.elapsed();
+        fs::remove_file(path).expect("remove fake KScreen helper");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(elapsed < Duration::from_secs(2));
     }
 
     #[test]
