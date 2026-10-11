@@ -4,9 +4,10 @@ Status: living plan (begun 2026-10-06). The default build remains read-only and
 provides fixture-backed LED and touchpad inventory. A non-default
 `experimental-writes` feature now exposes guarded `brightness set`, `off`, and
 `on` commands through the fake-tested core and isolated-bus-tested `asusd` adapter.
-The feature is not enabled in the default build; no Duo Control hardware write,
-GUI, or visible response has been validated. The former `lsblk` practice lookup
-has been retired.
+The feature is not enabled in the default build. One specifically approved
+Duo Control keyboard-brightness decrease/restoration has been owner-visually
+confirmed on the exact GX650RX; no GUI or broader hardware response has been
+validated. The former `lsblk` practice lookup has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -430,9 +431,11 @@ The architectural choice is fixed for v0.1: use the existing compatible
 `asusd` Aura D-Bus property as the only writer; add no helper, direct-sysfs path,
 `asusctl` subprocess, or fallback backend. The [authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
 records why. Owner-approved `asusctl` trials showed dimming and restoration, but
-Duo Control has not written to hardware. The experimental CLI is behind the
-non-default `experimental-writes` Cargo feature and requires `--experimental-write`.
-It is not production-enabled.
+Duo Control has now completed one separately approved, exact-host level-1
+brightness trial and restoration, with owner-confirmed visible dimming. This is
+narrow hardware evidence, not release validation. The experimental CLI is behind
+the non-default `experimental-writes` Cargo feature and requires
+`--experimental-write`; it is not production-enabled.
 
 Complete Phase 3 in this order:
 
@@ -443,12 +446,15 @@ Complete Phase 3 in this order:
    the Aura object only. A read-only target check on 2026-10-11 observed Debian 12,
    kernel 6.14.0, BIOS `GX650RX.319`, one candidate at `2/3`, interface `03/01/01`,
    trigger `[none]`, and active `asusd`; Aura introspection exposed the expected
-   `Brightness` and `SupportedBrightness` properties. This did not write hardware.
-2. **Observable writes — implemented in code, not hardware-validated.** A write
+   `Brightness` and `SupportedBrightness` properties. The preflight itself was
+   read-only; the subsequent approved trial is recorded in the hardware inventory.
+2. **Observable writes — implemented and narrowly hardware-tested.** A write
    validates requested and pre-write levels, checks trigger `none`, makes one
    bounded D-Bus setter call, verifies level readback, and rechecks the trigger.
    The D-Bus proxy disables property caching so timeout behavior cannot be bypassed
-   by stale cached values. No retry follows uncertain completion.
+   by stale cached values. No retry follows uncertain completion. The approved
+   level-1 trial produced a matching readback, visible dimming, and restoration to
+   level 2; no other level or lifecycle behavior is implied.
 3. **Isolated negative tests — substantially covered; remaining cases tracked.**
    Fakes and a disposable bus cover invalid/duplicate levels, wrong/missing Aura
    objects, zero/multiple LEDs, hostile USB path components, wrong HID ancestry,
@@ -467,16 +473,18 @@ Complete Phase 3 in this order:
 5. **Experimental CLI — implemented behind `experimental-writes`.** The feature is
    absent from the default build; enabled builds still require `--experimental-write`.
    `brightness set`, `off`, and `on` go through the shared service, have stable
-   text/JSON results and exit categories, and do not accept `--sysfs-root`.
-   No command was run with the write opt-in.
-6. **Adapter acceptance — BLOCKED pending separate explicit owner approval.** A
-   future session must record and restore initial level/trigger, use Duo Control,
-   confirm readback and visible behavior, and confirm RGB effects and both displays
-   remain unchanged. No approval is implied by read-only inspection or disposable
-   bus tests.
-7. **Evidence and decision status — not complete.** Keep the default build and
-   packaged release read-only until a separately approved adapter trial passes.
-   Only then consider Phase 4.
+   text/JSON results and exit categories, and do not accept `--sysfs-root`. The
+   approved `2 -> 1 -> 2` trial, repeated once after the owner's request, used the
+   explicit writer; no broader command set was tested.
+6. **Adapter acceptance — partially completed.** The owner observed lower keyboard
+   brightness and the starting level was restored; final readback was `2` and the
+   trigger stayed `[none]`. The owner has not yet confirmed whether RGB, NumberPad,
+   or either display changed. Explicit cancellation semantics and the broader
+   acceptance matrix also remain open. No further hardware writes are authorized
+   by this trial.
+7. **Evidence and decision status — incomplete.** Record the narrow GX650RX result,
+   but keep the default build and packaged release read-only until remaining
+   acceptance checks pass. Do not infer Phase 4 readiness or model-wide support.
 
 Hard stops for Phase 3 are: rejection of the existing broad D-Bus trust boundary;
 identity or API ambiguity; any need for direct-sysfs fallback; active triggers;
@@ -484,10 +492,11 @@ unresolved competing ownership/restoration; non-deterministic timeout behavior;
 or failure to restore and visibly confirm the exact-host test. A privileged helper
 is not an escape hatch under the current world-writable sysfs policy.
 
-Exit: one fail-closed `asusd` adapter with complete isolated negative tests,
-reviewed residual race/authorization assumptions, stable CLI semantics, and a
-separately approved successful Duo Control hardware trial. No package modifies
-system policy or manages `asusd`.
+Exit remains pending complete isolated negative coverage, reviewed residual
+race/authorization assumptions, stable CLI semantics, owner confirmation of
+unaffected RGB/NumberPad/displays, and the broader acceptance matrix. The narrow
+Duo Control level-1 decrease/restoration was visibly validated on this exact
+GX650RX only. No package modifies system policy or manages `asusd`.
 
 ### Phase 4 — Complete the CLI and validate on real hardware
 

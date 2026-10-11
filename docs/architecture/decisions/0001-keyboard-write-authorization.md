@@ -9,12 +9,15 @@
 The default application remains read-only. The `asusd` Aura adapter now has
 fake-transport and disposable-session-bus tests, and a non-default
 `experimental-writes` Cargo feature exposes `brightness set`, `off`, and `on`
-behind an additional `--experimental-write` opt-in. No Duo Control command has
-been run against hardware. Separately, the owner approved bounded
-`asusctl -k low` then `asusctl -k med` tests on the recorded GX650RX; the owner
-visually confirmed dimming and a subsequent sysfs read confirmed restoration to
-level 2 with trigger `[none]`. This validates the installed ASUS control path for
-that exact operation, not Duo Control's writer.
+behind an additional `--experimental-write` opt-in. On 2026-10-11, one
+separately approved Duo Control trial requested native level 1 from level 2;
+the D-Bus result and sysfs readback agreed, the owner confirmed visible dimming,
+and Duo Control restored level 2 with trigger `[none]`. The owner requested a
+repeat after restoration; the same operation again read back correctly and was
+visibly confirmed, followed by final restoration. This validates only that exact
+level-1 decrease/restoration on the recorded unit. Whether RGB, NumberPad, or
+either display changed remains unconfirmed. Earlier bounded `asusctl -k low` then
+`asusctl -k med` tests separately validated that installed ASUS path.
 
 Read-only inspection found that the installed `asusd` Aura brightness property
 uses the daemon's kernel LED path, but the installed system-bus policy grants
@@ -64,10 +67,12 @@ The helper option is rejected for v0.1 because it would compete with active
 world-writable. It may be reconsidered only in a later ADR that also replaces
 `asusd` ownership and defines a reviewed system permission policy.
 
-The non-default CLI feature is for software validation only. It is not enabled in
-the default build or a packaged release. Exact-host adapter acceptance still
-requires separate owner approval; the disposable-bus tests do not grant permission
-to invoke a mutating command on the system bus.
+The non-default CLI feature remains unavailable in the default build and any
+packaged release. One specifically approved exact-host trial has validated only a
+single decrease/restoration. This does not complete adapter acceptance: RGB,
+NumberPad, and display side effects have not been confirmed, and the broader
+acceptance matrix remains outstanding. Disposable-bus tests do not grant
+permission for further system-bus writes.
 
 ## Required before enabling Duo Control writes
 
@@ -90,9 +95,11 @@ to invoke a mutating command on the system bus.
 - Define stable CLI text/JSON outcomes and ensure write commands cannot accept a
   fixture/custom sysfs root. Read-only inventory/status must remain available
   when compatibility or authorization blocks control.
-- Obtain separate owner approval for one bounded Duo Control adapter trial after
-  software/security review. Record and restore the initial level, require owner-
-  visible confirmation, and verify RGB, NumberPad, and both displays are unchanged.
+- **Partially completed:** after software/security review, the owner separately
+  approved one bounded Duo Control level-1 decrease/restoration from/to native
+  level 2 on the exact GX650RX. Readback matched and the owner confirmed visible
+  keyboard dimming. Confirmation that RGB, NumberPad, and both displays were
+  unchanged is still outstanding; no further write is authorized by that trial.
 - Complete the broader native-level, hotkey, daemon lifecycle, suspend/resume, and
   AC/battery acceptance matrix before enabling writes in the default package.
 
