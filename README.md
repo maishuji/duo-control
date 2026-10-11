@@ -1,6 +1,6 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-An independent Rust project for ASUS Duo laptops on Linux. The long-term goal is to provide controls for keyboard backlighting, numpad behavior, and Duo secondary screens across supported models. Current functionality is read-only keyboard discovery and status; no model-wide support or hardware-write support is claimed.
+An independent Rust project for ASUS Duo laptops on Linux. The long-term goal is to provide controls for keyboard backlighting, numpad behavior, and Duo secondary screens across supported models. Current functionality is read-only keyboard LED discovery/status and touchpad metadata inventory; no model-wide support or Duo Control hardware-write support is claimed.
 
 ## Getting Started
 
@@ -10,11 +10,11 @@ Install Rust 1.89 or newer (the declared minimum is tested with the locked depen
 cargo test --locked
 ```
 
-The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable currently has read-only `devices` inventory and `status` commands; it does not control brightness. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
+The tests use in-memory fakes and repository fixtures; they do not write to hardware. The executable has read-only `devices`, `status`, and `touchpads` commands; it does not control brightness or NumberPad. See [Usage](#usage), [Development / Testing](#development--testing), and the [implementation plan](docs/zephyrus-duo-plan.md).
 
 ## Overview
 
-The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation; see the [model and hardware-surface matrix](docs/support-matrix.md). Current work remains read-only: fixture-tested LED inventory, `devices` and `status` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Candidate identity remains unverified; no hardware write has been tested.
+The long-term product is a scriptable CLI and, later, a desktop GUI for ASUS Duo laptops, including keyboard backlighting, numpad behavior, and the Duo secondary screen. Each model and hardware surface will need separate validation; see the [model and hardware-surface matrix](docs/support-matrix.md). Current application functionality remains read-only: fixture-tested LED and touchpad inventories, `devices`, `status`, and `touchpads` commands, plus an unvalidated `asusd` Aura adapter that is not connected to the CLI. Keyboard candidate identity remains unverified. Separately, the owner confirmed NumberPad usability using an existing external driver after a service-display correction; that does not validate a Duo Control writer.
 
 The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12. The [read-only hardware inventory](docs/hardware-inventory.md) is **unverified for visible brightness changes** and does not establish compatibility even for this configuration. Zenbook Duo and other ASUS Duo models are future, separately validated targets. The accepted current policy is read-only; revisit the [security and authorization gates](docs/zephyrus-duo-plan.md#6-security-and-authorization-gate) before any production write.
 
@@ -45,6 +45,17 @@ cargo run --locked -- status --json
 ```
 
 `status` refuses to choose when there are zero or multiple candidates. With one candidate, it reports read-only evidence and marks identity as unverified; one matching LED name is not proof that it is the internal keyboard. The CLI does not provide `on`, `off`, or brightness-setting commands.
+
+Inventory touchpad-name candidates and their HID metadata without opening input event streams:
+
+```sh
+cargo run --locked -- touchpads
+cargo run --locked -- touchpads --json
+```
+
+`touchpads` reads `inputN/name` and candidate `inputN/device/uevent` under `/sys/class/input`; `--sysfs-root PATH` supplies an input-class fixture root. Names ending in ` Touchpad` (case-insensitive) are a discovery heuristic, not ASUS or NumberPad verification. Entries are sorted lexically. JSON preserves HID errors per candidate and name-read errors in `unreadable_inputs`; an empty inventory succeeds, while root errors fail with the root path on stderr. Only `HID_NAME`, `HID_ID`, and `DRIVER` are returned from the HID metadata, not serial fields.
+
+The command neither selects a device nor reports NumberPad enabled state. Its `numberpad: "unverified"` field reflects the limits of automatic metadata discovery, even where the owner has separately confirmed operation. It does not start services, monitor keystrokes, or send hardware reports.
 
 ## Development / Testing
 

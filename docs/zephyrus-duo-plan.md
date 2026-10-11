@@ -18,6 +18,7 @@ validation record for every supported model and control surface in the
 The current implementation step remains deliberately read-only:
 
 - Inventory candidate keyboard LEDs and report their available evidence.
+- Inventory touchpad-name candidates and HID metadata without input-event monitoring or NumberPad controls.
 - Show status only when candidate selection is unambiguous, while marking
   identity unverified.
 - Keep all keyboard writes, numpad controls, and Duo-screen controls disabled
@@ -44,7 +45,9 @@ combine these separate hardware surfaces into one assumed backend.
   fixtures. This remains observational evidence, not internal-device identity.
   The `status` command reports evidence only when exactly one candidate exists and
   marks its identity unverified; it refuses zero or multiple candidates. Neither
-  command modifies hardware. The former practice `--device` `lsblk` lookup and
+  command modifies hardware. The `touchpads` command separately inventories
+  input-class name/HID metadata in text or JSON, without selecting a device or
+  inferring NumberPad state. The former practice `--device` `lsblk` lookup and
   its subprocess wrapper have been removed.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
@@ -62,6 +65,10 @@ combine these separate hardware surfaces into one assumed backend.
   identity or authorize writes. The CLI's read-only `status` refuses ambiguous
   candidate sets and reports identity as unverified when exactly one exists.
   Tests in [`tests/`](../tests) use fakes and fixtures, never live `/sys` writes.
+- [`src/input.rs`](../src/input.rs): read-only `inputN` name/HID inventory with
+  candidate-local metadata errors and explicit unreadable-name entries. Fixture
+  tests cover malformed/missing metadata, multiple candidates, and privacy limits;
+  CLI tests also cover deterministic text/JSON behavior and contextual root errors.
 - [`README.md`](../README.md): current development quickstart and maturity
   limits. [Current CI](../.github/workflows/main.yml) uses stable Rust for a
   locked build and test on Ubuntu PRs, not Debian or hardware validation.
@@ -72,14 +79,13 @@ Reuse the repository, Git history, Cargo scaffold, and CLI parsing experience.
 Do not reuse the retired `lsblk` subprocess wrapper as a keyboard-control
 abstraction.
 
-Local validation: this Zed command environment defaults to Debian's Cargo
-1.65.0/Rust 1.63.0, which cannot parse edition 2024. With the user-local rustup
-Cargo/Rust 1.99 first on `PATH`, `cargo test --locked` passed 40 tests after
-the read-only inventory CLI slice; Clippy with warnings denied and targeted Rust
-formatting checks passed. Rust 1.85 or newer is required for
-edition 2024; a tested minimum for this dependency set remains to be
-established. Project-wide `cargo fmt --check` still fails on pre-existing
-practice-code formatting; the CI workflow has not been verified on a runner.
+Local validation uses the owner's rustup Cargo explicitly because Debian's
+older system toolchain cannot parse edition 2024. Rust 1.89 is the declared and
+tested minimum for the locked dependencies. After touchpad discovery was added,
+locked offline tests passed on Rust 1.89; project-wide formatting checks and
+all-target Clippy with warnings denied also passed. These checks do not validate
+Debian packaging, GUI behavior, or physical hardware; see the
+[development commands](../README.md#development--testing).
 
 ## 3. Recommended technical direction
 
@@ -224,6 +230,13 @@ accept `--sysfs-root <path>` for fixture testing, defaulting to `/sys/class/leds
 Status explicitly reports identity as unverified; inventory names alone do not
 verify the internal keyboard. The remaining commands below are proposals, not
 available functionality.
+
+`touchpads` and `touchpads --json` are also implemented. Their fixture-root
+option defaults to `/sys/class/input`, not the LED class. They return all
+name-based candidates without selection, preserve candidate-local HID errors
+and unreadable names, and report NumberPad support/state as unverified. They
+read neither evdev events nor hardware reports and invoke no external driver.
+
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
 
@@ -319,6 +332,10 @@ no ASUS hardware, desktop libraries, or root privileges.
 ### Phase 2 — Ship read-only discovery and status
 
 - [x] Fixture-backed LED name, level, trigger, parent-driver, and available USB-interface evidence.
+- [x] Read-only `touchpads` name/HID inventory in text/JSON with fixture-root
+  injection, per-candidate HID errors, and explicit unreadable-name entries.
+  It reports neither NumberPad state nor control capability and does not manage
+  the existing external driver.
 - [x] Read-only `devices` CLI in text and JSON, with fixture-root override and
   per-candidate errors; it does not select a device.
 - [x] Define conservative read-only selection: report the only candidate;
@@ -336,7 +353,12 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
 Exit: useful status on the target laptop and harmless, understandable behavior
-in containers, VMs, and unsupported machines. No hardware writes yet.
+in containers, VMs, and unsupported machines. No hardware writes from Duo Control.
+The separate NumberPad recovery used an explicitly authorized start of the
+already-installed external driver; the owner confirmed long-touch activation
+and usability. This limited observation does not unblock the keyboard-writer
+identity/security gates or establish suspend/resume, every-key mapping, or
+family-wide support. See the [recovery record](hardware-inventory.md#owner-confirmed-numberpad-recovery).
 
 ### Phase 3 — Validate one authorized write path
 
