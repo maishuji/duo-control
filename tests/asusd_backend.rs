@@ -51,6 +51,14 @@ fn rejects_non_keyboard_led_names_before_resolving_usb() {
 }
 
 #[test]
+fn rejects_leds_for_unapproved_asus_usb_products() {
+    let fixture = fixture_with_product("1a30");
+    let error = aura_object_path_for_led(&fixture.led).expect_err("unapproved product");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    fixture.remove();
+}
+
+#[test]
 fn rejects_leds_without_an_asus_usb_parent() {
     let fixture = fixture_with_vendor("1234");
     assert!(aura_object_path_for_led(&fixture.led).is_err());
@@ -170,6 +178,14 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with_vendor(vendor: &str) -> Fixture {
+    fixture_with_identity(vendor, "19b6")
+}
+
+fn fixture_with_product(product: &str) -> Fixture {
+    fixture_with_identity("0b05", product)
+}
+
+fn fixture_with_identity(vendor: &str, product: &str) -> Fixture {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
         "duo-control-asusd-{}-{}",
@@ -181,7 +197,8 @@ fn fixture_with_vendor(vendor: &str) -> Fixture {
     std::fs::create_dir_all(&led).expect("create LED fixture");
     std::fs::create_dir_all(&usb_device).expect("create USB fixture");
     std::fs::write(usb_device.join("idVendor"), format!("{vendor}\n")).expect("write USB vendor");
-    std::fs::write(usb_device.join("idProduct"), "19b6\n").expect("write USB product");
+    std::fs::write(usb_device.join("idProduct"), format!("{product}\n"))
+        .expect("write USB product");
     std::fs::write(usb_device.join("devnum"), "2\n").expect("write USB device number");
     std::fs::write(usb_device.join("devpath"), "3\n").expect("write USB device path");
     std::os::unix::fs::symlink(&usb_device, led.join("device")).expect("link USB device");
