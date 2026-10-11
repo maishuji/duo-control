@@ -3,12 +3,14 @@ use super::service::{BacklightBackend, WriteOutcome};
 use super::sysfs::{TriggerState, read_trigger};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zbus::blocking::{Connection, Proxy};
 
 const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
 const AURA_INTERFACE: &str = "xyz.ljones.Aura";
 const DMI_ID_DIRECTORY: &str = "/sys/class/dmi/id";
+const LED_CLASS_DIRECTORY: &str = "/sys/class/leds";
+const GX650RX_LED_NAME: &str = "asus::kbd_backlight";
 const GX650RX_PRODUCT_NAME: &str = "ROG Zephyrus Duo 16 GX650RX_GX650RX";
 const GX650RX_BOARD_NAME: &str = "GX650RX";
 
@@ -62,15 +64,16 @@ impl AsusdBackend<SystemAuraTransport> {
     ///
     /// Constructing this backend reads D-Bus properties only. Writes occur only
     /// when the caller later invokes `BacklightBackend::write_level`.
-    pub fn connect(led_directory: &Path) -> io::Result<Self> {
+    pub fn connect() -> io::Result<Self> {
         validate_system_target()?;
-        let object_path = aura_object_path_for_led(led_directory)?;
+        let led_directory = select_exact_led_directory(Path::new(LED_CLASS_DIRECTORY))?;
+        let object_path = aura_object_path_for_led(&led_directory)?;
         let connection = Connection::system().map_err(dbus_error)?;
         let transport = SystemAuraTransport {
             connection,
             object_path,
         };
-        Self::from_transport(transport, led_directory)
+        Self::from_transport(transport, &led_directory)
     }
 }
 
@@ -220,6 +223,25 @@ fn validate_hid_ancestry(device: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn select_exact_led_directory(class_root: &Path) -> io::Result<PathBuf> {
+    let candidates = super::sysfs::list_keyboard_led_candidates(class_root)?;
+    match candidates.as_slice() {
+        [] => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no keyboard backlight LED candidate is available",
+        )),
+        [candidate] if candidate == GX650RX_LED_NAME => Ok(class_root.join(candidate)),
+        [_] => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the only keyboard backlight LED is not the validated GX650RX candidate",
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "multiple keyboard backlight LED candidates; refusing selection",
+        )),
+    }
+}
+
 fn validate_system_target() -> io::Result<()> {
     let dmi_directory = Path::new(DMI_ID_DIRECTORY);
     let product_name = fs::read_to_string(dmi_directory.join("product_name"))?;
@@ -312,7 +334,10 @@ impl AuraTransport for SystemAuraTransport {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASUSD_SERVICE, AsusdBackend, SystemAuraTransport, is_supported_target};
+    use super::{
+        ASUSD_SERVICE, AsusdBackend, SystemAuraTransport, is_supported_target,
+        select_exact_led_directory,
+    };
     use crate::backlight::BrightnessRange;
     use crate::backlight::service::BacklightBackend;
     use std::path::PathBuf;
@@ -345,6 +370,43 @@ mod tests {
     struct MockAura {
         brightness: u32,
         rejected_brightness: Option<u32>,
+    }
+
+    #[test]
+    fn selects_only_the_single_expected_keyboard_led_candidate() {
+        let root = led_class_fixture(&["asus::kbd_backlight"]);
+        assert_eq!(
+            select_exact_led_directory(&root).expect("one approved candidate"),
+            root.join("asus::kbd_backlight")
+        );
+        std::fs::remove_dir_all(root).expect("remove LED class fixture");
+    }
+
+    #[test]
+    fn refuses_zero_multiple_or_unapproved_keyboard_led_candidates() {
+        for candidates in [
+            vec![],
+            vec!["asus::kbd_backlight", "other:kbd_backlight"],
+            vec!["other:kbd_backlight"],
+        ] {
+            let root = led_class_fixture(&candidates);
+            assert!(select_exact_led_directory(&root).is_err());
+            std::fs::remove_dir_all(root).expect("remove LED class fixture");
+        }
+    }
+
+    fn led_class_fixture(candidates: &[&str]) -> PathBuf {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "duo-control-led-class-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("create LED class fixture");
+        for candidate in candidates {
+            std::fs::create_dir(root.join(candidate)).expect("create LED candidate");
+        }
+        root
     }
 
     #[test]
