@@ -15,10 +15,11 @@ the D-Bus result and sysfs readback agreed, the owner confirmed visible dimming,
 and Duo Control restored level 2 with trigger `[none]`. The owner requested a
 repeat after restoration; the same operation again read back correctly and was
 visibly confirmed, followed by final restoration. This validates only that exact
-level-1 decrease/restoration on the recorded unit. After the trial, the owner
-reported NumberPad appeared active; its pre-trial state is unknown, no NumberPad
-command was issued, and causality is not established. The owner has so far noticed
-no Duo-screen difference and is checking further; RGB effects are unreported.
+level-1 decrease/restoration on the recorded unit. The owner later corrected a
+mistaken impression that NumberPad had become active; no NumberPad-specific
+command was issued, and its state was not tested in this trial. On closer
+inspection, the owner noticed no visible Duo-screen change; no display control
+was tested, and RGB effects are unreported.
 Earlier bounded `asusctl -k low` then `asusctl -k med` tests separately validated
 that installed ASUS path.
 
@@ -101,10 +102,11 @@ permission for further system-bus writes.
 - **Partially completed:** after software/security review, the owner separately
   approved one bounded Duo Control level-1 decrease/restoration from/to native
   level 2 on the exact GX650RX. Readback matched and the owner confirmed visible
-  keyboard dimming. The owner later reported NumberPad appeared active, but its
-  pre-trial state and causality are unknown; the owner has so far noticed no
-  secondary-display difference and is checking further. RGB effects are unreported.
-  No further write is authorized by that trial.
+  keyboard dimming. The owner corrected a mistaken impression that NumberPad
+  appeared active; no NumberPad-specific command was issued, and its state was not
+  tested in this trial. On closer inspection, the owner noticed no visible
+  secondary-display change; no display control was tested. RGB effects are
+  unreported. No further write is authorized by that trial.
 - Complete the broader native-level, hotkey, daemon lifecycle, suspend/resume, and
   AC/battery acceptance matrix before enabling writes in the default package.
 
