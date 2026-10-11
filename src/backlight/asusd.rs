@@ -8,6 +8,9 @@ use zbus::blocking::{Connection, Proxy};
 
 const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
 const AURA_INTERFACE: &str = "xyz.ljones.Aura";
+const DMI_ID_DIRECTORY: &str = "/sys/class/dmi/id";
+const GX650RX_PRODUCT_NAME: &str = "ROG Zephyrus Duo 16 GX650RX_GX650RX";
+const GX650RX_BOARD_NAME: &str = "GX650RX";
 
 /// Minimal Aura operations used by the backlight backend.
 ///
@@ -60,6 +63,7 @@ impl AsusdBackend<SystemAuraTransport> {
     /// Constructing this backend reads D-Bus properties only. Writes occur only
     /// when the caller later invokes `BacklightBackend::write_level`.
     pub fn connect(led_directory: &Path) -> io::Result<Self> {
+        validate_system_target()?;
         let object_path = aura_object_path_for_led(led_directory)?;
         let connection = Connection::system().map_err(dbus_error)?;
         let transport = SystemAuraTransport {
@@ -128,6 +132,7 @@ pub fn aura_object_path_for_led(led_directory: &Path) -> io::Result<String> {
         ));
     }
     let device = fs::canonicalize(led_directory.join("device"))?;
+    validate_hid_ancestry(&device)?;
     for ancestor in device.ancestors() {
         let vendor_path = ancestor.join("idVendor");
         let Ok(vendor) = fs::read_to_string(&vendor_path) else {
@@ -165,6 +170,60 @@ pub fn aura_object_path_for_led(led_directory: &Path) -> io::Result<String> {
         io::ErrorKind::NotFound,
         "keyboard LED has no ASUS USB parent for asusd Aura selection",
     ))
+}
+
+fn validate_hid_ancestry(device: &Path) -> io::Result<()> {
+    let driver = fs::canonicalize(device.join("driver"))?;
+    if driver.file_name().and_then(|name| name.to_str()) != Some("asus") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "keyboard LED is not bound to the asus HID driver",
+        ));
+    }
+
+    let interface = device
+        .ancestors()
+        .find(|ancestor| ancestor.join("bInterfaceClass").exists())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "keyboard LED has no USB HID interface metadata",
+            )
+        })?;
+    for (attribute, expected) in [
+        ("bInterfaceClass", "03"),
+        ("bInterfaceSubClass", "01"),
+        ("bInterfaceProtocol", "01"),
+    ] {
+        let observed = fs::read_to_string(interface.join(attribute))?;
+        if observed.trim() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected USB HID interface {attribute}: {}",
+                    observed.trim()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_system_target() -> io::Result<()> {
+    let dmi_directory = Path::new(DMI_ID_DIRECTORY);
+    let product_name = fs::read_to_string(dmi_directory.join("product_name"))?;
+    let board_name = fs::read_to_string(dmi_directory.join("board_name"))?;
+    if !is_supported_target(product_name.trim(), board_name.trim()) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "asusd writes are limited to the validated GX650RX product and board",
+        ));
+    }
+    Ok(())
+}
+
+fn is_supported_target(product_name: &str, board_name: &str) -> bool {
+    product_name == GX650RX_PRODUCT_NAME && board_name == GX650RX_BOARD_NAME
 }
 
 fn read_usb_attribute(device: &Path, attribute: &str) -> io::Result<String> {
@@ -237,5 +296,30 @@ impl AuraTransport for SystemAuraTransport {
         self.proxy()?
             .set_property("Brightness", value)
             .map_err(|error| io::Error::other(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported_target;
+
+    #[test]
+    fn accepts_the_recorded_exact_gx650rx_product_and_board() {
+        assert!(is_supported_target(
+            "ROG Zephyrus Duo 16 GX650RX_GX650RX",
+            "GX650RX"
+        ));
+    }
+
+    #[test]
+    fn rejects_other_products_and_boards() {
+        assert!(!is_supported_target(
+            "ROG Zephyrus Duo 16 GX650RX_GX650RX",
+            "GX650R"
+        ));
+        assert!(!is_supported_target(
+            "ROG Zephyrus Duo 16 GX650R_GX650R",
+            "GX650RX"
+        ));
     }
 }

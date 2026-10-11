@@ -59,6 +59,34 @@ fn rejects_leds_for_unapproved_asus_usb_products() {
 }
 
 #[test]
+fn rejects_leds_without_the_asus_hid_driver() {
+    let fixture = fixture();
+    let hid_device = std::fs::canonicalize(fixture.led.join("device")).expect("HID device");
+    let driver = hid_device.join("driver");
+    std::fs::remove_file(&driver).expect("remove ASUS driver link");
+    let other_driver = fixture.root.join("drivers/other");
+    std::fs::create_dir_all(&other_driver).expect("create other driver");
+    std::os::unix::fs::symlink(other_driver, driver).expect("link other driver");
+
+    let error = aura_object_path_for_led(&fixture.led).expect_err("unexpected HID driver");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    fixture.remove();
+}
+
+#[test]
+fn rejects_leds_without_a_hid_boot_keyboard_interface() {
+    let fixture = fixture();
+    let hid_device = std::fs::canonicalize(fixture.led.join("device")).expect("HID device");
+    let interface = hid_device.parent().expect("USB interface");
+    std::fs::write(interface.join("bInterfaceProtocol"), "00\n")
+        .expect("change interface protocol");
+
+    let error = aura_object_path_for_led(&fixture.led).expect_err("unexpected USB interface");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    fixture.remove();
+}
+
+#[test]
 fn rejects_leds_without_an_asus_usb_parent() {
     let fixture = fixture_with_vendor("1234");
     assert!(aura_object_path_for_led(&fixture.led).is_err());
@@ -194,14 +222,22 @@ fn fixture_with_identity(vendor: &str, product: &str) -> Fixture {
     ));
     let led = root.join("class/leds/asus::kbd_backlight");
     let usb_device = root.join("devices/usb1/1-4");
+    let interface = usb_device.join("1-4:1.0");
+    let hid_device = interface.join("0003:0B05:19B6.0005");
+    let asus_driver = root.join("drivers/asus");
     std::fs::create_dir_all(&led).expect("create LED fixture");
-    std::fs::create_dir_all(&usb_device).expect("create USB fixture");
+    std::fs::create_dir_all(&hid_device).expect("create HID fixture");
+    std::fs::create_dir_all(&asus_driver).expect("create ASUS driver fixture");
     std::fs::write(usb_device.join("idVendor"), format!("{vendor}\n")).expect("write USB vendor");
     std::fs::write(usb_device.join("idProduct"), format!("{product}\n"))
         .expect("write USB product");
     std::fs::write(usb_device.join("devnum"), "2\n").expect("write USB device number");
     std::fs::write(usb_device.join("devpath"), "3\n").expect("write USB device path");
-    std::os::unix::fs::symlink(&usb_device, led.join("device")).expect("link USB device");
+    std::fs::write(interface.join("bInterfaceClass"), "03\n").expect("write interface class");
+    std::fs::write(interface.join("bInterfaceSubClass"), "01\n").expect("write interface subclass");
+    std::fs::write(interface.join("bInterfaceProtocol"), "01\n").expect("write interface protocol");
+    std::os::unix::fs::symlink(&asus_driver, hid_device.join("driver")).expect("link ASUS driver");
+    std::os::unix::fs::symlink(&hid_device, led.join("device")).expect("link HID device");
     std::fs::write(led.join("trigger"), "[none] timer\n").expect("write trigger");
     Fixture { root, led }
 }
