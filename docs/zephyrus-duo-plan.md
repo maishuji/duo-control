@@ -483,9 +483,12 @@ Complete Phase 3 in this order:
    trigger stayed `[none]`. The owner corrected a mistaken impression that
    NumberPad appeared active; no NumberPad-specific command was issued, and its
    state was not tested in this trial. On closer inspection, the owner noticed no
-   visible Duo-screen change and said a future test should produce a more clearly
-   visible effect than a small brightness adjustment. No display control was tested;
-   RGB effects are unreported. Signal-interruption behavior and the broader
+   visible Duo-screen change during the brightness trial and said a future test
+   should produce a more clearly visible effect than a small brightness adjustment.
+   A separate X11 XRandR test later confirmed that `DisplayPort-0` drives the lower
+   Duo screen and that the three-second off/restore returned to its original layout;
+   this does not validate a Duo Control display backend. RGB effects are unreported.
+   Signal-interruption behavior and the broader
    acceptance matrix remain open. No further hardware writes are authorized by this
    trial.
 7. **Evidence and decision status — incomplete.** Record the narrow GX650RX result,
