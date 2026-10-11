@@ -345,7 +345,7 @@ impl AuraTransport for SystemAuraTransport {
 #[cfg(test)]
 mod tests {
     use super::{
-        ASUSD_SERVICE, AsusdBackend, SystemAuraTransport, is_supported_target,
+        ASUSD_SERVICE, AsusdBackend, AuraTransport, SystemAuraTransport, is_supported_target,
         select_exact_led_directory,
     };
     use crate::backlight::BrightnessRange;
@@ -384,6 +384,28 @@ mod tests {
         ignore_writes: bool,
     }
 
+    #[derive(Default)]
+    struct RecordingTransport {
+        brightness: u32,
+        writes: Vec<u32>,
+    }
+
+    impl AuraTransport for RecordingTransport {
+        fn brightness(&mut self) -> std::io::Result<u32> {
+            Ok(self.brightness)
+        }
+
+        fn supported_brightness(&mut self) -> std::io::Result<Vec<u32>> {
+            Ok(vec![0, 1, 2, 3])
+        }
+
+        fn set_brightness(&mut self, value: u32) -> std::io::Result<()> {
+            self.writes.push(value);
+            self.brightness = value;
+            Ok(())
+        }
+    }
+
     struct OtherInterface;
 
     #[zbus::interface(name = "example.NotAura")]
@@ -413,6 +435,39 @@ mod tests {
             let root = led_class_fixture(&candidates);
             assert!(select_exact_led_directory(&root).is_err());
             std::fs::remove_dir_all(root).expect("remove LED class fixture");
+        }
+    }
+
+    #[test]
+    fn refuses_missing_active_and_malformed_triggers_before_calling_the_transport() {
+        for trigger in [
+            None,
+            Some("timer [timer]"),
+            Some("timer none"),
+            Some("[none] [timer]"),
+        ] {
+            let led = disposable_led_fixture();
+            if let Some(trigger) = trigger {
+                std::fs::write(led.join("trigger"), trigger).expect("write trigger fixture");
+            } else {
+                std::fs::remove_file(led.join("trigger")).expect("remove trigger fixture");
+            }
+            let transport = RecordingTransport {
+                brightness: 1,
+                writes: Vec::new(),
+            };
+            let mut backend = AsusdBackend::from_transport(transport, &led)
+                .expect("construct fake-backed backend");
+            let level = BrightnessRange::new(3)
+                .expect("usable range")
+                .validate(2)
+                .expect("construct level");
+            assert!(backend.write_level(level).is_err());
+            assert!(
+                backend.into_transport().writes.is_empty(),
+                "trigger state {trigger:?} must prevent the Aura setter"
+            );
+            std::fs::remove_dir_all(led).expect("remove LED fixture");
         }
     }
 
