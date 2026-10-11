@@ -1,4 +1,6 @@
-use duo_control::backlight::service::{BacklightBackend, BacklightService, ServiceError};
+use duo_control::backlight::service::{
+    BacklightBackend, BacklightService, ServiceError, WriteOutcome,
+};
 use duo_control::backlight::{BrightnessError, BrightnessLevel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +14,7 @@ struct FakeBackend {
     writes: Vec<u32>,
     fail_read: bool,
     fail_write: bool,
+    reported_observed: Option<u32>,
 }
 
 impl FakeBackend {
@@ -21,6 +24,7 @@ impl FakeBackend {
             writes: Vec::new(),
             fail_read: false,
             fail_write: false,
+            reported_observed: None,
         }
     }
 }
@@ -36,21 +40,28 @@ impl BacklightBackend for FakeBackend {
         }
     }
 
-    fn write_level(&mut self, level: BrightnessLevel) -> Result<(), Self::Error> {
+    fn write_level(&mut self, level: BrightnessLevel) -> Result<WriteOutcome, Self::Error> {
         if self.fail_write {
             return Err(FakeError::WriteDenied);
         }
         self.writes.push(level.value());
         self.observed = level.value();
-        Ok(())
+        Ok(WriteOutcome {
+            requested: level.value(),
+            observed: self.reported_observed.unwrap_or(self.observed),
+        })
     }
 }
 
 #[test]
 fn on_from_off_writes_device_maximum_only_once() {
     let mut service = BacklightService::new(3, FakeBackend::at(0)).expect("usable range");
-    service.on().expect("write succeeds");
-    service.on().expect("repeated on needs no write");
+    let outcome = service.on().expect("write succeeds");
+    assert_eq!(outcome.requested, 3);
+    assert_eq!(outcome.observed, 3);
+    let unchanged = service.on().expect("repeated on needs no write");
+    assert_eq!(unchanged.requested, 3);
+    assert_eq!(unchanged.observed, 3);
 
     let backend = service.into_backend();
     assert_eq!(backend.writes, [3]);
@@ -104,6 +115,23 @@ fn read_failure_propagates_without_a_write() {
         Err(ServiceError::Backend(FakeError::ReadFailed))
     );
     assert!(service.into_backend().writes.is_empty());
+}
+
+#[test]
+fn service_rejects_a_backend_write_outcome_that_disagrees_with_the_target() {
+    let mut backend = FakeBackend::at(0);
+    backend.reported_observed = Some(2);
+    let mut service = BacklightService::new(3, backend).expect("usable range");
+
+    assert_eq!(
+        service.on(),
+        Err(ServiceError::VerificationMismatch {
+            expected: 3,
+            requested: 3,
+            observed: 2,
+        })
+    );
+    assert_eq!(service.into_backend().writes, [3]);
 }
 
 #[test]

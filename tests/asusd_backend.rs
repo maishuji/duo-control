@@ -169,9 +169,11 @@ fn refuses_to_write_when_trigger_is_active_or_unknown() {
 fn writes_only_through_asusd_when_none_trigger_is_confirmed() {
     let fixture = fixture();
     let mut backend = backend(&fixture);
-    backend
+    let outcome = backend
         .write_level(brightness_level(3))
         .expect("none trigger permits the daemon request");
+    assert_eq!(outcome.requested, 3);
+    assert_eq!(outcome.observed, 3);
     assert_eq!(backend.into_transport().writes, [3]);
     fixture.remove();
 }

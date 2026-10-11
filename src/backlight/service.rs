@@ -1,5 +1,14 @@
 use super::{BrightnessError, BrightnessLevel, BrightnessRange};
 
+/// A requested native level and the value observed after the backend write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteOutcome {
+    /// The native level requested from the backend.
+    pub requested: u32,
+    /// The native level read back after the write.
+    pub observed: u32,
+}
+
 /// A device-specific read and authorized-write contract for native brightness levels.
 ///
 /// A production implementation must enforce device identity, authorization, bounds,
@@ -11,8 +20,8 @@ pub trait BacklightBackend {
     /// Read the current native level as reported by the selected device.
     fn read_level(&mut self) -> Result<u32, Self::Error>;
 
-    /// Request a validated native level; success alone does not prove visible change.
-    fn write_level(&mut self, level: BrightnessLevel) -> Result<(), Self::Error>;
+    /// Request a validated native level and return its post-write readback.
+    fn write_level(&mut self, level: BrightnessLevel) -> Result<WriteOutcome, Self::Error>;
 }
 
 /// A failure to validate observed state or access the selected backend.
@@ -22,6 +31,15 @@ pub enum ServiceError<E> {
     InvalidLevel(BrightnessError),
     /// Reading or writing the selected backend failed.
     Backend(E),
+    /// The backend did not report the requested value as observed after writing.
+    VerificationMismatch {
+        /// The level the service requested.
+        expected: u32,
+        /// The level the backend says it requested.
+        requested: u32,
+        /// The level the backend read back.
+        observed: u32,
+    },
 }
 
 /// A validated native brightness observation and the selected device's maximum.
@@ -60,33 +78,54 @@ impl<B: BacklightBackend> BacklightService<B> {
         })
     }
 
-    /// Request on using the current observed level; does not confirm visible light.
-    pub fn on(&mut self) -> Result<(), ServiceError<B::Error>> {
+    /// Request on and return the verified requested and observed native levels.
+    pub fn on(&mut self) -> Result<WriteOutcome, ServiceError<B::Error>> {
         let observed = self.backend.read_level().map_err(ServiceError::Backend)?;
         let target = self
             .range
             .target_for_on(observed)
             .map_err(ServiceError::InvalidLevel)?;
-        if target.value() != observed {
-            self.backend
-                .write_level(target)
-                .map_err(ServiceError::Backend)?;
+        if target.value() == observed {
+            return Ok(WriteOutcome {
+                requested: target.value(),
+                observed,
+            });
         }
-        Ok(())
+        self.write_target(target)
     }
 
-    /// Request off after validating the current observed level.
-    pub fn off(&mut self) -> Result<(), ServiceError<B::Error>> {
+    /// Request off and return the verified requested and observed native levels.
+    pub fn off(&mut self) -> Result<WriteOutcome, ServiceError<B::Error>> {
         let observed = self.backend.read_level().map_err(ServiceError::Backend)?;
         self.range
             .validate(observed)
             .map_err(ServiceError::InvalidLevel)?;
-        if observed != 0 {
-            self.backend
-                .write_level(self.range.target_for_off())
-                .map_err(ServiceError::Backend)?;
+        let target = self.range.target_for_off();
+        if observed == 0 {
+            return Ok(WriteOutcome {
+                requested: target.value(),
+                observed,
+            });
         }
-        Ok(())
+        self.write_target(target)
+    }
+
+    fn write_target(
+        &mut self,
+        target: BrightnessLevel,
+    ) -> Result<WriteOutcome, ServiceError<B::Error>> {
+        let outcome = self
+            .backend
+            .write_level(target)
+            .map_err(ServiceError::Backend)?;
+        if outcome.requested != target.value() || outcome.observed != target.value() {
+            return Err(ServiceError::VerificationMismatch {
+                expected: target.value(),
+                requested: outcome.requested,
+                observed: outcome.observed,
+            });
+        }
+        Ok(outcome)
     }
 
     /// Return the selected backend, for example to inspect a test fake.

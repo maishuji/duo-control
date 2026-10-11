@@ -1,5 +1,5 @@
 use super::BrightnessLevel;
-use super::service::BacklightBackend;
+use super::service::{BacklightBackend, WriteOutcome};
 use super::sysfs::{TriggerState, read_trigger};
 use std::fs;
 use std::io;
@@ -81,7 +81,7 @@ impl<T: AuraTransport> BacklightBackend for AsusdBackend<T> {
         self.transport.brightness()
     }
 
-    fn write_level(&mut self, level: BrightnessLevel) -> Result<(), Self::Error> {
+    fn write_level(&mut self, level: BrightnessLevel) -> Result<WriteOutcome, Self::Error> {
         if level.value() > self.max_brightness {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -102,7 +102,11 @@ impl<T: AuraTransport> BacklightBackend for AsusdBackend<T> {
                 level.value()
             )));
         }
-        validate_none_trigger(&self.led_directory)
+        validate_none_trigger(&self.led_directory)?;
+        Ok(WriteOutcome {
+            requested: level.value(),
+            observed,
+        })
     }
 }
 
