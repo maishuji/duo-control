@@ -18,8 +18,10 @@ visibly confirmed, followed by final restoration. This validates only that exact
 level-1 decrease/restoration on the recorded unit. The owner later corrected a
 mistaken impression that NumberPad had become active; no NumberPad-specific
 command was issued, and its state was not tested in this trial. On closer
-inspection, the owner noticed no visible Duo-screen change; no display control
-was tested, and RGB effects are unreported.
+inspection, the owner noticed no visible Duo-screen change during the keyboard
+brightness trial; it did not test a Duo Control display operation. A separate X11
+XRandR test later confirmed the lower panel's mapping and restoration, but not a
+Duo Control display backend. RGB effects are unreported.
 Earlier bounded `asusctl -k low` then `asusctl -k med` tests separately validated
 that installed ASUS path.
 
@@ -110,8 +112,10 @@ permission for further system-bus writes.
   keyboard dimming. The owner corrected a mistaken impression that NumberPad
   appeared active; no NumberPad-specific command was issued, and its state was not
   tested in this trial. On closer inspection, the owner noticed no visible
-  secondary-display change; no display control was tested. RGB effects are
-  unreported. No further write is authorized by that trial.
+  secondary-display change during that brightness trial; it did not test a Duo
+  Control display operation. A separate X11 XRandR test later confirmed the lower
+  panel's output mapping and restoration; this is not a Duo Control display backend
+  test. RGB effects are unreported. No further write is authorized by that trial.
 - Complete the broader native-level, hotkey, daemon lifecycle, suspend/resume, and
   AC/battery acceptance matrix before enabling writes in the default package.
 
