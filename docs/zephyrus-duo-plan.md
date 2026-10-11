@@ -52,9 +52,11 @@ combine these separate hardware surfaces into one assumed backend.
   default CLI has no writer. The non-default `experimental-writes` feature adds
   guarded `brightness set`, `off`, and `on`; these require `--experimental-write`,
   emit stable text/JSON outcomes and exit categories, and accept no sysfs-root
-  override. The `touchpads` command separately inventories input-class name/HID
-  metadata without selecting a device or inferring NumberPad state. The former
-  practice `--device` `lsblk` lookup and its subprocess wrapper have been removed.
+  override. `displays` performs a read-only KScreen JSON query; it does not select
+  or identify the Duo panel. The `touchpads` command separately inventories
+  input-class name/HID metadata without selecting a device or inferring NumberPad
+  state. The former practice `--device` `lsblk` lookup and its subprocess wrapper
+  have been removed.
 - [`src/backlight.rs`](../src/backlight.rs): validated native brightness ranges,
   levels, and pure on/off target calculations.
 - [`src/backlight/service.rs`](../src/backlight/service.rs): fake-tested
@@ -65,8 +67,12 @@ combine these separate hardware surfaces into one assumed backend.
   validates contiguous advertised levels, bounds D-Bus calls, disables cached
   properties, and checks pre/post trigger and brightness observations. Fake and
   disposable-bus tests cover denial, mismatch, service loss, timeouts, and other
-  failures. This is software/protocol validation only: no Duo Control hardware
-  write has been tried, and the trigger check/set sequence remains non-atomic.
+  failures. One separately approved level-1 decrease/restoration was visibly
+  confirmed on the exact GX650RX; other levels and lifecycle/coexistence remain
+  unvalidated, and the trigger check/set sequence remains non-atomic.
+- [`src/display.rs`](../src/display.rs): read-only KScreen JSON parsing and
+  connected/enabled output, current-mode, and position observations. It never
+  changes output configuration or infers the physical Duo panel.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -106,6 +112,7 @@ Debian packaging, GUI behavior, or physical hardware; see the
 | Serialization | Typed data with `serde` + existing `serde_json` | Stable machine-readable status; add `serde` explicitly when derive is needed. |
 | Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
 | Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
+| Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` as the first prototype candidate rather than direct `xrandr` calls | The installed KScreen front end offers JSON inventory and atomic multi-output changes, with XRandR and KWayland plugins. Only the separate X11 XRandR toggle has been hardware-tested; KScreen writes and Wayland behavior remain unvalidated. |
 | Packaging | Debian CLI package plus an optional GUI package; no helper package in v0.1 | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. |
 
 GTK4/libadwaita is the recommendation, not a dependency change made today. It
@@ -117,6 +124,14 @@ integration is not wanted. A webview stack is unnecessary for this small UI.
 Keep GUI dependencies behind a feature or in a later separate package so the
 CLI and its tests build without GTK development libraries. The package and CLI
 are named `duo-control`; a later GUI can use the same product name.
+
+### Secondary-display control recommendation
+
+Keep the display path separate from the keyboard `asusd` writer. For a KDE prototype, prefer the documented `kscreen-doctor` front end over calling `xrandr` directly: on the target, package `kscreen` is version `4:5.27.5-2`; its help exposes read-only JSON/output queries and says a multi-output configuration is applied atomically. Its runtime lists both XRandR and KWayland backend plugins. A separate owner-observed X11 XRandR test confirms that `DisplayPort-0` is the lower Duo panel and restores the prior X11 layout. No KScreen mutating command has been run, and plugin presence is not Wayland validation.
+
+Use this only as a KDE-specific candidate, not as a generic Linux display API. Start with read-only display inventory. Never hard-code KScreen's numeric output ID (83 in this session); re-discover a connected output on every operation and fail closed if the owner-confirmed mapping is absent or ambiguous. A future disable/enable operation must retain and restore the target output's original mode and placement, and must refuse to disable the primary or last active output. Keep display writes out of the default build and behind their own opt-in; do not add them to the keyboard brightness service. Do not call the KScreen D-Bus `setConfig` method directly until its configuration contract is independently reviewed.
+
+Before claiming display-control support, validate the KScreen path and exact restoration on the target in each claimed session type, beginning with X11 and a separately approved Wayland session. Test missing commands/services, ambiguous output mappings, configuration changes during an off interval, and restoration failures with fixtures or a disposable session where possible. The bounded XRandR toggle remains the only display write tested on hardware. Duo Control now exposes read-only KScreen inventory, but has no display write/control API.
 
 ## 4. Hardware facts and assumptions to verify
 
@@ -208,22 +223,25 @@ for this release and is not a fallback. Use a read-only sysfs adapter for discov
 status and a fake adapter for normal development tests. Frontends must not write
 sysfs directly.
 
-Suggested library modules; the service has a fake-backed core implementation,
-but production hardware integration remains future work:
+The current module boundaries separate the fake-tested brightness core, the
+exact-target Aura adapter, read-only sysfs discovery, and KScreen display
+inventory. Display writes remain future work:
 
 - `backlight/types`: device IDs, capabilities, state, bounded brightness.
 - `backlight/backend`: discovery, read, and authorized write contract.
-- `backlight/service`: on/off and read-only native status operations over a small
-  backend trait are fake-tested; device selection and production error mapping
-  remain future work.
+- `backlight/service`: fake-tested set/on/off/status operations over a small
+  backend trait validate ranges and observed readback. The exact-target adapter
+  supplies device selection; remaining hardware acceptance is tracked in Phase 3.
 - `backlight/sysfs`: fixture-tested read-only inventory retains each plausible
   LED name, native level, trigger, and resolved parent-driver result independently.
   Full device identity, selection, trigger-coexistence policy, and production
   access remain future work.
 - `backlight/fake`: deterministic scenarios without a real laptop.
-- `backlight/asusd`: the selected prototype daemon adapter; exact-host compatibility,
-  pre/post trigger checks, readback, timeout/service-loss behavior, CLI connection,
-  and Duo Control hardware acceptance remain gated by Phase 3.
+- `backlight/asusd`: the selected exact-GX650RX Aura adapter; compatibility,
+  pre/post trigger checks, readback, and bounded D-Bus calls are implemented and
+  covered by fakes/disposable-bus tests. One level-1 decrease/restoration was
+  owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
+- `display`: read-only KScreen JSON parsing and output inventory; no screen control.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
@@ -236,24 +254,25 @@ explicit errors. Do not hide failures behind `{}`, empty strings, or panics.
 ```text
 duo-control devices --json
 duo-control status --json
-duo-control off
-duo-control on
-duo-control brightness set 2
+duo-control touchpads --json
+duo-control displays --json
+duo-control brightness set 2 --experimental-write # experimental-writes feature only
 ```
 
-`devices` and `devices --json` are implemented as read-only candidate inventory
-commands. `status` and `status --json` report the sole candidate only when there
-is exactly one; zero candidates and ambiguous sets fail without choosing. All
-accept `--sysfs-root <path>` for fixture testing, defaulting to `/sys/class/leds`.
-Status explicitly reports identity as unverified; inventory names alone do not
-verify the internal keyboard. The remaining commands below are proposals, not
-available functionality.
+`devices` and `status` are read-only keyboard LED inventory commands. They accept
+`--sysfs-root <path>` for fixture testing, defaulting to `/sys/class/leds`; status
+refuses zero or multiple candidates and explicitly leaves identity unverified.
+`touchpads` reads input-class names and HID metadata under `/sys/class/input`,
+without selecting a device or inferring NumberPad state.
 
-`touchpads` and `touchpads --json` are also implemented. Their fixture-root
-option defaults to `/sys/class/input`, not the LED class. They return all
-name-based candidates without selection, preserve candidate-local HID errors
-and unreadable names, and report NumberPad support/state as unverified. They
-read neither evdev events nor hardware reports and invoke no external driver.
+`displays` invokes only `kscreen-doctor --json` and reports connector names,
+connection/enabled observations, current modes, and layout positions. It selects
+no output and makes no physical-panel identity claim. It requires a working KDE
+KScreen session; missing helpers or malformed/failed output are errors. The
+owner-confirmed `DisplayPort-0` mapping applies only to the recorded GX650RX X11
+session. `brightness set`, `off`, and `on` exist only in the non-default
+`experimental-writes` build and require `--experimental-write`; hardware writes
+remain narrowly validated and are not release-ready.
 
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
@@ -633,7 +652,10 @@ architecture questions:
   pass hardware acceptance. Package initially for the owner's Debian system;
   do not describe it as official Debian support or archive inclusion.
 - NumberPad and secondary-screen control remain separate tracks. Their observed
-  behavior does not authorize or broaden keyboard-backlight writes.
+  behavior does not authorize or broaden keyboard-backlight writes. For a KDE
+  display prototype, prefer KScreen `kscreen-doctor` over direct XRandR; keep it
+  read-only by default until exact output selection and restoration are tested.
+  The installed KWayland plugin alone does not validate Wayland support.
 
 The following are evidence tasks, not open architecture choices: exact daemon API
 compatibility detection; disposable-bus negative-test results; trigger/lifecycle
