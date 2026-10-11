@@ -512,6 +512,21 @@ mod tests {
             "wrong Aura interface must fail closed"
         );
 
+        let missing_object = AsusdBackend::from_transport(
+            SystemAuraTransport {
+                connection: super::configured_connection(
+                    Builder::session().expect("build disposable D-Bus session connection"),
+                )
+                .expect("connect to disposable D-Bus session with a bounded timeout"),
+                object_path: "/xyz/ljones/aura/missing".to_owned(),
+            },
+            &led,
+        );
+        assert!(
+            missing_object.is_err(),
+            "missing Aura object must fail closed"
+        );
+
         let stale_transport = SystemAuraTransport {
             connection: super::configured_connection(
                 Builder::session().expect("build disposable D-Bus session connection"),
@@ -528,6 +543,12 @@ mod tests {
         assert!(
             stale_backend.write_level(stale_level).is_err(),
             "a successful setter with stale readback must not report success"
+        );
+
+        drop(_service);
+        assert!(
+            BacklightBackend::read_level(&mut backend).is_err(),
+            "service disappearance must be reported rather than retried through a fallback"
         );
 
         std::fs::remove_dir_all(led).expect("remove disposable LED fixture");
