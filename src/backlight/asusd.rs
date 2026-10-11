@@ -6,7 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zbus::blocking::connection::Builder as ConnectionBuilder;
+use zbus::blocking::proxy::Builder as ProxyBuilder;
 use zbus::blocking::{Connection, Proxy};
+use zbus::proxy::CacheProperties;
 
 const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
 const AURA_INTERFACE: &str = "xyz.ljones.Aura";
@@ -71,7 +73,10 @@ impl AsusdBackend<SystemAuraTransport> {
         validate_system_target()?;
         let led_directory = select_exact_led_directory(Path::new(LED_CLASS_DIRECTORY))?;
         let object_path = aura_object_path_for_led(&led_directory)?;
-        let connection = configured_connection(ConnectionBuilder::system().map_err(dbus_error)?)?;
+        let connection = configured_connection(
+            ConnectionBuilder::system().map_err(dbus_error)?,
+            DBUS_METHOD_TIMEOUT,
+        )?;
         let transport = SystemAuraTransport {
             connection,
             object_path,
@@ -300,11 +305,8 @@ fn dbus_error(error: zbus::Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-fn configured_connection(builder: ConnectionBuilder) -> io::Result<Connection> {
-    builder
-        .method_timeout(DBUS_METHOD_TIMEOUT)
-        .build()
-        .map_err(dbus_error)
+fn configured_connection(builder: ConnectionBuilder, timeout: Duration) -> io::Result<Connection> {
+    builder.method_timeout(timeout).build().map_err(dbus_error)
 }
 
 struct SystemAuraTransport {
@@ -314,13 +316,16 @@ struct SystemAuraTransport {
 
 impl SystemAuraTransport {
     fn proxy(&self) -> io::Result<Proxy<'_>> {
-        Proxy::new(
-            &self.connection,
-            ASUSD_SERVICE,
-            self.object_path.as_str(),
-            AURA_INTERFACE,
-        )
-        .map_err(dbus_error)
+        ProxyBuilder::new(&self.connection)
+            .destination(ASUSD_SERVICE)
+            .map_err(dbus_error)?
+            .path(self.object_path.as_str())
+            .map_err(dbus_error)?
+            .interface(AURA_INTERFACE)
+            .map_err(dbus_error)?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .map_err(dbus_error)
     }
 }
 
@@ -352,6 +357,7 @@ mod tests {
     use crate::backlight::service::BacklightBackend;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use zbus::blocking::connection::Builder;
 
     #[zbus::interface(name = "xyz.ljones.Aura")]
@@ -403,6 +409,17 @@ mod tests {
             self.writes.push(value);
             self.brightness = value;
             Ok(())
+        }
+    }
+
+    struct SlowAura;
+
+    #[zbus::interface(name = "xyz.ljones.Aura")]
+    impl SlowAura {
+        #[zbus(property)]
+        fn brightness(&self) -> u32 {
+            std::thread::sleep(Duration::from_millis(100));
+            2
         }
     }
 
@@ -512,10 +529,12 @@ mod tests {
                 )
             })
             .and_then(|builder| builder.serve_at("/xyz/ljones/aura/not_aura", OtherInterface))
+            .and_then(|builder| builder.serve_at("/xyz/ljones/aura/slow", SlowAura))
             .and_then(Builder::build)
             .expect("create disposable Aura D-Bus service");
         let connection = super::configured_connection(
             Builder::session().expect("build disposable D-Bus session connection"),
+            super::DBUS_METHOD_TIMEOUT,
         )
         .expect("connect to disposable D-Bus session with a bounded timeout");
         assert_eq!(
@@ -556,6 +575,7 @@ mod tests {
             SystemAuraTransport {
                 connection: super::configured_connection(
                     Builder::session().expect("build disposable D-Bus session connection"),
+                    Duration::from_millis(20),
                 )
                 .expect("connect to disposable D-Bus session with a bounded timeout"),
                 object_path: "/xyz/ljones/aura/not_aura".to_owned(),
@@ -571,6 +591,7 @@ mod tests {
             SystemAuraTransport {
                 connection: super::configured_connection(
                     Builder::session().expect("build disposable D-Bus session connection"),
+                    Duration::from_millis(20),
                 )
                 .expect("connect to disposable D-Bus session with a bounded timeout"),
                 object_path: "/xyz/ljones/aura/missing".to_owned(),
@@ -585,6 +606,7 @@ mod tests {
         let stale_transport = SystemAuraTransport {
             connection: super::configured_connection(
                 Builder::session().expect("build disposable D-Bus session connection"),
+                Duration::from_millis(20),
             )
             .expect("connect to disposable D-Bus session with a bounded timeout"),
             object_path: "/xyz/ljones/aura/stale".to_owned(),
@@ -598,6 +620,25 @@ mod tests {
         assert!(
             stale_backend.write_level(stale_level).is_err(),
             "a successful setter with stale readback must not report success"
+        );
+
+        let mut slow_transport = SystemAuraTransport {
+            connection: super::configured_connection(
+                Builder::session().expect("build disposable D-Bus session connection"),
+                Duration::from_millis(20),
+            )
+            .expect("connect with a short test timeout"),
+            object_path: "/xyz/ljones/aura/slow".to_owned(),
+        };
+        let timeout_error = slow_transport
+            .brightness()
+            .expect_err("a delayed Aura response must time out");
+        assert!(
+            timeout_error
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("timed out"),
+            "unexpected delayed-call error: {timeout_error}"
         );
 
         drop(_service);
