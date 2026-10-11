@@ -478,12 +478,14 @@ Complete Phase 3 in this order:
    explicit writer; no broader command set was tested.
 6. **Adapter acceptance — partially completed.** The owner observed lower keyboard
    brightness and the starting level was restored; final readback was `2` and the
-   trigger stayed `[none]`. The owner later reported NumberPad appeared active;
-   its pre-trial state is unknown, no NumberPad command was issued, and causality is
-   unestablished. The owner has so far noticed no Duo-screen difference and is
-   checking further; RGB effects are unreported. Explicit cancellation semantics
-   and the broader acceptance matrix remain open. No further hardware writes are
-   authorized by this trial.
+   trigger stayed `[none]`. The owner corrected a mistaken impression that
+   NumberPad appeared active; no NumberPad-specific command was issued, and its
+   state was not tested in this trial. On closer inspection, the owner noticed no
+   visible Duo-screen change and said a future test should produce a more clearly
+   visible effect than a small brightness adjustment. No display control was tested;
+   RGB effects are unreported. Explicit cancellation semantics and the broader
+   acceptance matrix remain open. No further hardware writes are authorized by this
+   trial.
 7. **Evidence and decision status — incomplete.** Record the narrow GX650RX result,
    but keep the default build and packaged release read-only until remaining
    acceptance checks pass. Do not infer Phase 4 readiness or model-wide support.
