@@ -9,7 +9,11 @@ use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
     inventory_keyboard_led_candidates,
 };
+#[cfg(feature = "experimental-display-writes")]
+use duo_control::display::watchdog::temporarily_disable_output;
 use duo_control::display::{DisplayOutput, inventory_displays};
+#[cfg(feature = "experimental-display-writes")]
+use duo_control::display::{DisplayPlanError, plan_display_disable};
 use duo_control::input::{HidIdentity, inventory_touchpads};
 use serde_json::{Value, json};
 use std::io;
@@ -65,6 +69,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Temporarily disable one output with an experimental timed restore.
+    #[cfg(feature = "experimental-display-writes")]
+    DisplayDisable {
+        /// KScreen connector name reported by `duo-control displays`.
+        #[arg(long, value_name = "CONNECTOR")]
+        output: String,
+        /// Restoration delay, limited to 1 through 60 seconds.
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
+        after_seconds: u64,
+        /// Path to the separately built duo-control-display-watchdog binary.
+        #[arg(long, value_name = "PATH")]
+        watchdog_program: PathBuf,
+        /// Required acknowledgement that this command changes real display state.
+        #[arg(long, required = true)]
+        experimental_display_write: bool,
+    },
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
         /// Emit JSON evidence without claiming NumberPad support or state.
@@ -74,6 +94,53 @@ enum Commands {
         #[arg(long, value_name = "PATH", default_value = "/sys/class/input")]
         sysfs_root: PathBuf,
     },
+}
+
+#[cfg(feature = "experimental-display-writes")]
+fn run_display_disable(
+    output_name: &str,
+    after_seconds: u64,
+    watchdog_program: &std::path::Path,
+    experimental_display_write: bool,
+) -> io::Result<()> {
+    if !experimental_display_write {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "--experimental-display-write is required",
+        ));
+    }
+    let outputs = inventory_displays()?;
+    let restore_point = plan_display_disable(&outputs, output_name).map_err(|error| {
+        let description = match error {
+            DisplayPlanError::OutputNotFound => "output was not found",
+            DisplayPlanError::AmbiguousOutput => "output name is ambiguous",
+            DisplayPlanError::OutputDisconnected => "output is disconnected",
+            DisplayPlanError::OutputDisabled => "output is already disabled",
+            DisplayPlanError::PrimaryOutput => "refusing to disable the primary output",
+            DisplayPlanError::LastActiveOutput => "refusing to disable the last active output",
+            DisplayPlanError::MissingCurrentMode => "output has no mode to restore",
+        };
+        io::Error::new(io::ErrorKind::InvalidInput, description)
+    })?;
+
+    eprintln!(
+        "EXPERIMENTAL: temporarily disabling {} for up to {} seconds; the watchdog must be ready first",
+        restore_point.name, after_seconds
+    );
+    let worker = temporarily_disable_output(
+        &restore_point,
+        std::time::Duration::from_secs(after_seconds),
+        watchdog_program,
+        experimental_display_write,
+    )?;
+    let status = worker.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "display restore watchdog failed with {status}"
+        )));
+    }
+    eprintln!("display restore watchdog completed successfully");
+    Ok(())
 }
 
 #[cfg(feature = "experimental-writes")]
@@ -521,6 +588,26 @@ fn main() -> ExitCode {
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
         Some(Commands::Displays { json }) => print_displays(json),
+        #[cfg(feature = "experimental-display-writes")]
+        Some(Commands::DisplayDisable {
+            output,
+            after_seconds,
+            watchdog_program,
+            experimental_display_write,
+        }) => {
+            return match run_display_disable(
+                &output,
+                after_seconds,
+                &watchdog_program,
+                experimental_display_write,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         #[cfg(feature = "experimental-writes")]
         Some(Commands::Brightness {
             action,
