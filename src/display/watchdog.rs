@@ -1,11 +1,585 @@
 use super::{DisplayOutput, DisplayRestorePoint, plan_display_disable, run_kscreen_program};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
+
+/// Version of the internal parent/watchdog line protocol.
+///
+/// Version 1 uses strict ASCII key/value frames beginning with `DUO_WATCHDOG`.
+/// The protocol types are intentionally independent from the current process
+/// orchestration so callers can migrate the handshake separately.
+pub const WATCHDOG_PROTOCOL_VERSION: u8 = 1;
+
+/// Maximum encoded watchdog frame size in bytes, including a line terminator.
+///
+/// The small bound keeps pipe reads and parser allocation predictable. Version
+/// 1 frames emitted by this module always fit within this 256-byte limit.
+pub const WATCHDOG_MAX_FRAME_BYTES: usize = 256;
+
+const WATCHDOG_FRAME_PREFIX: &str = "DUO_WATCHDOG";
+const WATCHDOG_MAX_TOKEN_BYTES: usize = 64;
+
+/// A validated nonce that correlates one parent with one watchdog process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WatchdogNonce(String);
+
+impl WatchdogNonce {
+    /// Validate and create a protocol nonce.
+    ///
+    /// Nonces are 1 to 64 ASCII letters, digits, underscores, or hyphens.
+    pub fn new(value: impl Into<String>) -> Result<Self, WatchdogProtocolError> {
+        let value = value.into();
+        validate_protocol_token("nonce", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Return the nonce as its wire representation.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A validated machine-readable code carried by an `ERROR` event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WatchdogErrorCode(String);
+
+impl WatchdogErrorCode {
+    /// Validate and create an error code.
+    ///
+    /// Codes use the same bounded ASCII token grammar as nonces.
+    pub fn new(value: impl Into<String>) -> Result<Self, WatchdogProtocolError> {
+        let value = value.into();
+        validate_protocol_token("code", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Return the code as its wire representation.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Stage at which a watchdog was cancelled or encountered an error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchdogPhase {
+    /// The worker is validating its restore point before becoming ready.
+    Preflight,
+    /// The worker accepted the parent's arm command.
+    Armed,
+    /// The worker is waiting to observe the requested display mutation.
+    WaitingForDisable,
+    /// The worker is attempting or verifying recovery.
+    Restoring,
+}
+
+impl WatchdogPhase {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::Preflight => "preflight",
+            Self::Armed => "armed",
+            Self::WaitingForDisable => "waiting-for-disable",
+            Self::Restoring => "restoring",
+        }
+    }
+
+    fn from_wire(value: &str) -> Result<Self, WatchdogProtocolError> {
+        match value {
+            "preflight" => Ok(Self::Preflight),
+            "armed" => Ok(Self::Armed),
+            "waiting-for-disable" => Ok(Self::WaitingForDisable),
+            "restoring" => Ok(Self::Restoring),
+            _ => Err(invalid_field("phase", value)),
+        }
+    }
+}
+
+/// Last known state of the requested display mutation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchdogMutation {
+    /// No display mutation was observed or attempted.
+    NotStarted,
+    /// The target display was confirmed disabled.
+    Disabled,
+    /// The mutation may have occurred but was not confirmed.
+    Uncertain,
+}
+
+impl WatchdogMutation {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not-started",
+            Self::Disabled => "disabled",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    fn from_wire(value: &str) -> Result<Self, WatchdogProtocolError> {
+        match value {
+            "not-started" => Ok(Self::NotStarted),
+            "disabled" => Ok(Self::Disabled),
+            "uncertain" => Ok(Self::Uncertain),
+            _ => Err(invalid_field("mutation", value)),
+        }
+    }
+}
+
+/// Last known state of watchdog recovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchdogRecovery {
+    /// Recovery was unnecessary because mutation did not start.
+    NotNeeded,
+    /// Recovery is still pending.
+    Pending,
+    /// The original display state was confirmed restored.
+    Restored,
+    /// Recovery failed or could not be confirmed.
+    Failed,
+}
+
+impl WatchdogRecovery {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::NotNeeded => "not-needed",
+            Self::Pending => "pending",
+            Self::Restored => "restored",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn from_wire(value: &str) -> Result<Self, WatchdogProtocolError> {
+        match value {
+            "not-needed" => Ok(Self::NotNeeded),
+            "pending" => Ok(Self::Pending),
+            "restored" => Ok(Self::Restored),
+            "failed" => Ok(Self::Failed),
+            _ => Err(invalid_field("recovery", value)),
+        }
+    }
+}
+
+/// A typed command sent from the parent process to its watchdog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WatchdogCommand {
+    /// Authorize the ready watchdog to observe and recover one mutation.
+    Arm {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+    },
+}
+
+impl WatchdogCommand {
+    /// Encode this command as one newline-terminated version 1 frame.
+    pub fn to_frame(&self) -> String {
+        match self {
+            Self::Arm { nonce } => format!(
+                "{WATCHDOG_FRAME_PREFIX} version={WATCHDOG_PROTOCOL_VERSION} kind=ARM nonce={}\n",
+                nonce.as_str()
+            ),
+        }
+    }
+
+    /// Parse one bounded command frame without checking its nonce.
+    pub fn parse(frame: &str) -> Result<Self, WatchdogProtocolError> {
+        let frame = ParsedWatchdogFrame::parse(frame)?;
+        match frame.kind.as_str() {
+            "ARM" => {
+                frame.reject_unexpected(&["version", "kind", "nonce"])?;
+                Ok(Self::Arm {
+                    nonce: frame.nonce()?,
+                })
+            }
+            message => Err(WatchdogProtocolError::UnknownMessage(message.to_owned())),
+        }
+    }
+
+    /// Parse one command frame and require it to carry `expected_nonce`.
+    pub fn parse_for_nonce(
+        frame: &str,
+        expected_nonce: &WatchdogNonce,
+    ) -> Result<Self, WatchdogProtocolError> {
+        let command = Self::parse(frame)?;
+        if command.nonce() != expected_nonce {
+            return Err(WatchdogProtocolError::NonceMismatch);
+        }
+        Ok(command)
+    }
+
+    /// Return the nonce carried by this command.
+    pub fn nonce(&self) -> &WatchdogNonce {
+        match self {
+            Self::Arm { nonce } => nonce,
+        }
+    }
+}
+
+/// A typed event sent from a watchdog process to its parent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WatchdogEvent {
+    /// Preflight succeeded and the worker can accept `ARM`.
+    Ready {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+    },
+    /// The worker accepted `ARM` and is waiting for mutation.
+    Armed {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+    },
+    /// The worker confirmed that the target display was disabled.
+    Disabled {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+    },
+    /// The worker confirmed restoration of the original display state.
+    Restored {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+    },
+    /// Work stopped safely before completion.
+    Cancelled {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+        /// Stage at which cancellation occurred.
+        phase: WatchdogPhase,
+        /// Last known mutation state.
+        mutation: WatchdogMutation,
+        /// Last known recovery state.
+        recovery: WatchdogRecovery,
+    },
+    /// Work failed, with explicit mutation and recovery status.
+    Error {
+        /// Nonce established for this watchdog exchange.
+        nonce: WatchdogNonce,
+        /// Stage at which the error occurred.
+        phase: WatchdogPhase,
+        /// Last known mutation state.
+        mutation: WatchdogMutation,
+        /// Last known recovery state.
+        recovery: WatchdogRecovery,
+        /// Stable machine-readable failure code.
+        code: WatchdogErrorCode,
+    },
+}
+
+impl WatchdogEvent {
+    /// Encode this event as one newline-terminated version 1 frame.
+    pub fn to_frame(&self) -> String {
+        match self {
+            Self::Ready { nonce } => event_frame("READY", nonce, ""),
+            Self::Armed { nonce } => event_frame("ARMED", nonce, ""),
+            Self::Disabled { nonce } => event_frame("DISABLED", nonce, " mutation=disabled"),
+            Self::Restored { nonce } => event_frame("RESTORED", nonce, " recovery=restored"),
+            Self::Cancelled {
+                nonce,
+                phase,
+                mutation,
+                recovery,
+            } => event_frame(
+                "CANCELLED",
+                nonce,
+                &format!(
+                    " phase={} mutation={} recovery={}",
+                    phase.as_wire(),
+                    mutation.as_wire(),
+                    recovery.as_wire()
+                ),
+            ),
+            Self::Error {
+                nonce,
+                phase,
+                mutation,
+                recovery,
+                code,
+            } => event_frame(
+                "ERROR",
+                nonce,
+                &format!(
+                    " phase={} mutation={} recovery={} code={}",
+                    phase.as_wire(),
+                    mutation.as_wire(),
+                    recovery.as_wire(),
+                    code.as_str()
+                ),
+            ),
+        }
+    }
+
+    /// Parse one bounded event frame without checking its nonce.
+    pub fn parse(frame: &str) -> Result<Self, WatchdogProtocolError> {
+        let frame = ParsedWatchdogFrame::parse(frame)?;
+        match frame.kind.as_str() {
+            "READY" => {
+                frame.reject_unexpected(&["version", "kind", "nonce"])?;
+                Ok(Self::Ready {
+                    nonce: frame.nonce()?,
+                })
+            }
+            "ARMED" => {
+                frame.reject_unexpected(&["version", "kind", "nonce"])?;
+                Ok(Self::Armed {
+                    nonce: frame.nonce()?,
+                })
+            }
+            "DISABLED" => {
+                frame.reject_unexpected(&["version", "kind", "nonce", "mutation"])?;
+                let mutation = WatchdogMutation::from_wire(frame.required("mutation")?)?;
+                if mutation != WatchdogMutation::Disabled {
+                    return Err(invalid_field("mutation", frame.required("mutation")?));
+                }
+                Ok(Self::Disabled {
+                    nonce: frame.nonce()?,
+                })
+            }
+            "RESTORED" => {
+                frame.reject_unexpected(&["version", "kind", "nonce", "recovery"])?;
+                let recovery = WatchdogRecovery::from_wire(frame.required("recovery")?)?;
+                if recovery != WatchdogRecovery::Restored {
+                    return Err(invalid_field("recovery", frame.required("recovery")?));
+                }
+                Ok(Self::Restored {
+                    nonce: frame.nonce()?,
+                })
+            }
+            "CANCELLED" => {
+                frame.reject_unexpected(&[
+                    "version", "kind", "nonce", "phase", "mutation", "recovery",
+                ])?;
+                Ok(Self::Cancelled {
+                    nonce: frame.nonce()?,
+                    phase: WatchdogPhase::from_wire(frame.required("phase")?)?,
+                    mutation: WatchdogMutation::from_wire(frame.required("mutation")?)?,
+                    recovery: WatchdogRecovery::from_wire(frame.required("recovery")?)?,
+                })
+            }
+            "ERROR" => {
+                frame.reject_unexpected(&[
+                    "version", "kind", "nonce", "phase", "mutation", "recovery", "code",
+                ])?;
+                Ok(Self::Error {
+                    nonce: frame.nonce()?,
+                    phase: WatchdogPhase::from_wire(frame.required("phase")?)?,
+                    mutation: WatchdogMutation::from_wire(frame.required("mutation")?)?,
+                    recovery: WatchdogRecovery::from_wire(frame.required("recovery")?)?,
+                    code: WatchdogErrorCode::new(frame.required("code")?)?,
+                })
+            }
+            message => Err(WatchdogProtocolError::UnknownMessage(message.to_owned())),
+        }
+    }
+
+    /// Parse one event frame and require it to carry `expected_nonce`.
+    pub fn parse_for_nonce(
+        frame: &str,
+        expected_nonce: &WatchdogNonce,
+    ) -> Result<Self, WatchdogProtocolError> {
+        let event = Self::parse(frame)?;
+        if event.nonce() != expected_nonce {
+            return Err(WatchdogProtocolError::NonceMismatch);
+        }
+        Ok(event)
+    }
+
+    /// Return the nonce carried by this event.
+    pub fn nonce(&self) -> &WatchdogNonce {
+        match self {
+            Self::Ready { nonce }
+            | Self::Armed { nonce }
+            | Self::Disabled { nonce }
+            | Self::Restored { nonce }
+            | Self::Cancelled { nonce, .. }
+            | Self::Error { nonce, .. } => nonce,
+        }
+    }
+}
+
+/// Failure returned while validating or parsing a watchdog protocol frame.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WatchdogProtocolError {
+    /// The input exceeded [`WATCHDOG_MAX_FRAME_BYTES`].
+    FrameTooLong {
+        /// Actual input size in bytes.
+        actual: usize,
+    },
+    /// The input contained an embedded line ending.
+    NotSingleLine,
+    /// Version 1 permits only ASCII frames.
+    NonAscii,
+    /// The frame did not follow the version 1 token grammar.
+    MalformedFrame,
+    /// A required field was absent.
+    MissingField(&'static str),
+    /// A field occurred more than once.
+    DuplicateField(String),
+    /// A field is not defined by protocol version 1.
+    UnknownField(String),
+    /// A known field is not valid for this message kind.
+    UnexpectedField(String),
+    /// The frame used a protocol version this implementation does not support.
+    UnsupportedVersion(u16),
+    /// The message kind is not valid for the requested command or event parser.
+    UnknownMessage(String),
+    /// A field value did not match its bounded typed grammar.
+    InvalidField {
+        /// Field with the invalid value.
+        field: &'static str,
+        /// Rejected wire value.
+        value: String,
+    },
+    /// A validated frame did not carry the expected nonce.
+    NonceMismatch,
+}
+
+impl fmt::Display for WatchdogProtocolError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FrameTooLong { actual } => write!(
+                formatter,
+                "watchdog frame is {actual} bytes; maximum is {WATCHDOG_MAX_FRAME_BYTES}"
+            ),
+            Self::NotSingleLine => formatter.write_str("watchdog frame must contain one line"),
+            Self::NonAscii => formatter.write_str("watchdog frame must contain only ASCII"),
+            Self::MalformedFrame => formatter.write_str("malformed watchdog frame"),
+            Self::MissingField(field) => write!(formatter, "missing watchdog field {field}"),
+            Self::DuplicateField(field) => write!(formatter, "duplicate watchdog field {field}"),
+            Self::UnknownField(field) => write!(formatter, "unknown watchdog field {field}"),
+            Self::UnexpectedField(field) => {
+                write!(formatter, "unexpected watchdog field {field}")
+            }
+            Self::UnsupportedVersion(version) => {
+                write!(formatter, "unsupported watchdog protocol version {version}")
+            }
+            Self::UnknownMessage(message) => {
+                write!(formatter, "unknown watchdog message {message}")
+            }
+            Self::InvalidField { field, value } => {
+                write!(formatter, "invalid watchdog {field} value {value:?}")
+            }
+            Self::NonceMismatch => formatter.write_str("watchdog nonce did not match"),
+        }
+    }
+}
+
+impl std::error::Error for WatchdogProtocolError {}
+
+fn event_frame(kind: &str, nonce: &WatchdogNonce, status_fields: &str) -> String {
+    format!(
+        "{WATCHDOG_FRAME_PREFIX} version={WATCHDOG_PROTOCOL_VERSION} kind={kind} nonce={}{status_fields}\n",
+        nonce.as_str()
+    )
+}
+
+fn validate_protocol_token(field: &'static str, value: &str) -> Result<(), WatchdogProtocolError> {
+    if !value.is_empty()
+        && value.len() <= WATCHDOG_MAX_TOKEN_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err(invalid_field(field, value))
+    }
+}
+
+fn invalid_field(field: &'static str, value: &str) -> WatchdogProtocolError {
+    WatchdogProtocolError::InvalidField {
+        field,
+        value: value.to_owned(),
+    }
+}
+
+struct ParsedWatchdogFrame {
+    kind: String,
+    fields: BTreeMap<String, String>,
+}
+
+impl ParsedWatchdogFrame {
+    fn parse(frame: &str) -> Result<Self, WatchdogProtocolError> {
+        if frame.len() > WATCHDOG_MAX_FRAME_BYTES {
+            return Err(WatchdogProtocolError::FrameTooLong {
+                actual: frame.len(),
+            });
+        }
+        if !frame.is_ascii() {
+            return Err(WatchdogProtocolError::NonAscii);
+        }
+
+        let line = frame.strip_suffix('\n').unwrap_or(frame);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.contains(['\r', '\n']) {
+            return Err(WatchdogProtocolError::NotSingleLine);
+        }
+
+        let mut tokens = line.split(' ');
+        if tokens.next() != Some(WATCHDOG_FRAME_PREFIX) {
+            return Err(WatchdogProtocolError::MalformedFrame);
+        }
+
+        let mut fields = BTreeMap::new();
+        for token in tokens {
+            if token.is_empty() {
+                return Err(WatchdogProtocolError::MalformedFrame);
+            }
+            let (field, value) = token
+                .split_once('=')
+                .ok_or(WatchdogProtocolError::MalformedFrame)?;
+            if field.is_empty() || value.is_empty() || value.contains('=') {
+                return Err(WatchdogProtocolError::MalformedFrame);
+            }
+            if !matches!(
+                field,
+                "version" | "kind" | "nonce" | "phase" | "mutation" | "recovery" | "code"
+            ) {
+                return Err(WatchdogProtocolError::UnknownField(field.to_owned()));
+            }
+            if fields.insert(field.to_owned(), value.to_owned()).is_some() {
+                return Err(WatchdogProtocolError::DuplicateField(field.to_owned()));
+            }
+        }
+
+        let version = fields
+            .get("version")
+            .ok_or(WatchdogProtocolError::MissingField("version"))?
+            .parse::<u16>()
+            .map_err(|_| invalid_field("version", &fields["version"]))?;
+        if version != u16::from(WATCHDOG_PROTOCOL_VERSION) {
+            return Err(WatchdogProtocolError::UnsupportedVersion(version));
+        }
+        let kind = fields
+            .get("kind")
+            .ok_or(WatchdogProtocolError::MissingField("kind"))?
+            .clone();
+        validate_protocol_token("kind", &kind)?;
+
+        Ok(Self { kind, fields })
+    }
+
+    fn required(&self, field: &'static str) -> Result<&str, WatchdogProtocolError> {
+        self.fields
+            .get(field)
+            .map(String::as_str)
+            .ok_or(WatchdogProtocolError::MissingField(field))
+    }
+
+    fn nonce(&self) -> Result<WatchdogNonce, WatchdogProtocolError> {
+        WatchdogNonce::new(self.required("nonce")?)
+    }
+
+    fn reject_unexpected(&self, allowed: &[&str]) -> Result<(), WatchdogProtocolError> {
+        for field in self.fields.keys() {
+            if !allowed.contains(&field.as_str()) {
+                return Err(WatchdogProtocolError::UnexpectedField(field.clone()));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A detached process and its one-shot readiness handshake.
 pub struct DetachedProcess {
@@ -449,8 +1023,10 @@ fn validate_kscreen_token(token: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        run_restore_watchdog_using, spawn_detached_process, temporarily_disable_output_using,
-        wait_until_output_is_disabled,
+        WATCHDOG_MAX_FRAME_BYTES, WATCHDOG_PROTOCOL_VERSION, WatchdogCommand, WatchdogErrorCode,
+        WatchdogEvent, WatchdogMutation, WatchdogNonce, WatchdogPhase, WatchdogProtocolError,
+        WatchdogRecovery, run_restore_watchdog_using, spawn_detached_process,
+        temporarily_disable_output_using, wait_until_output_is_disabled,
     };
     use crate::display::{DisplayPosition, DisplayRestorePoint};
     use std::fs;
@@ -459,6 +1035,160 @@ mod tests {
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    fn protocol_nonce(value: &str) -> WatchdogNonce {
+        WatchdogNonce::new(value).expect("valid test nonce")
+    }
+
+    #[test]
+    fn protocol_commands_are_versioned_typed_single_line_frames() {
+        let nonce = protocol_nonce("trial_0123456789");
+        let command = WatchdogCommand::Arm {
+            nonce: nonce.clone(),
+        };
+        let frame = command.to_frame();
+
+        assert_eq!(WATCHDOG_PROTOCOL_VERSION, 1);
+        assert_eq!(WATCHDOG_MAX_FRAME_BYTES, 256);
+        assert_eq!(
+            frame,
+            "DUO_WATCHDOG version=1 kind=ARM nonce=trial_0123456789\n"
+        );
+        assert_eq!(WatchdogCommand::parse(&frame), Ok(command.clone()));
+        assert_eq!(
+            WatchdogCommand::parse_for_nonce(&frame, &nonce),
+            Ok(command)
+        );
+    }
+
+    #[test]
+    fn protocol_events_round_trip_with_typed_status_fields() {
+        let nonce = protocol_nonce("trial-42");
+        let error_code =
+            WatchdogErrorCode::new("restore-command-failed").expect("valid test error code");
+        let events = [
+            WatchdogEvent::Ready {
+                nonce: nonce.clone(),
+            },
+            WatchdogEvent::Armed {
+                nonce: nonce.clone(),
+            },
+            WatchdogEvent::Disabled {
+                nonce: nonce.clone(),
+            },
+            WatchdogEvent::Restored {
+                nonce: nonce.clone(),
+            },
+            WatchdogEvent::Cancelled {
+                nonce: nonce.clone(),
+                phase: WatchdogPhase::WaitingForDisable,
+                mutation: WatchdogMutation::NotStarted,
+                recovery: WatchdogRecovery::NotNeeded,
+            },
+            WatchdogEvent::Error {
+                nonce: nonce.clone(),
+                phase: WatchdogPhase::Restoring,
+                mutation: WatchdogMutation::Disabled,
+                recovery: WatchdogRecovery::Failed,
+                code: error_code,
+            },
+        ];
+
+        for event in events {
+            let frame = event.to_frame();
+            assert!(frame.ends_with('\n'));
+            assert_eq!(frame.lines().count(), 1);
+            assert!(frame.len() <= WATCHDOG_MAX_FRAME_BYTES);
+            assert_eq!(WatchdogEvent::parse(&frame), Ok(event.clone()));
+            assert_eq!(WatchdogEvent::parse_for_nonce(&frame, &nonce), Ok(event));
+        }
+
+        assert_eq!(
+            WatchdogEvent::Disabled {
+                nonce: nonce.clone()
+            }
+            .to_frame(),
+            "DUO_WATCHDOG version=1 kind=DISABLED nonce=trial-42 mutation=disabled\n"
+        );
+        assert_eq!(
+            WatchdogEvent::Restored { nonce }.to_frame(),
+            "DUO_WATCHDOG version=1 kind=RESTORED nonce=trial-42 recovery=restored\n"
+        );
+    }
+
+    #[test]
+    fn protocol_rejects_legacy_wrong_version_nonce_and_unknown_messages() {
+        let expected_nonce = protocol_nonce("expected");
+
+        assert!(matches!(
+            WatchdogEvent::parse("READY\n"),
+            Err(WatchdogProtocolError::MalformedFrame)
+        ));
+        assert!(matches!(
+            WatchdogEvent::parse("DUO_WATCHDOG version=2 kind=READY nonce=expected\n"),
+            Err(WatchdogProtocolError::UnsupportedVersion(2))
+        ));
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(
+                "DUO_WATCHDOG version=1 kind=READY nonce=other\n",
+                &expected_nonce,
+            ),
+            Err(WatchdogProtocolError::NonceMismatch)
+        ));
+        assert!(matches!(
+            WatchdogCommand::parse("DUO_WATCHDOG version=1 kind=STOP nonce=expected\n"),
+            Err(WatchdogProtocolError::UnknownMessage(message)) if message == "STOP"
+        ));
+    }
+
+    #[test]
+    fn protocol_rejects_malformed_extra_and_duplicate_fields() {
+        let malformed = [
+            "DUO_WATCHDOG version=1 kind=READY\n",
+            "DUO_WATCHDOG version=x kind=READY nonce=n\n",
+            "DUO_WATCHDOG version=1 kind=READY nonce=bad!\n",
+            "DUO_WATCHDOG  version=1 kind=READY nonce=n\n",
+        ];
+        for frame in malformed {
+            assert!(WatchdogEvent::parse(frame).is_err(), "accepted {frame:?}");
+        }
+
+        assert!(matches!(
+            WatchdogEvent::parse(
+                "DUO_WATCHDOG version=1 kind=READY nonce=n phase=preflight\n"
+            ),
+            Err(WatchdogProtocolError::UnexpectedField(field)) if field == "phase"
+        ));
+        assert!(matches!(
+            WatchdogEvent::parse(
+                "DUO_WATCHDOG version=1 kind=READY nonce=n nonce=again\n"
+            ),
+            Err(WatchdogProtocolError::DuplicateField(field)) if field == "nonce"
+        ));
+        assert!(matches!(
+            WatchdogEvent::parse("DUO_WATCHDOG version=1 kind=READY nonce=n mystery=x\n"),
+            Err(WatchdogProtocolError::UnknownField(field)) if field == "mystery"
+        ));
+    }
+
+    #[test]
+    fn protocol_rejects_multiline_and_oversized_frames() {
+        assert!(matches!(
+            WatchdogEvent::parse(
+                "DUO_WATCHDOG version=1 kind=READY nonce=n\nDUO_WATCHDOG version=1 kind=READY nonce=n\n"
+            ),
+            Err(WatchdogProtocolError::NotSingleLine)
+        ));
+
+        let oversized = format!(
+            "DUO_WATCHDOG version=1 kind=READY nonce={}\n",
+            "n".repeat(WATCHDOG_MAX_FRAME_BYTES)
+        );
+        assert!(matches!(
+            WatchdogEvent::parse(&oversized),
+            Err(WatchdogProtocolError::FrameTooLong { .. })
+        ));
+    }
 
     fn wait_for_file(path: &std::path::Path, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
