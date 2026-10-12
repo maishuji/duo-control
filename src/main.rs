@@ -282,9 +282,7 @@ fn io_error_kind(error: &io::Error) -> &'static str {
     }
 }
 
-fn level_json(
-    result: &Result<duo_control::backlight::service::BacklightStatus, LedReadError>,
-) -> Value {
+fn level_json(result: &Result<duo_control::backlight::BacklightStatus, LedReadError>) -> Value {
     match result {
         Ok(status) => json!({
             "status": "ok",

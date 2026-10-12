@@ -23,3 +23,13 @@ required-features = ["experimental-display-writes"]
 name = "cli_brightness"
 path = "tests/cli_brightness.rs"
 required-features = ["experimental-writes"]
+
+[[test]]
+name = "asusd_backend"
+path = "tests/asusd_backend.rs"
+required-features = ["experimental-writes"]
+
+[[test]]
+name = "backlight_service"
+path = "tests/backlight_service.rs"
+required-features = ["experimental-writes"]

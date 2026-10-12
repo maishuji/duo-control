@@ -54,8 +54,9 @@ hardware surfaces into one assumed backend.
   fixtures. This remains observational evidence, not internal-device identity.
   The `status` command reports evidence only when exactly one candidate exists and
   marks its identity unverified; it refuses zero or multiple candidates. The
-  default CLI has no writer. The non-default `experimental-writes` feature adds
-  guarded `brightness set`, `off`, and `on`; these require `--experimental-write`,
+  default CLI and default library expose no keyboard writer. The non-default
+  `experimental-writes` feature adds guarded `brightness set`, `off`, and `on`;
+  these require `--experimental-write`,
   emit stable text/JSON outcomes and exit categories, and accept no sysfs-root
   override. `displays` performs a read-only KScreen JSON query; it does not select
   or identify the Duo panel. The separate `experimental-display-writes` feature

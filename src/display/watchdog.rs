@@ -46,6 +46,13 @@ impl DetachedProcess {
     }
 }
 
+impl Drop for DetachedProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Start a worker in a new session so it can outlive its caller.
 ///
 /// The caller must wait for the worker's readiness handshake and verify that it

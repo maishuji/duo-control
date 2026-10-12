@@ -1,5 +1,4 @@
-use super::BrightnessError;
-use super::service::BacklightStatus;
+use super::{BacklightStatus, BrightnessError};
 use std::fs;
 use std::io;
 use std::path::Path;
