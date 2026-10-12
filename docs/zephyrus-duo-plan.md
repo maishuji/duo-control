@@ -1,13 +1,16 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-Status: living plan (begun 2026-10-06). The default build remains read-only and
-provides fixture-backed LED and touchpad inventory. A non-default
-`experimental-writes` feature now exposes guarded `brightness set`, `off`, and
-`on` commands through the fake-tested core and isolated-bus-tested `asusd` adapter.
-The feature is not enabled in the default build. One specifically approved
-Duo Control keyboard-brightness decrease/restoration has been owner-visually
-confirmed on the exact GX650RX; no GUI or broader hardware response has been
-validated. The former `lsblk` practice lookup has been retired.
+Status: living plan (begun 2026-10-06; aligned 2026-10-12). The default build
+remains read-only and provides fixture-backed LED, touchpad, and KScreen output
+inventory. The non-default `experimental-writes` feature exposes guarded
+keyboard-brightness commands through the fake-tested core and isolated-bus-tested
+`asusd` adapter. The separate non-default `experimental-display-writes` feature
+exposes a guarded timed output disable with an independent restoration watchdog.
+One approved repeated keyboard-brightness trial and one three-second lower-display
+disable/restore have been owner-confirmed on the exact GX650RX under X11. These
+are narrow acceptance results, not general model, session, or release support.
+No GUI or Debian package has been implemented. The former `lsblk` practice
+lookup has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -24,20 +27,22 @@ The default build and packaged product remain deliberately read-only:
 - Inventory touchpad-name candidates and HID metadata without input-event monitoring or NumberPad controls.
 - Show status only when candidate selection is unambiguous, while marking
   identity unverified.
-- Keep keyboard writes out of the default build. An explicit development feature
-  exposes guarded commands for software validation only; hardware use remains
-  blocked until the separate acceptance session is approved and passes.
+- Keep all writes out of the default build. Separate development features expose
+  guarded keyboard and display commands; every new hardware trial requires
+  explicit approval and must preserve read-only operation when compatibility
+  checks fail.
 
 Begin discovery with the owner's confirmed Zephyrus Duo GX650RX on Debian 12
 amd64; see the [read-only Phase 0 inventory](hardware-inventory.md). This is not
 a claim of validated write support. Zenbook Duo, other Zephyrus models, and
 Debian 13 are separate validation targets.
 
-**Outside the current read-only increment:** keyboard writes, numpad state or
-lighting controls, secondary-screen controls, RGB colors/effects, per-key
-lighting, boot/sleep lighting policy, automatic startup/resume reapplication,
-idle timeouts, fan profiles, battery limits, and firmware changes. Do not
-combine these separate hardware surfaces into one assumed backend.
+**Outside the default read-only build:** feature-gated keyboard and display
+writes, NumberPad state or controls, RGB colors/effects, per-key lighting,
+boot/sleep lighting policy, automatic startup/resume reapplication, idle
+timeouts, fan profiles, battery limits, and firmware changes. The experimental
+keyboard and display paths remain separate prototypes; do not combine these
+hardware surfaces into one assumed backend.
 
 ## 2. What this repository currently contains
 
@@ -53,7 +58,9 @@ combine these separate hardware surfaces into one assumed backend.
   guarded `brightness set`, `off`, and `on`; these require `--experimental-write`,
   emit stable text/JSON outcomes and exit categories, and accept no sysfs-root
   override. `displays` performs a read-only KScreen JSON query; it does not select
-  or identify the Duo panel. The `touchpads` command separately inventories
+  or identify the Duo panel. The separate `experimental-display-writes` feature
+  adds `display-disable`, which requires an explicit opt-in and restoration-worker
+  path. The `touchpads` command separately inventories
   input-class name/HID metadata without selecting a device or inferring NumberPad
   state. The former practice `--device` `lsblk` lookup and its subprocess wrapper
   have been removed.
@@ -67,9 +74,10 @@ combine these separate hardware surfaces into one assumed backend.
   validates contiguous advertised levels, bounds D-Bus calls, disables cached
   properties, and checks pre/post trigger and brightness observations. Fake and
   disposable-bus tests cover denial, mismatch, service loss, timeouts, and other
-  failures. One separately approved level-1 decrease/restoration was visibly
-  confirmed on the exact GX650RX; other levels and lifecycle/coexistence remain
-  unvalidated, and the trigger check/set sequence remains non-atomic.
+  failures. One separately approved trial containing two level-1 decreases and
+  restorations was visibly confirmed on the exact GX650RX; other levels and
+  lifecycle/coexistence remain unvalidated, and the trigger check/set sequence
+  remains non-atomic.
 - [`src/display.rs`](../src/display.rs): read-only KScreen JSON parsing and
   connected/enabled/primary output, current mode ID and dimensions, and position
   observations. Primary status follows KScreen's enabled-plus-priority-1 rule;
@@ -78,11 +86,14 @@ combine these separate hardware surfaces into one assumed backend.
   and captures a restore point; it never changes output configuration or infers
   the physical Duo panel.
 - [`src/display/watchdog.rs`](../src/display/watchdog.rs): behind the separate
-  `experimental-display-writes` feature, starts a process in a new session using
-  util-linux `setsid` and waits for its one-shot `READY` handshake. Fake-worker
-  tests confirm it survives parent termination and rejects a worker that exits
-  before readiness. This is not yet a display-restoring watchdog, and no display
-  write path uses it.
+  `experimental-display-writes` feature, implements the detached restoration
+  worker and parent orchestration. It starts a new session through util-linux
+  `setsid`, requires a `READY` handshake and fresh preflight, bounds KScreen calls,
+  verifies the disabled and restored layouts, and restores the saved mode and
+  position only while non-target outputs remain unchanged. Fake tests cover
+  parent termination, stale layouts, command/readback failures, and already-restored
+  state. One owner-approved GX650RX X11 trial visibly restored the lower display
+  after three seconds; Wayland and other configurations remain unvalidated.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -122,7 +133,7 @@ Debian packaging, GUI behavior, or physical hardware; see the
 | Serialization | Typed data with `serde` + existing `serde_json` | Stable machine-readable status; add `serde` explicitly when derive is needed. |
 | Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
 | Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
-| Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` as the first prototype candidate rather than direct `xrandr` calls | The installed KScreen front end offers JSON inventory and atomic multi-output changes, with XRandR and KWayland plugins. Only the separate X11 XRandR toggle has been hardware-tested; KScreen writes and Wayland behavior remain unvalidated. |
+| Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory, fake-tested watchdog recovery, and one GX650RX X11 Duo Control trial are complete. Wayland, other layouts/models, and release enablement remain unvalidated. |
 | Packaging | Debian CLI package plus an optional GUI package; no helper package in v0.1 | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. |
 
 GTK4/libadwaita is the recommendation, not a dependency change made today. It
@@ -137,7 +148,7 @@ are named `duo-control`; a later GUI can use the same product name.
 
 ### Secondary-display control recommendation
 
-Keep the display path separate from the keyboard `asusd` writer. For a KDE prototype, prefer the documented `kscreen-doctor` front end over calling `xrandr` directly: on the target, package `kscreen` is version `4:5.27.5-2`; its help exposes read-only JSON/output queries and says a multi-output configuration is applied atomically. Its runtime lists both XRandR and KWayland backend plugins. Separate owner-observed X11 XRandR and KScreen CLI tests confirmed that `DisplayPort-0` is the lower Duo panel and that each tested three-second off/restore returned the prior X11 layout. The KScreen trial used a discovered output/mode identifier, restored the original mode and position, and was verified by KScreen and XRandR readbacks. This is one manually tested operation, not validation of the Duo Control display writer; plugin presence is not Wayland validation.
+Keep the display path separate from the keyboard `asusd` writer. For a KDE prototype, prefer the documented `kscreen-doctor` front end over calling `xrandr` directly: on the target, package `kscreen` is version `4:5.27.5-2`; its help exposes read-only JSON/output queries and says a multi-output configuration is applied atomically. Its runtime lists both XRandR and KWayland backend plugins. Separate owner-observed X11 XRandR and KScreen CLI tests confirmed that `DisplayPort-0` is the lower Duo panel and that each tested three-second off/restore returned the prior X11 layout. The KScreen trial used a discovered output/mode identifier, restored the original mode and position, and was verified by KScreen and XRandR readbacks. Those manual operations established the mapping but did not validate the Duo Control writer. A later separately authorized Duo Control trial narrowly validated the corrected timed disable/restore path on the same X11 session; plugin presence is still not Wayland validation.
 
 Keep this as a KDE-specific candidate, not a generic Linux display API. Start with read-only display inventory. Never hard-code KScreen's numeric output or mode IDs; rediscover the layout on every operation and fail closed if the requested connector is absent or ambiguous. The feature-gated `display-disable` prototype snapshots mode and position, refuses primary or last-active outputs, and requires an explicit opt-in. Keep display writes separate from keyboard brightness and out of the default build. Do not call the KScreen D-Bus `setConfig` method directly until its configuration contract is independently reviewed.
 
@@ -239,8 +250,8 @@ sysfs directly.
 
 The current module boundaries separate the fake-tested brightness core, the
 exact-target Aura adapter, read-only sysfs discovery, and KScreen display
-inventory. The display writer is a separate, feature-gated prototype and remains
-unvalidated on a real display:
+inventory. The display writer is a separate, feature-gated prototype with one
+narrow GX650RX X11 validation; broader acceptance remains open:
 
 - `backlight/types`: device IDs, capabilities, state, bounded brightness.
 - `backlight/backend`: discovery, read, and authorized write contract.
@@ -254,8 +265,8 @@ unvalidated on a real display:
 - `backlight/fake`: deterministic scenarios without a real laptop.
 - `backlight/asusd`: the selected exact-GX650RX Aura adapter; compatibility,
   pre/post trigger checks, readback, and bounded D-Bus calls are implemented and
-  covered by fakes/disposable-bus tests. One level-1 decrease/restoration was
-  owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
+  covered by fakes/disposable-bus tests. One trial containing two level-1
+  decreases and restorations was owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
 - `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype with fake-tested watchdog recovery and one owner-confirmed X11 trial on the target; other session types remain unvalidated.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
@@ -292,8 +303,9 @@ session. `brightness set`, `off`, and `on` exist only in the non-default
 remain narrowly validated and are not release-ready. `display-disable` exists
 only in the non-default `experimental-display-writes` build, requires the
 explicit `--experimental-display-write` flag and watchdog executable path, and
-limits the temporary disable to 1–60 seconds. It has fake-backed coverage only;
-never use it on hardware without approval for that specific trial.
+limits the temporary disable to 1–60 seconds. It has fake-backed coverage and
+one narrowly successful GX650RX X11 hardware trial; never use it on hardware
+without approval for that specific trial.
 
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
@@ -302,17 +314,19 @@ For the MVP, define `off` as level `0`; define `on` as leaving an existing
 nonzero level unchanged, or choosing the device maximum when currently off.
 This is a simple, documented default, not a promise to restore a historical
 level. Remembering the last level across invocations can be a later feature
-with validated, atomic user-local state and a migration policy. The pure
-`BrightnessRange` target calculation and fake-backed service implement these
-on/off defaults and read-only status; no frontend or production hardware backend
-calls them yet.
+with validated, atomic user-local state and a migration policy. The pure `BrightnessRange` target calculation and fake-backed service implement
+these on/off defaults and read-only status. The feature-gated CLI calls them
+through `AsusdBackend`; only level-1 decrease/restoration has been hardware-tested,
+while `off` and `on` remain unvalidated on hardware.
 
 The `devices --json` inventory distinguishes successful, missing, and failed
 driver/level/trigger observations; root-level read errors go to `stderr` with a
 failure exit. `status --json` returns the sole candidate's evidence with
 `identity: unverified`, and fails with a `stderr` diagnostic for no candidates,
-ambiguity, or root errors. Control-command JSON and exit behavior remain to be
-defined before adding hardware writes.
+ambiguity, or root errors. Keyboard control has stable text/JSON outcomes and exit categories. The display
+prototype currently reports text diagnostics and process status; define any
+machine-readable display-control contract before treating it as a stable public
+interface.
 
 ### GUI contract proposal
 
@@ -458,8 +472,9 @@ no ASUS hardware, desktop libraries, or root privileges.
 - [x] Retire the practice `lsblk` feature and update CLI help and documentation.
 
 Exit: useful status on the target laptop and harmless, understandable behavior
-in containers, VMs, and unsupported machines. No hardware writes from Duo Control.
-The separate NumberPad recovery used an explicitly authorized start of the
+in containers, VMs, and unsupported machines. Phase 2 itself introduced no
+hardware writes; later feature-gated keyboard and display prototypes are tracked
+separately below. The separate NumberPad recovery used an explicitly authorized start of the
 already-installed external driver; the owner confirmed long-touch activation
 and usability. This limited NumberPad observation does not itself satisfy keyboard-writer
 security gates or establish suspend/resume, every-key mapping, or
@@ -471,8 +486,9 @@ The architectural choice is fixed for v0.1: use the existing compatible
 `asusd` Aura D-Bus property as the only writer; add no helper, direct-sysfs path,
 `asusctl` subprocess, or fallback backend. The [authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md)
 records why. Owner-approved `asusctl` trials showed dimming and restoration, but
-Duo Control has now completed one separately approved, exact-host level-1
-brightness trial and restoration, with owner-confirmed visible dimming. This is
+Duo Control has now completed one separately approved exact-host trial containing
+two level-1 decreases, each followed by restoration to level 2, with
+owner-confirmed visible dimming. This is
 narrow hardware evidence, not release validation. The experimental CLI is behind
 the non-default `experimental-writes` Cargo feature and requires
 `--experimental-write`; it is not production-enabled.
@@ -492,9 +508,8 @@ Complete Phase 3 in this order:
    validates requested and pre-write levels, checks trigger `none`, makes one
    bounded D-Bus setter call, verifies level readback, and rechecks the trigger.
    The D-Bus proxy disables property caching so timeout behavior cannot be bypassed
-   by stale cached values. No retry follows uncertain completion. The approved
-   level-1 trial produced a matching readback, visible dimming, and restoration to
-   level 2; no other level or lifecycle behavior is implied.
+   by stale cached values. No retry follows uncertain completion. The approved repeated-transition trial produced matching readbacks, visible
+   dimming, and restoration to level 2 after each transition; no other level or lifecycle behavior is implied.
 3. **Isolated negative tests — substantially covered; remaining cases tracked.**
    Fakes and a disposable bus cover invalid/duplicate levels, wrong/missing Aura
    objects, zero/multiple LEDs, hostile USB path components, wrong HID ancestry,
@@ -525,9 +540,11 @@ Complete Phase 3 in this order:
    state was not tested in this trial. On closer inspection, the owner noticed no
    visible Duo-screen change during the brightness trial and said a future test
    should produce a more clearly visible effect than a small brightness adjustment.
-   A separate X11 XRandR test later confirmed that `DisplayPort-0` drives the lower
-   Duo screen and that the three-second off/restore returned to its original layout;
-   this does not validate a Duo Control display backend. RGB effects are unreported.
+   Separate X11 XRandR and manual KScreen tests confirmed that `DisplayPort-0`
+   drives the lower Duo screen. A later feature-gated Duo Control trial also
+   disabled it for three seconds and restored its original mode and position;
+   the owner confirmed the visible return and final KScreen readback matched.
+   This validates only that bounded X11 operation. RGB effects are unreported.
    Signal-interruption behavior and the broader
    acceptance matrix remain open. No further hardware writes are authorized by this
    trial.
@@ -543,37 +560,42 @@ is not an escape hatch under the current world-writable sysfs policy.
 
 Exit remains pending complete isolated negative coverage, reviewed residual
 race/authorization assumptions, stable CLI semantics, owner confirmation of
-unaffected RGB/NumberPad/displays, and the broader acceptance matrix. The narrow
-Duo Control level-1 decrease/restoration was visibly validated on this exact
-GX650RX only. No package modifies system policy or manages `asusd`.
+unaffected RGB/NumberPad/displays, and the broader acceptance matrix. The narrow Duo Control trial containing two level-1 decreases/restorations was
+visibly validated on this exact GX650RX only. No package modifies system policy or manages `asusd`.
 
-### Phase 4 — Complete the CLI and validate on real hardware
+### Phase 4 — Complete CLI acceptance on real hardware
 
-After Phase 3 exits successfully:
+The command implementations exist; Phase 4 is an acceptance and stabilization
+phase, not a request to add another writer.
 
-1. Finish `brightness set <native-level>`, `off`, and `on` with identical text/JSON
-   semantics, deterministic exit categories, readback-based success, and no saved
-   historical level. `on` keeps a nonzero observed level or selects the native
-   maximum when off, as already defined.
-2. Keep read-only inventory/status usable when write compatibility fails. Report
-   why control is disabled without advertising the machine as unsupported.
-3. With explicit approval for each grouped session, verify native levels `0..=3`,
-   visible off/on, keyboard hotkeys before and after Duo Control writes, external
-   `asusctl` changes reflected by status, daemon restart, suspend/resume, and AC/
-   battery transitions. Record the starting state and restore it after each group.
-4. Confirm no trigger takeover, stuck state, RGB/effect change, NumberPad change,
-   or change to either display. Test rather than promise firmware persistence.
-5. Repeat failure checks on the host for service loss and identity drift without
-   intentionally corrupting policy or disconnecting internal hardware. Unsafe or
-   destructive fault injection remains fixture/disposable-bus only.
-6. Independently review the implementation and evidence before enabling writes in
-   the default build/package for the exact validated configuration.
+1. **Keyboard matrix — pending.** With explicit approval for each grouped session,
+   verify native levels `0..=3`, visible `off`/`on`, keyboard hotkeys before and
+   after writes, external `asusctl` changes reflected by status, daemon restart,
+   suspend/resume, and AC/battery transitions. Record and restore starting state.
+2. **Keyboard side effects — pending.** Confirm no trigger takeover, stuck state,
+   RGB/effect change, NumberPad change, or display change. Test rather than promise
+   firmware persistence. Signal-interruption behavior also remains open.
+3. **Display X11 — narrowly complete.** One GX650RX X11 `display-disable` trial
+   visibly restored the lower panel after three seconds and matched final KScreen
+   readback. Keep the command experimental until broader failure/race review and
+   public CLI semantics are accepted.
+4. **Display Wayland — pending and separately authorized.** Re-run read-only
+   discovery first, then validate the same bounded recovery flow only after an
+   explicit Wayland-session approval. Plugin presence is not validation.
+5. **Host failure behavior — pending.** Repeat safe service-loss and identity-drift
+   checks without corrupting policy or disconnecting internal hardware. Keep unsafe
+   or destructive fault injection fixture/disposable-bus only.
+6. **Independent review — pending.** Review implementation, evidence, authorization
+   assumptions, and stable CLI contracts before enabling any write in a package.
+7. **NumberPad scope — decision pending.** Recommended v0.1 choice: retain the
+   existing external driver as owner-managed and keep Duo Control NumberPad state
+   and control out of scope until a separately designed backend exists.
 
 Exit: one documented exact configuration with every advertised operation visibly
 validated, observed-state reporting after every write, hotkey/daemon lifecycle
 coexistence evidence, safe restoration, and no unintended RGB, NumberPad, or
-display changes. All other configurations remain read-only until separately
-validated.
+display changes. X11 display evidence does not satisfy Wayland acceptance. All
+other configurations remain read-only until separately validated.
 
 ### Phase 5 — Build the modern GUI
 
@@ -673,10 +695,11 @@ architecture questions:
   pass hardware acceptance. Package initially for the owner's Debian system;
   do not describe it as official Debian support or archive inclusion.
 - NumberPad and secondary-screen control remain separate tracks. Their observed
-  behavior does not authorize or broaden keyboard-backlight writes. For a KDE
-  display prototype, prefer KScreen `kscreen-doctor` over direct XRandR; keep it
-  read-only by default until exact output selection and restoration are tested.
-  The installed KWayland plugin alone does not validate Wayland support.
+  behavior does not authorize or broaden keyboard-backlight writes. The KScreen
+  display prototype remains disabled by default; exact selection and restoration
+  are fake-tested and narrowly validated on one GX650RX X11 session. Keep Wayland,
+  other layouts/models, and package enablement gated separately. The installed
+  KWayland plugin alone does not validate Wayland support.
 
 The following are evidence tasks, not open architecture choices: exact daemon API
 compatibility detection; disposable-bus negative-test results; trigger/lifecycle
@@ -703,7 +726,7 @@ guaranteed behavior on an uninspected laptop:
 - [Debian Policy](https://www.debian.org/doc/debian-policy/)
 - [Rust 2024 toolchain requirement](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)
 
-Only the recorded GX650RX brightness decrease/restoration operation was
-hardware-validated here. No GX550, GX551, other GX650 configuration, or other Duo
-variant was validated. Presence of an interface, an upstream model entry, or
+Only the recorded GX650RX repeated brightness decrease/restoration trial and the
+bounded GX650RX X11 lower-display restore were hardware-validated here. No
+GX550, GX551, other GX650 configuration, or other Duo variant was validated. Presence of an interface, an upstream model entry, or
 successful readback is not sufficient evidence to advertise model-wide support.

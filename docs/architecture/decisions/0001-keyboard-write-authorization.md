@@ -19,9 +19,11 @@ level-1 decrease/restoration on the recorded unit. The owner later corrected a
 mistaken impression that NumberPad had become active; no NumberPad-specific
 command was issued, and its state was not tested in this trial. On closer
 inspection, the owner noticed no visible Duo-screen change during the keyboard
-brightness trial; it did not test a Duo Control display operation. A separate X11
-XRandR test later confirmed the lower panel's mapping and restoration, but not a
-Duo Control display backend. RGB effects are unreported.
+brightness trial; it did not test a Duo Control display operation. A separate X11 XRandR test later confirmed the lower panel's mapping and manual
+restoration. After this keyboard decision, a separately authorized feature-gated
+Duo Control display trial narrowly validated a three-second restoration on that
+X11 session; it does not broaden this keyboard authorization. RGB effects are
+unreported.
 Earlier bounded `asusctl -k low` then `asusctl -k med` tests separately validated
 that installed ASUS path.
 
@@ -79,8 +81,9 @@ world-writable. It may be reconsidered only in a later ADR that also replaces
 `asusd` ownership and defines a reviewed system permission policy.
 
 The non-default CLI feature remains unavailable in the default build and any
-packaged release. One specifically approved exact-host trial has validated only a
-single decrease/restoration. This does not complete adapter acceptance: RGB,
+packaged release. One specifically approved exact-host trial contained two
+level-1 decreases, each followed by restoration to level 2. This does not
+complete adapter acceptance: RGB,
 NumberPad, and display side effects have not been confirmed, and the broader
 acceptance matrix remains outstanding. Disposable-bus tests do not grant
 permission for further system-bus writes.
@@ -107,15 +110,17 @@ permission for further system-bus writes.
   fixture/custom sysfs root. Read-only inventory/status must remain available
   when compatibility or authorization blocks control.
 - **Partially completed:** after software/security review, the owner separately
-  approved one bounded Duo Control level-1 decrease/restoration from/to native
-  level 2 on the exact GX650RX. Readback matched and the owner confirmed visible
-  keyboard dimming. The owner corrected a mistaken impression that NumberPad
+  approved one bounded Duo Control trial containing two level-1 decreases from
+  native level 2, each followed by restoration to level 2 on the exact GX650RX.
+  Readback matched and the owner confirmed visible keyboard dimming. The owner corrected a mistaken impression that NumberPad
   appeared active; no NumberPad-specific command was issued, and its state was not
   tested in this trial. On closer inspection, the owner noticed no visible
   secondary-display change during that brightness trial; it did not test a Duo
   Control display operation. A separate X11 XRandR test later confirmed the lower
-  panel's output mapping and restoration; this is not a Duo Control display backend
-  test. RGB effects are unreported. No further write is authorized by that trial.
+  panel's output mapping and restoration. A later, separately authorized
+  feature-gated Duo Control display trial restored that lower panel after three
+  seconds under X11; it does not broaden this keyboard authorization decision.
+  RGB effects are unreported. No further write is authorized by either trial.
 - Complete the broader native-level, hotkey, daemon lifecycle, suspend/resume, and
   AC/battery acceptance matrix before enabling writes in the default package.
 

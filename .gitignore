@@ -15,5 +15,6 @@ target/
 
 /target
 
-# Project-local agent skills and configuration
+# Project-local agent skills, configuration, and private working notes
 .agents/
+.private/
