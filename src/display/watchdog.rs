@@ -11,6 +11,7 @@ use std::time::Duration;
 pub struct DetachedProcess {
     child: Child,
     readiness: Receiver<io::Result<String>>,
+    cancel_on_drop: bool,
 }
 
 impl DetachedProcess {
@@ -40,16 +41,28 @@ impl DetachedProcess {
         Ok(())
     }
 
+    /// Keep the worker alive if the parent operation returns an error.
+    ///
+    /// Call this immediately before an external display mutation begins. The
+    /// mutation result may be uncertain, so the restore worker must remain
+    /// available to inspect the layout and recover it if safe.
+    pub fn preserve_on_drop(&mut self) {
+        self.cancel_on_drop = false;
+    }
+
     /// Wait for the detached worker to exit. Normally a caller should not need this.
     pub fn wait(mut self) -> io::Result<ExitStatus> {
+        self.cancel_on_drop = false;
         self.child.wait()
     }
 }
 
 impl Drop for DetachedProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.cancel_on_drop {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -64,7 +77,7 @@ pub fn spawn_detached_process(
     arguments: &[OsString],
 ) -> io::Result<DetachedProcess> {
     let mut child = Command::new("setsid")
-        .args(["--fork", "--wait"])
+        .arg("--wait")
         .arg(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -92,7 +105,11 @@ pub fn spawn_detached_process(
             });
         let _ = readiness_sender.send(result);
     });
-    Ok(DetachedProcess { child, readiness })
+    Ok(DetachedProcess {
+        child,
+        readiness,
+        cancel_on_drop: true,
+    })
 }
 
 /// Temporarily disable an output only after its detached restore worker is ready.
@@ -165,7 +182,7 @@ fn temporarily_disable_output_using(
         OsString::from("--after-ms"),
         OsString::from(delay_ms.to_string()),
     ];
-    let watchdog = spawn_detached_process(watchdog_program, &arguments)?;
+    let mut watchdog = spawn_detached_process(watchdog_program, &arguments)?;
     watchdog.wait_until_ready(Duration::from_secs(5))?;
 
     let current_outputs = super::inventory_displays_using(kscreen_program)?;
@@ -183,6 +200,7 @@ fn temporarily_disable_output_using(
         ));
     }
 
+    watchdog.preserve_on_drop();
     let argument = OsString::from(format!("output.{}.disable", restore_point.name));
     let result = run_kscreen_program(kscreen_program, &[argument], Duration::from_secs(5))?;
     if !result.status.success() {
@@ -515,6 +533,47 @@ mod tests {
         assert_eq!(contents.as_deref(), Some(b"restored".as_slice()));
     }
 
+    #[test]
+    fn detached_process_owns_worker_pid_and_drop_terminates_worker() {
+        let root = test_root("owned-worker-drop");
+        fs::create_dir_all(&root).expect("create test directory");
+        let worker_path = root.join("fake-watchdog");
+        let pid_path = root.join("worker-pid");
+        let quote =
+            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        fs::write(
+            &worker_path,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\nprintf 'READY\\n'\nexec sleep 30\n",
+                quote(&pid_path)
+            ),
+        )
+        .expect("write fake watchdog");
+        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755))
+            .expect("make fake watchdog executable");
+
+        let worker = spawn_detached_process(&worker_path, &[]).expect("spawn detached worker");
+        let owned_pid = worker.child.id();
+        worker
+            .wait_until_ready(Duration::from_secs(5))
+            .expect("worker readiness handshake");
+        let reported_pid = fs::read_to_string(&pid_path)
+            .expect("read worker PID")
+            .trim()
+            .parse::<u32>()
+            .expect("parse worker PID");
+        let process_path = std::path::PathBuf::from(format!("/proc/{owned_pid}"));
+
+        drop(worker);
+
+        assert_eq!(reported_pid, owned_pid);
+        assert!(
+            !process_path.exists(),
+            "dropping DetachedProcess must terminate the owned worker"
+        );
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
     fn test_root(label: &str) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let timestamp = std::time::SystemTime::now()
@@ -607,6 +666,153 @@ mod tests {
         assert_eq!(
             fs::read(&disabled).expect("read disable marker"),
             b"disabled"
+        );
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn cancels_worker_when_post_readiness_inventory_mismatches_before_disable() {
+        let root = test_root("pre-disable-mismatch-cancellation");
+        fs::create_dir_all(&root).expect("create test directory");
+        let state = root.join("state.json");
+        let changed = root.join("changed.json");
+        let first_query = root.join("first-query");
+        let disable_called = root.join("disable-called");
+        let survived = root.join("worker-survived");
+        let helper = root.join("kscreen-doctor");
+        let worker = root.join("fake-watchdog");
+        let quote =
+            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+
+        fs::write(&state, ENABLED_LAYOUT).expect("write initial layout");
+        fs::write(&changed, ENABLED_LAYOUT.replace("\"y\":2400", "\"y\":2401"))
+            .expect("write changed layout");
+        fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  if [ ! -f {first_query} ]; then\n    touch {first_query}\n    cat {state}\n  else\n    cat {changed}\n  fi\n  exit 0\nfi\nprintf disable-called > {disable_called}\nexit 0\n",
+                first_query = quote(&first_query),
+                state = quote(&state),
+                changed = quote(&changed),
+                disable_called = quote(&disable_called),
+            ),
+        )
+        .expect("write fake KScreen helper");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
+            .expect("make fake KScreen helper executable");
+        fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\nprintf 'READY\\n'\nsleep 1\nprintf survived > {}\n",
+                quote(&survived)
+            ),
+        )
+        .expect("write fake watchdog worker");
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
+            .expect("make fake watchdog executable");
+
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+        let error = match temporarily_disable_output_using(
+            &helper,
+            &worker,
+            &restore_point,
+            Duration::from_secs(1),
+        ) {
+            Ok(worker_process) => {
+                drop(worker_process);
+                panic!("a changed layout after readiness must refuse disable")
+            }
+            Err(error) => error,
+        };
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("display layout changed after watchdog readiness")
+        );
+        assert!(!disable_called.exists(), "disable must not be attempted");
+        assert!(
+            !wait_for_file(&survived, Duration::from_secs(2)),
+            "pre-disable failure must cancel the restore worker"
+        );
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn preserves_worker_after_disable_failure_and_restores_fake_state() {
+        let root = test_root("disable-failure-preserves-worker");
+        fs::create_dir_all(&root).expect("create test directory");
+        let state = root.join("state.json");
+        let enabled = root.join("enabled.json");
+        let disabled = root.join("disabled.json");
+        let disable_attempted = root.join("disable-attempted");
+        let restored = root.join("restored");
+        let helper = root.join("kscreen-doctor");
+        let worker = root.join("fake-watchdog");
+        let quote =
+            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+
+        fs::write(&enabled, ENABLED_LAYOUT).expect("write enabled layout");
+        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
+        fs::write(&disabled, DISABLED_LAYOUT).expect("write disabled layout");
+        fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  cat {state}\n  exit 0\nfi\nif [ \"$1\" = output.DisplayPort-0.disable ]; then\n  cp {disabled} {state}\n  printf attempted > {disable_attempted}\n  exit 7\nfi\necho unexpected KScreen arguments >&2\nexit 64\n",
+                state = quote(&state),
+                disabled = quote(&disabled),
+                disable_attempted = quote(&disable_attempted),
+            ),
+        )
+        .expect("write fake KScreen helper");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
+            .expect("make fake KScreen helper executable");
+        fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\nprintf 'READY\\n'\nwhile [ ! -f {} ]; do sleep 0.01; done\ncp {} {}\nprintf restored > {}\n",
+                quote(&disable_attempted),
+                quote(&enabled),
+                quote(&state),
+                quote(&restored),
+            ),
+        )
+        .expect("write fake watchdog worker");
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
+            .expect("make fake watchdog executable");
+
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+        let error = match temporarily_disable_output_using(
+            &helper,
+            &worker,
+            &restore_point,
+            Duration::from_secs(1),
+        ) {
+            Ok(worker_process) => {
+                drop(worker_process);
+                panic!("a failed disable command must be reported")
+            }
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("kscreen-doctor disable failed"));
+        assert!(wait_for_file(&disable_attempted, Duration::from_secs(2)));
+        assert!(
+            wait_for_file(&restored, Duration::from_secs(5)),
+            "worker must remain alive after an uncertain disable failure"
+        );
+        assert_eq!(
+            fs::read(&state).expect("read restored fake state"),
+            ENABLED_LAYOUT.as_bytes()
         );
         fs::remove_dir_all(root).expect("remove test directory");
     }
