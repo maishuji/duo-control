@@ -425,6 +425,7 @@ fn validate_kscreen_token(token: &str) -> io::Result<()> {
 mod tests {
     use super::{
         run_restore_watchdog_using, spawn_detached_process, temporarily_disable_output_using,
+        wait_until_output_is_disabled,
     };
     use crate::display::{DisplayPosition, DisplayRestorePoint};
     use std::fs;
@@ -740,6 +741,132 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(ready, b"READY\n");
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn refuses_to_restore_when_another_output_changes() {
+        let root = test_root("changed-non-target");
+        fs::create_dir_all(&root).expect("create test directory");
+        let changed_layout = DISABLED_LAYOUT.replacen("\"y\":0", "\"y\":1", 1);
+        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
+        fs::write(root.join("state.json"), changed_layout).expect("install changed layout");
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+        let mut ready = Vec::new();
+        let error = run_restore_watchdog_using(
+            &helper,
+            &restore_point,
+            Duration::from_millis(1),
+            &mut ready,
+        )
+        .expect_err("a changed non-target output must refuse restoration");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("another display changed"));
+        assert_eq!(ready, b"READY\n");
+        assert!(!root.join("state.json.restore").exists());
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn refuses_to_continue_when_target_disconnects_before_disable() {
+        let root = test_root("disconnected-target");
+        fs::create_dir_all(&root).expect("create test directory");
+        let disconnected_layout = DISABLED_LAYOUT.replacen(
+            "\"connected\":true,\"enabled\":false",
+            "\"connected\":false,\"enabled\":false",
+            1,
+        );
+        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
+        fs::write(root.join("state.json"), disconnected_layout)
+            .expect("install disconnected layout");
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+        let mut ready = Vec::new();
+        let error = run_restore_watchdog_using(
+            &helper,
+            &restore_point,
+            Duration::from_millis(1),
+            &mut ready,
+        )
+        .expect_err("a disconnected target must stop the watchdog");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
+        assert!(
+            error
+                .to_string()
+                .contains("disconnected before disable was observed")
+        );
+        assert_eq!(ready, b"READY\n");
+        assert!(!root.join("state.json.restore").exists());
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn times_out_when_target_never_becomes_disabled() {
+        let root = test_root("disable-timeout");
+        fs::create_dir_all(&root).expect("create test directory");
+        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
+        let initial_outputs = super::super::inventory_displays_using(&helper)
+            .expect("read initial fake display layout");
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+
+        let error = wait_until_output_is_disabled(
+            &helper,
+            &initial_outputs,
+            &restore_point,
+            Duration::from_millis(60),
+        )
+        .expect_err("an always-enabled target must time out");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            error
+                .to_string()
+                .contains("did not observe the target output being disabled")
+        );
+        assert!(!root.join("state.json.restore").exists());
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn refuses_an_initial_restore_point_that_does_not_match_layout() {
+        let root = test_root("initial-restore-point-mismatch");
+        fs::create_dir_all(&root).expect("create test directory");
+        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
+        let restore_point = DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "999".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        };
+        let mut ready = Vec::new();
+        let error = run_restore_watchdog_using(
+            &helper,
+            &restore_point,
+            Duration::from_millis(1),
+            &mut ready,
+        )
+        .expect_err("an initial restore-point mismatch must be refused");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("restore point does not match the current KScreen layout")
+        );
+        assert!(ready.is_empty());
+        assert!(!root.join("state.json.restore").exists());
         fs::remove_dir_all(root).expect("remove test directory");
     }
 

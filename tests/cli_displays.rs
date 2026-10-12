@@ -263,6 +263,59 @@ fn display_disable_uses_fake_helpers_and_confirms_the_timed_restore() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("completed successfully"));
 }
 
+#[cfg(feature = "experimental-display-writes")]
+#[test]
+fn display_disable_reports_a_failed_restore_watchdog() {
+    let fake = FakeKScreen::new("");
+    let state = fake.root.join("state.json");
+    let disabled_state = fake.root.join("disabled.json");
+    let ready = fake.root.join("worker-ready");
+    let kscreen = fake.bin.join("kscreen-doctor");
+    let worker = fake.root.join("fake-watchdog");
+    let disabled_json = KSCREEN_JSON.replacen("\"enabled\": true", "\"enabled\": false", 1);
+    fs::write(&state, KSCREEN_JSON).expect("write initial layout");
+    fs::write(&disabled_state, &disabled_json).expect("write disabled layout");
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let helper_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --json ]; then cat {}; exit 0; fi\nif [ \"$1\" = output.DisplayPort-0.disable ] && [ -f {} ]; then cp {} {}; exit 0; fi\necho unexpected KScreen call >&2\nexit 64\n",
+        quote(&state),
+        quote(&ready),
+        quote(&disabled_state),
+        quote(&state),
+    );
+    fs::write(&kscreen, helper_script).expect("write fake KScreen behavior");
+    fs::set_permissions(&kscreen, fs::Permissions::from_mode(0o755))
+        .expect("make fake KScreen helper executable");
+    fs::write(
+        &worker,
+        format!(
+            "#!/bin/sh\nprintf ready > {}\nprintf 'READY\\n'\nexit 7\n",
+            quote(&ready)
+        ),
+    )
+    .expect("write failing fake watchdog");
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
+        .expect("make failing fake watchdog executable");
+
+    let output = fake.run_with_system_path(&[
+        "display-disable",
+        "--output",
+        "DisplayPort-0",
+        "--after-seconds",
+        "1",
+        "--watchdog-program",
+        worker.to_str().expect("worker path is UTF-8"),
+        "--experimental-display-write",
+    ]);
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("display restore watchdog failed"));
+    assert!(stderr.contains("exit status: 7"));
+}
+
 #[test]
 fn displays_reports_missing_kscreen_helper_as_an_actionable_error() {
     let fake = FakeKScreen::new("");
