@@ -60,7 +60,33 @@ pub struct DisplayPosition {
 
 /// Query the current KScreen output inventory without changing the display layout.
 pub fn inventory_displays() -> io::Result<Vec<DisplayOutput>> {
-    inventory_displays_using(Path::new("kscreen-doctor"))
+    inventory_displays_using(default_helper_policy().kscreen_doctor())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayHelperPolicy {
+    kscreen_doctor: &'static Path,
+}
+
+impl DisplayHelperPolicy {
+    pub(crate) const fn new(kscreen_doctor: &'static Path) -> Self {
+        Self { kscreen_doctor }
+    }
+
+    pub(crate) const fn kscreen_doctor(self) -> &'static Path {
+        self.kscreen_doctor
+    }
+}
+
+fn default_helper_policy() -> DisplayHelperPolicy {
+    #[cfg(feature = "packaged-helper-paths")]
+    {
+        DisplayHelperPolicy::new(Path::new(env!("DUO_COMPILED_KSCREEN_DOCTOR_PATH")))
+    }
+    #[cfg(not(feature = "packaged-helper-paths"))]
+    {
+        DisplayHelperPolicy::new(Path::new("kscreen-doctor"))
+    }
 }
 
 fn inventory_displays_using(program: &Path) -> io::Result<Vec<DisplayOutput>> {

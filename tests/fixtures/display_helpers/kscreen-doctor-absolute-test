@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$1" in
+    --json) cat "$DUO_KSCREEN_FIXTURE" ;;
+    *) exit 64 ;;
+esac

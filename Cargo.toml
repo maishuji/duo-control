@@ -8,11 +8,18 @@ rust-version = "1.89"
 default = []
 experimental-writes = []
 experimental-display-writes = []
+packaged-helper-paths = []
+packaged-display-writes = ["experimental-display-writes", "packaged-helper-paths"]
 
 [dependencies]
 clap = { version = "4.5.60", features = ["derive"] }
 serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
+
+[[test]]
+name = "packaged_display_paths"
+path = "tests/packaged_display_paths.rs"
+required-features = ["packaged-helper-paths"]
 
 [[test]]
 name = "cli_brightness"

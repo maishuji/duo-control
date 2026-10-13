@@ -24,6 +24,14 @@ jobs:
       run: cargo clippy --all-targets --locked --features "experimental-writes experimental-display-writes" -- -D warnings
     - name: Build default features
       run: cargo build --locked
+    - name: Test packaged read-only helper identity
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+      run: cargo test --locked --features packaged-helper-paths --test packaged_display_paths
+    - name: Test packaged helper build guards
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+      run: tests/check_packaged_build_guards.sh
     - name: Test default features
       run: cargo test --locked
     - name: Test keyboard writes
