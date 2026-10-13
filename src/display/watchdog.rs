@@ -1440,13 +1440,14 @@ fn validate_disabled_layout(
     restore_point: &DisplayRestorePoint,
 ) -> io::Result<()> {
     verify_other_outputs_unchanged(initial_outputs, current_outputs, &restore_point.name)?;
+    let initial_target = unique_output(initial_outputs, &restore_point.name)?;
     let target = unique_output(current_outputs, &restore_point.name)?;
     if !target.connected || target.enabled {
         return Err(io::Error::other(
             "KScreen disable did not leave the target connected and disabled",
         ));
     }
-    validate_disabled_output_snapshot(target, restore_point)
+    validate_disabled_output_snapshot(initial_target, target, restore_point)
 }
 
 struct GuardedRecoveryOutcome {
@@ -1625,6 +1626,7 @@ fn restore_disabled_output(
 }
 
 fn validate_disabled_output_snapshot(
+    initial_output: &DisplayOutput,
     output: &DisplayOutput,
     restore_point: &DisplayRestorePoint,
 ) -> io::Result<()> {
@@ -1635,12 +1637,16 @@ fn validate_disabled_output_snapshot(
         .unwrap_or(true);
     let position_matches = output.position == restore_point.position
         || output.position == (super::DisplayPosition { x: 0, y: 0 });
-    if mode_matches && position_matches {
+    let stable_fields_match = output.scale == initial_output.scale
+        && output.rotation == initial_output.rotation
+        && output.replication_source == initial_output.replication_source
+        && output.follow_preferred_mode == initial_output.follow_preferred_mode;
+    if mode_matches && position_matches && stable_fields_match {
         Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "disabled output changed mode or position; refusing stale restore",
+            "disabled output changed mode, position, or stable parsed fields; refusing stale restore",
         ))
     }
 }
@@ -1715,7 +1721,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const ENABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
+    const ENABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"scale":1.0,"rotation":1,"replicationSource":0,"followPreferredMode":false,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"scale":1.0,"rotation":1,"replicationSource":0,"followPreferredMode":false,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
 
     fn nonce(value: &str) -> WatchdogNonce {
         WatchdogNonce::new(value).expect("valid nonce")
@@ -2356,6 +2362,49 @@ mod tests {
                 ..
             } if code.as_str() == "final-preflight-changed"
         ));
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn disabled_target_layout_drift_is_rejected_before_restore() {
+        let root = test_root("disabled-target-layout-drift");
+        fs::create_dir_all(&root).expect("create test root");
+        let helper = inventory_helper(&root);
+        let initial = super::super::inventory_displays_using(&helper).expect("read initial layout");
+        let cases = [
+            ("scale", serde_json::json!(1.25)),
+            ("rotation", serde_json::json!(2)),
+            ("replicationSource", serde_json::json!(83)),
+            ("followPreferredMode", serde_json::json!(true)),
+        ];
+
+        for (field, changed_value) in cases {
+            let mut changed: serde_json::Value =
+                serde_json::from_str(&disabled_layout()).expect("valid disabled layout");
+            let target = changed["outputs"]
+                .as_array_mut()
+                .expect("outputs array")
+                .iter_mut()
+                .find(|output| output["name"] == "DisplayPort-0")
+                .expect("target output")
+                .as_object_mut()
+                .expect("target object");
+            target.insert(field.to_owned(), changed_value);
+            fs::write(
+                root.join("layout.json"),
+                serde_json::to_vec(&changed).expect("serialize changed layout"),
+            )
+            .expect("write changed disabled layout");
+
+            let error = restore_after_delay(&helper, &initial, &restore_point())
+                .expect_err("target layout drift must stop before restore");
+            assert_eq!(error.code, "external-intervention", "field={field}");
+            assert!(
+                error.detail.contains("stable parsed fields"),
+                "field={field}"
+            );
+        }
+
         fs::remove_dir_all(root).expect("remove test root");
     }
 

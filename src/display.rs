@@ -22,6 +22,14 @@ pub struct DisplayOutput {
     pub primary: bool,
     /// KScreen's current output priority; this is not a stable identifier.
     pub priority: u32,
+    /// Scale factor applied to this output.
+    pub scale: f64,
+    /// KScreen rotation value for this output.
+    pub rotation: u32,
+    /// KScreen output ID used as this output's replication source, or zero for none.
+    pub replication_source: i32,
+    /// Whether KScreen follows the output's preferred mode automatically.
+    pub follow_preferred_mode: bool,
     /// Current mode when KScreen reports a selected mode.
     pub current_mode: Option<DisplayMode>,
     /// Position in the current desktop layout, in pixels.
@@ -177,11 +185,11 @@ fn parse_output(value: &Value) -> io::Result<DisplayOutput> {
     let name = string_field(value, "name")?.to_owned();
     let connected = bool_field(value, "connected")?;
     let enabled = bool_field(value, "enabled")?;
-    let priority = value
-        .get("priority")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| invalid_kscreen_data("invalid output priority"))?;
+    let priority = nonnegative_u32_field(value, "priority")?;
+    let scale = positive_f64_field(value, "scale")?;
+    let rotation = rotation_field(value)?;
+    let replication_source = nonnegative_i32_field(value, "replicationSource")?;
+    let follow_preferred_mode = bool_field(value, "followPreferredMode")?;
     let position = value
         .get("pos")
         .ok_or_else(|| invalid_kscreen_data("missing output position"))?;
@@ -197,6 +205,10 @@ fn parse_output(value: &Value) -> io::Result<DisplayOutput> {
         enabled,
         primary: enabled && priority == 1,
         priority,
+        scale,
+        rotation,
+        replication_source,
+        follow_preferred_mode,
         current_mode,
         position,
     })
@@ -256,13 +268,45 @@ fn integer_field(value: &Value, field: &str) -> io::Result<i64> {
         .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
 }
 
-fn positive_u32_field(value: &Value, field: &str) -> io::Result<u32> {
+fn positive_f64_field(value: &Value, field: &str) -> io::Result<f64> {
+    value
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn nonnegative_u32_field(value: &Value, field: &str) -> io::Result<u32> {
     value
         .get(field)
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
-        .filter(|value| *value > 0)
         .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn nonnegative_i32_field(value: &Value, field: &str) -> io::Result<i32> {
+    value
+        .get(field)
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn rotation_field(value: &Value) -> io::Result<u32> {
+    let rotation = nonnegative_u32_field(value, "rotation")?;
+    if !matches!(rotation, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128) {
+        return Err(invalid_kscreen_data("missing or invalid rotation"));
+    }
+    Ok(rotation)
+}
+
+fn positive_u32_field(value: &Value, field: &str) -> io::Result<u32> {
+    let parsed = nonnegative_u32_field(value, field)?;
+    if parsed == 0 {
+        return Err(invalid_kscreen_data(format!("missing or invalid {field}")));
+    }
+    Ok(parsed)
 }
 
 fn invalid_kscreen_data(message: impl Into<String>) -> io::Error {
@@ -360,6 +404,10 @@ mod tests {
             enabled,
             primary,
             priority: if primary { 1 } else { 2 },
+            scale: 1.0,
+            rotation: 1,
+            replication_source: 0,
+            follow_preferred_mode: false,
             current_mode: (connected && enabled).then(|| DisplayMode {
                 id: format!("mode-{name}"),
                 width: 1920,

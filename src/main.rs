@@ -503,6 +503,10 @@ fn display_json(output: &DisplayOutput) -> Value {
         "enabled": output.enabled,
         "primary": output.primary,
         "priority": output.priority,
+        "scale": output.scale,
+        "rotation": output.rotation,
+        "replication_source": output.replication_source,
+        "follow_preferred_mode": output.follow_preferred_mode,
         "current_mode": output.current_mode.as_ref().map(|mode| json!({
             "id": mode.id,
             "width": mode.width,
@@ -545,14 +549,18 @@ fn print_displays(json_output: bool) -> io::Result<()> {
                 },
             );
             println!(
-                "{}: {} primary={} priority={} mode={} position={},{}",
+                "{}: {} primary={} priority={} mode={} position={},{} scale={} rotation={} replication_source={} follow_preferred_mode={}",
                 output.name,
                 state,
                 output.primary,
                 output.priority,
                 mode,
                 output.position.x,
-                output.position.y
+                output.position.y,
+                output.scale,
+                output.rotation,
+                output.replication_source,
+                output.follow_preferred_mode
             );
         }
         println!("No output selected; observations only.");

@@ -66,6 +66,10 @@ const KSCREEN_JSON: &str = r#"{
             "connected": true,
             "enabled": true,
             "priority": 2,
+            "scale": 1.0,
+            "rotation": 1,
+            "replicationSource": 0,
+            "followPreferredMode": false,
             "currentModeId": "mode-lower",
             "modes": [{
                 "id": "mode-lower",
@@ -79,6 +83,10 @@ const KSCREEN_JSON: &str = r#"{
             "connected": true,
             "enabled": true,
             "priority": 1,
+            "scale": 1.0,
+            "rotation": 1,
+            "replicationSource": 0,
+            "followPreferredMode": false,
             "currentModeId": "mode-main",
             "modes": [{
                 "id": "mode-main",
@@ -92,6 +100,10 @@ const KSCREEN_JSON: &str = r#"{
             "connected": false,
             "enabled": false,
             "priority": 0,
+            "scale": 1.0,
+            "rotation": 1,
+            "replicationSource": 0,
+            "followPreferredMode": false,
             "currentModeId": "",
             "modes": [],
             "pos": {"x": 0, "y": 0}
@@ -118,6 +130,10 @@ fn displays_json_reports_outputs_without_selecting_or_claiming_hardware_identity
     assert_eq!(outputs[0]["current_mode"]["height"], 1100);
     assert_eq!(outputs[0]["position"]["x"], 0);
     assert_eq!(outputs[0]["position"]["y"], 2400);
+    assert_eq!(outputs[0]["scale"], 1.0);
+    assert_eq!(outputs[0]["rotation"], 1);
+    assert_eq!(outputs[0]["replication_source"], 0);
+    assert_eq!(outputs[0]["follow_preferred_mode"], false);
     assert_eq!(outputs[1]["name"], "DisplayPort-1");
     assert_eq!(outputs[1]["connected"].as_bool(), Some(false));
     assert_eq!(outputs[2]["name"], "eDP");
@@ -139,6 +155,10 @@ fn displays_text_reports_observations_without_selecting_an_output() {
     assert!(text.contains("primary=false"));
     assert!(text.contains("3840x1100"));
     assert!(text.contains("position=0,2400"));
+    assert!(text.contains("scale=1"));
+    assert!(text.contains("rotation=1"));
+    assert!(text.contains("replication_source=0"));
+    assert!(text.contains("follow_preferred_mode=false"));
     assert!(text.contains("No output selected; observations only."));
 }
 
@@ -465,6 +485,32 @@ fn display_disable_rejects_a_parsed_layout_field_mismatch_after_restore() {
     assert!(stderr.contains("recovery=failed"), "{stderr}");
 }
 
+#[cfg(feature = "experimental-display-writes")]
+#[test]
+fn display_disable_rejects_a_scale_mismatch_after_restore() {
+    let fake = FakeKScreen::new("");
+    let mismatched = KSCREEN_JSON.replacen("\"scale\": 1.0", "\"scale\": 1.25", 1);
+    let state = install_transactional_kscreen(&fake, 0, &mismatched);
+
+    let output = fake.run_with_system_path(&[
+        "display-disable",
+        "--output",
+        "DisplayPort-0",
+        "--after-seconds",
+        "1",
+        "--experimental-display-write",
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read(&state).expect("read mismatched layout"),
+        mismatched.as_bytes()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("restore-layout-mismatch"), "{stderr}");
+    assert!(stderr.contains("recovery=failed"), "{stderr}");
+}
+
 #[test]
 fn displays_reports_missing_kscreen_helper_as_an_actionable_error() {
     let fake = FakeKScreen::new("");
@@ -489,4 +535,78 @@ fn displays_rejects_failed_or_malformed_kscreen_output() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("kscreen-doctor"));
+}
+
+#[test]
+fn displays_rejects_invalid_layout_fields() {
+    let cases = [
+        ("\"scale\": 1.0", "\"scale\": 0.0", "scale"),
+        ("\"rotation\": 1", "\"rotation\": -1", "rotation"),
+        ("\"rotation\": 1", "\"rotation\": 3", "rotation"),
+        (
+            "\"replicationSource\": 0",
+            "\"replicationSource\": -1",
+            "replicationSource",
+        ),
+        (
+            "\"replicationSource\": 0",
+            "\"replicationSource\": 2147483648",
+            "replicationSource",
+        ),
+        (
+            "\"followPreferredMode\": false",
+            "\"followPreferredMode\": \"false\"",
+            "followPreferredMode",
+        ),
+    ];
+
+    for (valid, invalid, field) in cases {
+        let json = KSCREEN_JSON.replacen(valid, invalid, 1);
+        let fake = FakeKScreen::new(&format!("printf '%s' '{json}'"));
+        let output = fake.run(&["displays", "--json"]);
+
+        assert!(!output.status.success(), "accepted invalid {field}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(field), "{stderr}");
+    }
+}
+
+#[test]
+fn displays_accepts_defined_kscreen_6_flipped_rotation() {
+    let json = KSCREEN_JSON.replacen("\"rotation\": 1", "\"rotation\": 128", 1);
+    let fake = FakeKScreen::new(&format!("printf '%s' '{json}'"));
+    let output = fake.run(&["displays", "--json"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(value["outputs"][0]["rotation"], 128);
+}
+
+#[test]
+fn displays_rejects_missing_layout_fields() {
+    for field in [
+        "scale",
+        "rotation",
+        "replicationSource",
+        "followPreferredMode",
+    ] {
+        let mut json: serde_json::Value =
+            serde_json::from_str(KSCREEN_JSON).expect("valid KScreen fixture");
+        json["outputs"][0]
+            .as_object_mut()
+            .expect("output object")
+            .remove(field);
+        let fake = FakeKScreen::new(&format!("printf '%s' '{json}'"));
+        let output = fake.run(&["displays", "--json"]);
+
+        assert!(!output.status.success(), "accepted missing {field}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(field), "{stderr}");
+    }
 }
