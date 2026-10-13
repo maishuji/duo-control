@@ -55,19 +55,21 @@ cargo run --locked -- displays --json
 
 `displays` invokes `kscreen-doctor --json` and reports connected/enabled and primary-output observations, current modes with session-specific mode IDs, and positions. It requires a running KScreen session and returns an error if the helper is missing or fails. It does not select a Duo screen, infer hardware identity, or change output settings. The lower Duo screen was owner-confirmed as `DisplayPort-0` only on the recorded GX650RX X11 session; this mapping must be freshly checked and must not be assumed on another session or device.
 
-A non-default `experimental-display-writes` build also exposes a guarded temporary display disable. Build both required executables first:
+A non-default `experimental-display-writes` build also exposes a guarded temporary display disable. It builds one executable; the restore worker is a hidden internal mode of that same executable:
 
 ```sh
-cargo build --locked --features experimental-display-writes --bin duo-control --bin duo-control-display-watchdog
+cargo build --locked --features experimental-display-writes --bin duo-control
 ```
 
-Then, only after separately approving the specific hardware test, the command form is:
+Only after separately approving a specific hardware test, the command form is:
 
 ```sh
-target/debug/duo-control display-disable --output DisplayPort-0 --after-seconds 3 --watchdog-program target/debug/duo-control-display-watchdog --experimental-display-write
+target/debug/duo-control display-disable --output DisplayPort-0 --after-seconds 3 --experimental-display-write
 ```
 
-The command rejects primary, last-active, disconnected, ambiguous, or stale targets. It arms a detached restore worker before disabling and starts the countdown only after KScreen confirms the output is disabled. If KScreen clears the disabled output's mode/position (as observed on the target session), restoration uses the pre-disable snapshot only while the other outputs remain unchanged, then verifies the restored mode and position by readback. Fake-backed tests cover the command path. One owner-approved live trial on the GX650RX X11 session disabled `DisplayPort-0` for three seconds; the owner saw the lower display return, and KScreen readback confirmed the original mode and position while `eDP` remained primary. This is one narrowly verified trial, not general display support or Wayland validation. The command changes real display state and must not be run without explicit approval for each trial. See the [display-control gates](docs/zephyrus-duo-plan.md#display-control-status) for current limits.
+The command rejects primary, last-active, disconnected, ambiguous, or stale targets. After a parent preflight, it relaunches the running `duo-control` executable through `setsid --wait` and uses bounded frames and bounded parent-side phase waits in a versioned, nonce-correlated `READY -> ARM -> ARMED -> DISABLED -> RESTORED` protocol. Once `ARM` is accepted, the detached worker owns the final preflight, disable, readback, countdown, restore, and final verification; parent termination or a closed reporting pipe must not cancel recovery. If KScreen clears the disabled output's mode or position, restoration uses the pre-disable snapshot only while the parsed fields for the other outputs remain unchanged. Final verification covers the KScreen fields parsed by Duo Control, not every property KScreen may manage.
+
+Fake-backed tests cover the self-relaunch, protocol failures, parent termination, bounded post-terminal worker exit, stale layouts, reporting failures, and guarded recovery. One earlier owner-approved live trial on the GX650RX X11 session disabled `DisplayPort-0` for three seconds; the owner saw the lower display return, and KScreen readback confirmed the original mode and position while `eDP` remained primary. That trial predates the same-executable worker refactor; no new hardware write was run for this software-only migration. The current revision is therefore fake-validated while retaining only narrow historical hardware evidence for the restoration behavior. KScreen still provides no compare-and-set or ownership lock, and both `setsid` and `kscreen-doctor` are resolved through `PATH`. These are release-blocking integrity and TOCTOU limits. This is not general display support or Wayland validation. The command changes real display state and must not be run without explicit approval for each trial. See the [display-control gates](docs/zephyrus-duo-plan.md#display-control-status) for current limits.
 
 A development-only experimental build exposes native-level control:
 
@@ -100,7 +102,7 @@ cargo test --locked --features "experimental-writes experimental-display-writes"
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; the user's rustup Cargo 1.99 works when `~/.cargo/bin` is first on `PATH`. `cargo fmt --all -- --check` now passes locally. CI runs formatting, Clippy, a locked build, and tests on stable Rust, plus locked tests on Rust 1.89. It does not yet validate Debian, GUI, or hardware behavior.
+Ensure `cargo --version` resolves to a toolchain that supports edition 2024. In the recorded Zed environment, `/usr/bin/cargo` is too old; use the user's rustup toolchains instead. Rust 1.89 runs the locked test matrix, while Rust 1.90 provides the installed formatting and Clippy components. CI runs formatting plus Clippy for default, keyboard-write, display-write, and combined features on stable Rust, and runs the same four locked test configurations sequentially on stable and Rust 1.89. It does not validate Debian packaging, GUI behavior, a live KScreen session, or hardware behavior.
 
 Tests are fixture/fake-backed and require no ASUS device or root. The disposable-bus test exercises D-Bus protocol behavior without contacting the system bus. Passing tests do not verify hardware behavior beyond the separately recorded, narrow GX650RX trial, nor broader daemon lifecycle coexistence or permissions. Follow the [milestones and exit gates](docs/zephyrus-duo-plan.md#7-milestones-and-exit-gates) before hardware experiments. More documentation is indexed in [docs/README.md](docs/README.md).
 
