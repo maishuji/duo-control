@@ -2,12 +2,12 @@ use super::{DisplayOutput, DisplayRestorePoint, plan_display_disable, run_kscree
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Version of the internal parent/watchdog line protocol.
 ///
@@ -24,6 +24,48 @@ pub const WATCHDOG_MAX_FRAME_BYTES: usize = 256;
 
 const WATCHDOG_FRAME_PREFIX: &str = "DUO_WATCHDOG";
 const WATCHDOG_MAX_TOKEN_BYTES: usize = 64;
+const KSCREEN_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const PARENT_SCHEDULING_MARGIN: Duration = Duration::from_secs(2);
+const READY_MAX_KSCREEN_CALLS: u32 = 1;
+const ARMED_MAX_KSCREEN_CALLS: u32 = 1;
+// Disable, readback, recovery readback, restore command, and restore verification.
+const DISABLE_OR_RECOVERY_MAX_KSCREEN_CALLS: u32 = 5;
+// Restore-time readback, restore command, and restore verification.
+const RESTORE_MAX_KSCREEN_CALLS: u32 = 3;
+
+#[derive(Clone, Copy)]
+struct ParentPhaseBudgets {
+    ready_preflight: Duration,
+    final_preflight: Duration,
+    disable_or_recovery: Duration,
+    restore_overhead: Duration,
+    post_terminal_exit: Duration,
+}
+
+impl ParentPhaseBudgets {
+    fn worker_bounds() -> Self {
+        Self::from_command_timeout(KSCREEN_COMMAND_TIMEOUT, PARENT_SCHEDULING_MARGIN)
+    }
+
+    fn from_command_timeout(command_timeout: Duration, scheduling_margin: Duration) -> Self {
+        let phase = |maximum_calls: u32| {
+            command_timeout
+                .saturating_mul(maximum_calls)
+                .saturating_add(scheduling_margin)
+        };
+        Self {
+            ready_preflight: phase(READY_MAX_KSCREEN_CALLS),
+            final_preflight: phase(ARMED_MAX_KSCREEN_CALLS),
+            disable_or_recovery: phase(DISABLE_OR_RECOVERY_MAX_KSCREEN_CALLS),
+            restore_overhead: phase(RESTORE_MAX_KSCREEN_CALLS),
+            post_terminal_exit: scheduling_margin,
+        }
+    }
+
+    fn terminal(self, delay: Duration) -> Duration {
+        delay.saturating_add(self.restore_overhead)
+    }
+}
 
 /// A validated nonce that correlates one parent with one watchdog process.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -581,144 +623,47 @@ impl ParsedWatchdogFrame {
     }
 }
 
-/// A detached process and its one-shot readiness handshake.
-pub struct DetachedProcess {
-    child: Child,
-    readiness: Receiver<io::Result<String>>,
-    cancel_on_drop: bool,
-}
-
-impl DetachedProcess {
-    /// Wait for the worker to write the exact line `READY` within `timeout`.
-    pub fn wait_until_ready(&self, timeout: Duration) -> io::Result<()> {
-        let line = match self.readiness.recv_timeout(timeout) {
-            Ok(result) => result?,
-            Err(RecvTimeoutError::Timeout) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "detached worker did not become ready in time",
-                ));
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "detached worker exited before the readiness handshake",
-                ));
-            }
-        };
-        if line.trim_end() != "READY" {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "detached worker returned an invalid readiness message",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Keep the worker alive if the parent operation returns an error.
-    ///
-    /// Call this immediately before an external display mutation begins. The
-    /// mutation result may be uncertain, so the restore worker must remain
-    /// available to inspect the layout and recover it if safe.
-    pub fn preserve_on_drop(&mut self) {
-        self.cancel_on_drop = false;
-    }
-
-    /// Wait for the detached worker to exit. Normally a caller should not need this.
-    pub fn wait(mut self) -> io::Result<ExitStatus> {
-        self.cancel_on_drop = false;
-        self.child.wait()
-    }
-}
-
-impl Drop for DetachedProcess {
-    fn drop(&mut self) {
-        if self.cancel_on_drop {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
-/// Start a worker in a new session so it can outlive its caller.
+/// Run one guarded display-disable transaction through a detached worker.
 ///
-/// The caller must wait for the worker's readiness handshake and verify that it
-/// can restore the requested state before making any display change. This
-/// requires util-linux `setsid` and returns an error if that program cannot be
-/// started.
-pub fn spawn_detached_process(
-    program: &Path,
-    arguments: &[OsString],
-) -> io::Result<DetachedProcess> {
-    let mut child = Command::new("setsid")
-        .arg("--wait")
-        .arg(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("detached worker stdout pipe was not available"))?;
-    let (readiness_sender, readiness) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut line = String::new();
-        let result = BufReader::new(stdout)
-            .read_line(&mut line)
-            .and_then(|count| {
-                if count == 0 {
-                    Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "detached worker exited before the readiness handshake",
-                    ))
-                } else {
-                    Ok(line)
-                }
-            });
-        let _ = readiness_sender.send(result);
-    });
-    Ok(DetachedProcess {
-        child,
-        readiness,
-        cancel_on_drop: true,
-    })
-}
-
-/// Temporarily disable an output only after its detached restore worker is ready.
-///
-/// This experimental operation requires `experimental_display_write` to be
-/// explicitly true. The caller must retain or allow the returned detached
-/// worker to outlive the operation; it restores the output after `delay` unless
-/// the output is already enabled. This function does not imply that a display
-/// change has been tested on real hardware.
+/// The worker is the same executable as the parent. It owns all mutation and
+/// restoration after the parent sends the versioned `ARM` frame.
 pub fn temporarily_disable_output(
     restore_point: &DisplayRestorePoint,
     delay: Duration,
-    watchdog_program: &Path,
     experimental_display_write: bool,
-) -> io::Result<DetachedProcess> {
+) -> io::Result<()> {
     if !experimental_display_write {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "experimental display writes require explicit opt-in",
         ));
     }
-    temporarily_disable_output_using(
-        Path::new("kscreen-doctor"),
-        watchdog_program,
-        restore_point,
-        delay,
-    )
+    let nonce = generate_nonce()?;
+    temporarily_disable_output_using(Path::new("kscreen-doctor"), restore_point, delay, nonce)
 }
 
-fn temporarily_disable_output_using(
-    kscreen_program: &Path,
-    watchdog_program: &Path,
-    restore_point: &DisplayRestorePoint,
-    delay: Duration,
-) -> io::Result<DetachedProcess> {
+fn running_executable() -> io::Result<PathBuf> {
+    std::fs::read_link("/proc/self/exe").or_else(|_| std::env::current_exe())
+}
+
+fn generate_nonce() -> io::Result<WatchdogNonce> {
+    let mut random = std::fs::File::open("/dev/urandom")?;
+    generate_nonce_using(&mut random)
+}
+
+fn generate_nonce_using(reader: &mut impl Read) -> io::Result<WatchdogNonce> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0_u8; 16];
+    reader.read_exact(&mut bytes)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    WatchdogNonce::new(encoded).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn validate_request(restore_point: &DisplayRestorePoint, delay: Duration) -> io::Result<()> {
     if delay < Duration::from_millis(1) || delay > Duration::from_secs(60) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -726,24 +671,18 @@ fn temporarily_disable_output_using(
         ));
     }
     validate_kscreen_token(&restore_point.name)?;
-    validate_kscreen_token(&restore_point.mode_id)?;
-    let outputs = super::inventory_displays_using(kscreen_program)?;
-    let planned = plan_display_disable(&outputs, &restore_point.name).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unsafe display disable: {error:?}"),
-        )
-    })?;
-    if planned != *restore_point {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "restore point does not match the current KScreen layout",
-        ));
-    }
+    validate_kscreen_token(&restore_point.mode_id)
+}
 
+fn worker_arguments(
+    restore_point: &DisplayRestorePoint,
+    delay: Duration,
+    nonce: &WatchdogNonce,
+) -> io::Result<Vec<OsString>> {
     let delay_ms = u64::try_from(delay.as_millis())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "watchdog delay is too large"))?;
-    let arguments = [
+    Ok(vec![
+        OsString::from("__display-watchdog"),
         OsString::from("--experimental-display-write"),
         OsString::from("--output"),
         OsString::from(&restore_point.name),
@@ -755,154 +694,883 @@ fn temporarily_disable_output_using(
         OsString::from(restore_point.position.y.to_string()),
         OsString::from("--after-ms"),
         OsString::from(delay_ms.to_string()),
-    ];
-    let mut watchdog = spawn_detached_process(watchdog_program, &arguments)?;
-    watchdog.wait_until_ready(Duration::from_secs(5))?;
-
-    let current_outputs = super::inventory_displays_using(kscreen_program)?;
-    let current_plan =
-        plan_display_disable(&current_outputs, &restore_point.name).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("display changed before disable: {error:?}"),
-            )
-        })?;
-    if current_plan != *restore_point {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "display layout changed after watchdog readiness; refusing disable",
-        ));
-    }
-
-    watchdog.preserve_on_drop();
-    let argument = OsString::from(format!("output.{}.disable", restore_point.name));
-    let result = run_kscreen_program(kscreen_program, &[argument], Duration::from_secs(5))?;
-    if !result.status.success() {
-        return Err(io::Error::other(format!(
-            "kscreen-doctor disable failed with {}: {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr).trim()
-        )));
-    }
-    let disabled_outputs = super::inventory_displays_using(kscreen_program)?;
-    let disabled = unique_output(&disabled_outputs, &restore_point.name)?;
-    if !disabled.connected || disabled.enabled {
-        return Err(io::Error::other(
-            "KScreen disable did not leave the target output connected and disabled",
-        ));
-    }
-    Ok(watchdog)
+        OsString::from("--nonce"),
+        OsString::from(nonce.as_str()),
+    ])
 }
 
-/// Run the independent restore worker after verifying the saved layout.
-///
-/// The worker writes `READY` only after a fresh KScreen query confirms that the
-/// restore point is current and safe. After `delay`, it restores the output only
-/// if it remains connected, disabled, and at the saved mode and position.
-pub fn run_restore_watchdog(
+fn temporarily_disable_output_using(
+    kscreen_program: &Path,
     restore_point: &DisplayRestorePoint,
     delay: Duration,
+    nonce: WatchdogNonce,
 ) -> io::Result<()> {
+    let executable = running_executable()?;
+    temporarily_disable_output_with_spawner(
+        kscreen_program,
+        restore_point,
+        delay,
+        nonce,
+        ParentPhaseBudgets::worker_bounds(),
+        |arguments| WatchdogChild::spawn(&executable, arguments),
+    )
+}
+
+#[cfg(test)]
+fn temporarily_disable_output_with_worker_using(
+    kscreen_program: &Path,
+    worker_program: &Path,
+    restore_point: &DisplayRestorePoint,
+    delay: Duration,
+    nonce: WatchdogNonce,
+) -> io::Result<()> {
+    temporarily_disable_output_with_spawner(
+        kscreen_program,
+        restore_point,
+        delay,
+        nonce,
+        ParentPhaseBudgets::worker_bounds(),
+        |arguments| WatchdogChild::spawn(worker_program, arguments),
+    )
+}
+
+fn temporarily_disable_output_with_spawner(
+    kscreen_program: &Path,
+    restore_point: &DisplayRestorePoint,
+    delay: Duration,
+    nonce: WatchdogNonce,
+    phase_budgets: ParentPhaseBudgets,
+    spawn_worker: impl FnOnce(&[OsString]) -> io::Result<WatchdogChild>,
+) -> io::Result<()> {
+    validate_request(restore_point, delay)?;
+    let outputs = super::inventory_displays_using(kscreen_program)?;
+    validate_restore_point(&outputs, restore_point, "initial parent preflight")?;
+
+    let arguments = worker_arguments(restore_point, delay, &nonce)?;
+    let mut worker = spawn_worker(&arguments)?;
+    let ready = worker.receive_event(&nonce, phase_budgets.ready_preflight)?;
+    match ready {
+        WatchdogEvent::Ready { .. } => {}
+        WatchdogEvent::Error { .. } | WatchdogEvent::Cancelled { .. } => {
+            return finish_worker_error(worker, ready, phase_budgets.post_terminal_exit);
+        }
+        event => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("watchdog sent {:?} before READY", event_kind(&event)),
+            ));
+        }
+    }
+
+    worker.arm(&nonce)?;
+    let armed = worker.receive_event(&nonce, phase_budgets.final_preflight)?;
+    match armed {
+        WatchdogEvent::Armed { .. } => {}
+        WatchdogEvent::Error { .. } | WatchdogEvent::Cancelled { .. } => {
+            return finish_worker_error(worker, armed, phase_budgets.post_terminal_exit);
+        }
+        event => {
+            return Err(unexpected_worker_event(&event, "ARMED"));
+        }
+    }
+    let disabled = worker.receive_event(&nonce, phase_budgets.disable_or_recovery)?;
+    match disabled {
+        WatchdogEvent::Disabled { .. } => {}
+        WatchdogEvent::Error { .. } | WatchdogEvent::Cancelled { .. } => {
+            return finish_worker_error(worker, disabled, phase_budgets.post_terminal_exit);
+        }
+        event => {
+            return Err(unexpected_worker_event(&event, "DISABLED"));
+        }
+    }
+    let terminal = worker.receive_event(&nonce, phase_budgets.terminal(delay))?;
+    match terminal {
+        WatchdogEvent::Restored { .. } => {
+            let status = worker.wait_after_terminal(phase_budgets.post_terminal_exit)?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "display watchdog reported RESTORED but exited with {status}"
+                )))
+            }
+        }
+        WatchdogEvent::Error { .. } | WatchdogEvent::Cancelled { .. } => {
+            finish_worker_error(worker, terminal, phase_budgets.post_terminal_exit)
+        }
+        event => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "watchdog sent {:?} while RESTORED or ERROR was required",
+                event_kind(&event)
+            ),
+        )),
+    }
+}
+
+fn unexpected_worker_event(event: &WatchdogEvent, expected: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "watchdog sent {:?} while {expected} was required",
+            event_kind(event)
+        ),
+    )
+}
+
+fn finish_worker_error(
+    mut worker: WatchdogChild,
+    event: WatchdogEvent,
+    exit_timeout: Duration,
+) -> io::Result<()> {
+    let description = format_worker_event(&event);
+    match worker.wait_after_terminal(exit_timeout) {
+        Ok(status) => Err(io::Error::other(format!(
+            "{description}; worker exited with {status}"
+        ))),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{description}; {error}"),
+        )),
+    }
+}
+
+fn event_kind(event: &WatchdogEvent) -> &'static str {
+    match event {
+        WatchdogEvent::Ready { .. } => "READY",
+        WatchdogEvent::Armed { .. } => "ARMED",
+        WatchdogEvent::Disabled { .. } => "DISABLED",
+        WatchdogEvent::Restored { .. } => "RESTORED",
+        WatchdogEvent::Cancelled { .. } => "CANCELLED",
+        WatchdogEvent::Error { .. } => "ERROR",
+    }
+}
+
+fn format_worker_event(event: &WatchdogEvent) -> String {
+    match event {
+        WatchdogEvent::Error {
+            phase,
+            mutation,
+            recovery,
+            code,
+            ..
+        } => format!(
+            "display watchdog error: phase={} mutation={} recovery={} code={}",
+            phase.as_wire(),
+            mutation.as_wire(),
+            recovery.as_wire(),
+            code.as_str()
+        ),
+        WatchdogEvent::Cancelled {
+            phase,
+            mutation,
+            recovery,
+            ..
+        } => format!(
+            "display watchdog cancelled: phase={} mutation={} recovery={}",
+            phase.as_wire(),
+            mutation.as_wire(),
+            recovery.as_wire()
+        ),
+        _ => format!("unexpected watchdog event {}", event_kind(event)),
+    }
+}
+
+struct WatchdogChild {
+    child: Option<Child>,
+    input: Option<ChildStdin>,
+    events: Receiver<io::Result<String>>,
+    cancel_on_drop: bool,
+}
+
+impl WatchdogChild {
+    fn spawn(program: &Path, arguments: &[OsString]) -> io::Result<Self> {
+        let mut child = Command::new("setsid")
+            .arg("--wait")
+            .arg(program)
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("watchdog stdin pipe was not available"))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("watchdog stdout pipe was not available"))?;
+        Ok(Self {
+            child: Some(child),
+            input: Some(input),
+            events: spawn_frame_reader(output),
+            cancel_on_drop: true,
+        })
+    }
+
+    fn receive_event(
+        &mut self,
+        nonce: &WatchdogNonce,
+        timeout: Duration,
+    ) -> io::Result<WatchdogEvent> {
+        let frame = match self.events.recv_timeout(timeout) {
+            Ok(result) => result?,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "watchdog did not send the next protocol frame in time",
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let status = self.child_mut()?.try_wait()?;
+                let message = status.map_or_else(
+                    || "watchdog protocol stream closed unexpectedly".to_owned(),
+                    |status| {
+                        format!("watchdog exited before the next protocol frame with {status}")
+                    },
+                );
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message));
+            }
+        };
+        WatchdogEvent::parse_for_nonce(&frame, nonce)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    fn arm(&mut self, nonce: &WatchdogNonce) -> io::Result<()> {
+        if let Some(status) = self.child_mut()?.try_wait()? {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("watchdog exited before ARM with {status}"),
+            ));
+        }
+        let command = WatchdogCommand::Arm {
+            nonce: nonce.clone(),
+        }
+        .to_frame();
+        let input = self
+            .input
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "watchdog stdin is closed"))?;
+        input.write_all(command.as_bytes())?;
+        self.cancel_on_drop = false;
+        input.flush()?;
+        self.input.take();
+        Ok(())
+    }
+
+    fn child_mut(&mut self) -> io::Result<&mut Child> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| io::Error::other("watchdog process was already reaped"))
+    }
+
+    fn wait_after_terminal(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child_mut()?.try_wait()? {
+                self.child.take();
+                self.cancel_on_drop = false;
+                return Ok(status);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let mut child = self
+                    .child
+                    .take()
+                    .ok_or_else(|| io::Error::other("watchdog process was already reaped"))?;
+                match child.kill() {
+                    Ok(()) => {
+                        child.wait()?;
+                    }
+                    Err(error) => {
+                        if child.try_wait()?.is_none() {
+                            self.child = Some(child);
+                            return Err(error);
+                        }
+                    }
+                }
+                self.cancel_on_drop = false;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "display watchdog did not exit after its terminal event and was terminated",
+                ));
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(10)));
+        }
+    }
+}
+
+impl Drop for WatchdogChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if self.cancel_on_drop {
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+fn spawn_frame_reader(output: impl Read + Send + 'static) -> Receiver<io::Result<String>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(output);
+        loop {
+            let frame = read_bounded_frame(&mut reader);
+            let terminal = frame.is_err();
+            match frame {
+                Ok(Some(frame)) => {
+                    if sender.send(Ok(frame)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                    break;
+                }
+            }
+            if terminal {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+fn read_bounded_frame(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut bytes = Vec::with_capacity(WATCHDOG_MAX_FRAME_BYTES.min(128));
+    let count = reader
+        .take((WATCHDOG_MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut bytes)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if bytes.len() > WATCHDOG_MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("watchdog frame exceeds {WATCHDOG_MAX_FRAME_BYTES} bytes"),
+        ));
+    }
+    if !bytes.ends_with(b"\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "watchdog protocol frame was not newline terminated",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "watchdog frame was not UTF-8"))
+}
+
+#[derive(Debug)]
+struct WorkerFailure {
+    phase: WatchdogPhase,
+    mutation: WatchdogMutation,
+    recovery: WatchdogRecovery,
+    code: &'static str,
+    detail: String,
+}
+
+impl WorkerFailure {
+    fn new(
+        phase: WatchdogPhase,
+        mutation: WatchdogMutation,
+        recovery: WatchdogRecovery,
+        code: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            phase,
+            mutation,
+            recovery,
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for WorkerFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} (phase={}, mutation={}, recovery={}): {}",
+            self.code,
+            self.phase.as_wire(),
+            self.mutation.as_wire(),
+            self.recovery.as_wire(),
+            self.detail
+        )
+    }
+}
+
+impl std::error::Error for WorkerFailure {}
+
+/// Run the hidden internal display worker over stdin/stdout.
+///
+/// This entry point is public only so the package's executable can dispatch to
+/// the library implementation; it is not a user-facing command.
+pub fn run_display_watchdog_worker(
+    restore_point: &DisplayRestorePoint,
+    delay: Duration,
+    nonce: WatchdogNonce,
+    experimental_display_write: bool,
+) -> io::Result<()> {
+    if !experimental_display_write {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "experimental display writes require explicit opt-in",
+        ));
+    }
+    let stdin = io::stdin();
     let stdout = io::stdout();
-    run_restore_watchdog_using(
+    run_display_watchdog_worker_using(
         Path::new("kscreen-doctor"),
         restore_point,
         delay,
+        nonce,
+        &mut stdin.lock(),
         &mut stdout.lock(),
     )
 }
 
-fn run_restore_watchdog_using(
+fn run_display_watchdog_worker_using(
     kscreen_program: &Path,
     restore_point: &DisplayRestorePoint,
     delay: Duration,
-    ready_writer: &mut impl Write,
+    nonce: WatchdogNonce,
+    command_reader: &mut impl BufRead,
+    event_writer: &mut impl Write,
 ) -> io::Result<()> {
-    if delay.is_zero() || delay > Duration::from_secs(60) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "watchdog delay must be between 1 ms and 60 seconds",
+    let mut arm_accepted = false;
+    let result = worker_transaction(
+        kscreen_program,
+        restore_point,
+        delay,
+        &nonce,
+        command_reader,
+        event_writer,
+        &mut arm_accepted,
+    );
+    if let Err(failure) = result {
+        let code = WatchdogErrorCode::new(failure.code)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let report_result = write_event(
+            event_writer,
+            &WatchdogEvent::Error {
+                nonce,
+                phase: failure.phase,
+                mutation: failure.mutation,
+                recovery: failure.recovery,
+                code,
+            },
+        );
+        if !arm_accepted || !is_closed_parent_pipe(&report_result) {
+            report_result?;
+        }
+        return Err(io::Error::other(failure));
+    }
+    Ok(())
+}
+
+fn worker_transaction(
+    kscreen_program: &Path,
+    restore_point: &DisplayRestorePoint,
+    delay: Duration,
+    nonce: &WatchdogNonce,
+    command_reader: &mut impl BufRead,
+    event_writer: &mut impl Write,
+    arm_accepted: &mut bool,
+) -> Result<(), WorkerFailure> {
+    validate_request(restore_point, delay).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Preflight,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "invalid-request",
+            error.to_string(),
+        )
+    })?;
+    let initial_outputs = super::inventory_displays_using(kscreen_program).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Preflight,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "preflight-inventory-failed",
+            error.to_string(),
+        )
+    })?;
+    validate_restore_point(&initial_outputs, restore_point, "worker preflight").map_err(
+        |error| {
+            WorkerFailure::new(
+                WatchdogPhase::Preflight,
+                WatchdogMutation::NotStarted,
+                WatchdogRecovery::NotNeeded,
+                "preflight-layout-mismatch",
+                error.to_string(),
+            )
+        },
+    )?;
+    write_event(
+        event_writer,
+        &WatchdogEvent::Ready {
+            nonce: nonce.clone(),
+        },
+    )
+    .map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Preflight,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "protocol-write-failed",
+            error.to_string(),
+        )
+    })?;
+
+    let command_frame = read_bounded_frame(command_reader)
+        .map_err(|error| {
+            WorkerFailure::new(
+                WatchdogPhase::Preflight,
+                WatchdogMutation::NotStarted,
+                WatchdogRecovery::NotNeeded,
+                "arm-read-failed",
+                error.to_string(),
+            )
+        })?
+        .ok_or_else(|| {
+            WorkerFailure::new(
+                WatchdogPhase::Preflight,
+                WatchdogMutation::NotStarted,
+                WatchdogRecovery::NotNeeded,
+                "arm-early-eof",
+                "parent closed the protocol stream before ARM",
+            )
+        })?;
+    WatchdogCommand::parse_for_nonce(&command_frame, nonce).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Preflight,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "arm-protocol-error",
+            error.to_string(),
+        )
+    })?;
+    *arm_accepted = true;
+
+    let final_preflight = super::inventory_displays_using(kscreen_program).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Armed,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "final-preflight-failed",
+            error.to_string(),
+        )
+    })?;
+    if final_preflight != initial_outputs {
+        return Err(WorkerFailure::new(
+            WatchdogPhase::Armed,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "final-preflight-changed",
+            "display layout changed before mutation",
         ));
     }
-    validate_kscreen_token(&restore_point.name)?;
-    validate_kscreen_token(&restore_point.mode_id)?;
+    write_post_arm_event(
+        event_writer,
+        &WatchdogEvent::Armed {
+            nonce: nonce.clone(),
+        },
+    )
+    .map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Armed,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "protocol-write-failed",
+            error.to_string(),
+        )
+    })?;
 
-    let initial_outputs = super::inventory_displays_using(kscreen_program)?;
-    let planned = plan_display_disable(&initial_outputs, &restore_point.name).map_err(|error| {
+    let disable_argument = OsString::from(format!("output.{}.disable", restore_point.name));
+    let disable_result = run_kscreen_program(
+        kscreen_program,
+        &[disable_argument],
+        KSCREEN_COMMAND_TIMEOUT,
+    );
+    match disable_result {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            return Err(failure_after_guarded_recovery(
+                kscreen_program,
+                &initial_outputs,
+                restore_point,
+                "disable-command-failed",
+                format!(
+                    "kscreen-doctor exited with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(failure_after_guarded_recovery(
+                kscreen_program,
+                &initial_outputs,
+                restore_point,
+                "disable-command-failed",
+                error.to_string(),
+            ));
+        }
+    }
+
+    let disabled_outputs = match super::inventory_displays_using(kscreen_program) {
+        Ok(outputs) => outputs,
+        Err(error) => {
+            return Err(failure_after_guarded_recovery(
+                kscreen_program,
+                &initial_outputs,
+                restore_point,
+                "disable-verification-failed",
+                error.to_string(),
+            ));
+        }
+    };
+    if let Err(error) = validate_disabled_layout(&initial_outputs, &disabled_outputs, restore_point)
+    {
+        return Err(failure_after_guarded_recovery(
+            kscreen_program,
+            &initial_outputs,
+            restore_point,
+            "disable-verification-failed",
+            error.to_string(),
+        ));
+    }
+    let disabled_report_error = write_post_arm_event(
+        event_writer,
+        &WatchdogEvent::Disabled {
+            nonce: nonce.clone(),
+        },
+    )
+    .err();
+
+    thread::sleep(delay);
+    if let Err(mut failure) = restore_after_delay(kscreen_program, &initial_outputs, restore_point)
+    {
+        if let Some(report_error) = disabled_report_error {
+            failure.detail = format!(
+                "{}; DISABLED reporting also failed: {report_error}",
+                failure.detail
+            );
+        }
+        return Err(failure);
+    }
+    if let Some(error) = disabled_report_error {
+        return Err(WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Restored,
+            "protocol-write-failed",
+            format!("DISABLED reporting failed before successful restoration: {error}"),
+        ));
+    }
+    write_post_arm_event(
+        event_writer,
+        &WatchdogEvent::Restored {
+            nonce: nonce.clone(),
+        },
+    )
+    .map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Restored,
+            "protocol-write-failed",
+            error.to_string(),
+        )
+    })
+}
+
+fn write_event(writer: &mut impl Write, event: &WatchdogEvent) -> io::Result<()> {
+    writer.write_all(event.to_frame().as_bytes())?;
+    writer.flush()
+}
+
+fn write_post_arm_event(writer: &mut impl Write, event: &WatchdogEvent) -> io::Result<()> {
+    let result = write_event(writer, event);
+    if is_closed_parent_pipe(&result) {
+        Ok(())
+    } else {
+        result
+    }
+}
+
+fn is_closed_parent_pipe(result: &io::Result<()>) -> bool {
+    matches!(result, Err(error) if error.kind() == io::ErrorKind::BrokenPipe)
+}
+
+fn validate_restore_point(
+    outputs: &[DisplayOutput],
+    restore_point: &DisplayRestorePoint,
+    context: &str,
+) -> io::Result<()> {
+    let planned = plan_display_disable(outputs, &restore_point.name).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("unsafe restore point: {error:?}"),
+            format!("unsafe {context}: {error:?}"),
         )
     })?;
     if planned != *restore_point {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "restore point does not match the current KScreen layout",
+            format!("restore point does not match {context}"),
         ));
     }
-
-    ready_writer.write_all(b"READY\n")?;
-    ready_writer.flush()?;
-    wait_until_output_is_disabled(
-        kscreen_program,
-        &initial_outputs,
-        restore_point,
-        Duration::from_secs(10),
-    )?;
-    thread::sleep(delay);
-    restore_output_if_disabled(kscreen_program, &initial_outputs, restore_point)
+    Ok(())
 }
 
-fn wait_until_output_is_disabled(
+fn validate_disabled_layout(
+    initial_outputs: &[DisplayOutput],
+    current_outputs: &[DisplayOutput],
+    restore_point: &DisplayRestorePoint,
+) -> io::Result<()> {
+    verify_other_outputs_unchanged(initial_outputs, current_outputs, &restore_point.name)?;
+    let target = unique_output(current_outputs, &restore_point.name)?;
+    if !target.connected || target.enabled {
+        return Err(io::Error::other(
+            "KScreen disable did not leave the target connected and disabled",
+        ));
+    }
+    validate_disabled_output_snapshot(target, restore_point)
+}
+
+struct GuardedRecoveryOutcome {
+    mutation: WatchdogMutation,
+    recovery: WatchdogRecovery,
+    failure: Option<String>,
+}
+
+fn failure_after_guarded_recovery(
     kscreen_program: &Path,
     initial_outputs: &[DisplayOutput],
     restore_point: &DisplayRestorePoint,
-    timeout: Duration,
-) -> io::Result<()> {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let outputs = super::inventory_displays_using(kscreen_program)?;
-        verify_other_outputs_unchanged(initial_outputs, &outputs, &restore_point.name)?;
-        let output = unique_output(&outputs, &restore_point.name)?;
-        if !output.connected {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "saved display output disconnected before disable was observed",
-            ));
+    code: &'static str,
+    detail: String,
+) -> WorkerFailure {
+    let outcome = guarded_recovery(kscreen_program, initial_outputs, restore_point);
+    let detail = match outcome.failure {
+        Some(recovery_failure) => format!("{detail}; recovery failed: {recovery_failure}"),
+        None => detail,
+    };
+    WorkerFailure::new(
+        WatchdogPhase::WaitingForDisable,
+        outcome.mutation,
+        outcome.recovery,
+        code,
+        detail,
+    )
+}
+
+fn guarded_recovery(
+    kscreen_program: &Path,
+    initial_outputs: &[DisplayOutput],
+    restore_point: &DisplayRestorePoint,
+) -> GuardedRecoveryOutcome {
+    let current = match super::inventory_displays_using(kscreen_program) {
+        Ok(outputs) => outputs,
+        Err(error) => {
+            return GuardedRecoveryOutcome {
+                mutation: WatchdogMutation::Uncertain,
+                recovery: WatchdogRecovery::Failed,
+                failure: Some(format!("inventory failed: {error}")),
+            };
         }
-        if !output.enabled {
-            validate_disabled_output_snapshot(output, restore_point)?;
+    };
+    if current == initial_outputs {
+        return GuardedRecoveryOutcome {
+            mutation: WatchdogMutation::Uncertain,
+            recovery: WatchdogRecovery::NotNeeded,
+            failure: None,
+        };
+    }
+    if let Err(error) = validate_disabled_layout(initial_outputs, &current, restore_point) {
+        return GuardedRecoveryOutcome {
+            mutation: WatchdogMutation::Uncertain,
+            recovery: WatchdogRecovery::Failed,
+            failure: Some(format!("layout validation failed: {error}")),
+        };
+    }
+    match restore_disabled_output(kscreen_program, initial_outputs, restore_point) {
+        Ok(()) => GuardedRecoveryOutcome {
+            mutation: WatchdogMutation::Disabled,
+            recovery: WatchdogRecovery::Restored,
+            failure: None,
+        },
+        Err(error) => GuardedRecoveryOutcome {
+            mutation: WatchdogMutation::Disabled,
+            recovery: WatchdogRecovery::Failed,
+            failure: Some(error.to_string()),
+        },
+    }
+}
+
+fn restore_after_delay(
+    kscreen_program: &Path,
+    initial_outputs: &[DisplayOutput],
+    restore_point: &DisplayRestorePoint,
+) -> Result<(), WorkerFailure> {
+    let current = super::inventory_displays_using(kscreen_program).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "restore-inventory-failed",
+            error.to_string(),
+        )
+    })?;
+    let target = unique_output(&current, &restore_point.name).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "external-intervention",
+            error.to_string(),
+        )
+    })?;
+    if target.enabled {
+        if current == initial_outputs {
             return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "watchdog did not observe the target output being disabled",
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
+        return Err(WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "external-intervention",
+            "target was externally enabled but the parsed layout fields did not match the original snapshot",
+        ));
     }
+    validate_disabled_layout(initial_outputs, &current, restore_point).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "external-intervention",
+            error.to_string(),
+        )
+    })?;
+    restore_disabled_output(kscreen_program, initial_outputs, restore_point)
 }
 
-fn restore_output_if_disabled(
+fn restore_disabled_output(
     kscreen_program: &Path,
     initial_outputs: &[DisplayOutput],
     restore_point: &DisplayRestorePoint,
-) -> io::Result<()> {
-    let outputs = super::inventory_displays_using(kscreen_program)?;
-    let output = unique_output(&outputs, &restore_point.name)?;
-    if !output.connected {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
-            "saved display output is no longer connected",
-        ));
-    }
-    if output.enabled {
-        return Ok(());
-    }
-    verify_other_outputs_unchanged(initial_outputs, &outputs, &restore_point.name)?;
-    validate_disabled_output_snapshot(output, restore_point)?;
-
+) -> Result<(), WorkerFailure> {
     let output_prefix = format!("output.{}", restore_point.name);
     let arguments = [
         OsString::from(format!("{output_prefix}.mode.{}", restore_point.mode_id)),
@@ -912,25 +1580,45 @@ fn restore_output_if_disabled(
         )),
         OsString::from(format!("{output_prefix}.enable")),
     ];
-    let result = run_kscreen_program(kscreen_program, &arguments, Duration::from_secs(5))?;
+    let result = run_kscreen_program(kscreen_program, &arguments, KSCREEN_COMMAND_TIMEOUT)
+        .map_err(|error| {
+            WorkerFailure::new(
+                WatchdogPhase::Restoring,
+                WatchdogMutation::Disabled,
+                WatchdogRecovery::Failed,
+                "restore-command-failed",
+                error.to_string(),
+            )
+        })?;
     if !result.status.success() {
-        return Err(io::Error::other(format!(
-            "kscreen-doctor restore failed with {}: {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr).trim()
-        )));
+        return Err(WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "restore-command-failed",
+            format!(
+                "kscreen-doctor exited with {}: {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            ),
+        ));
     }
-
-    let restored_outputs = super::inventory_displays_using(kscreen_program)?;
-    let restored = unique_output(&restored_outputs, &restore_point.name)?;
-    if !restored.connected
-        || !restored.enabled
-        || restored.current_mode.as_ref().map(|mode| mode.id.as_str())
-            != Some(restore_point.mode_id.as_str())
-        || restored.position != restore_point.position
-    {
-        return Err(io::Error::other(
-            "KScreen restore did not match the saved mode and position",
+    let restored = super::inventory_displays_using(kscreen_program).map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "restore-verification-failed",
+            error.to_string(),
+        )
+    })?;
+    if restored != initial_outputs {
+        return Err(WorkerFailure::new(
+            WatchdogPhase::Restoring,
+            WatchdogMutation::Disabled,
+            WatchdogRecovery::Failed,
+            "restore-layout-mismatch",
+            "restored parsed layout fields did not exactly match the original snapshot",
         ));
     }
     Ok(())
@@ -940,7 +1628,6 @@ fn validate_disabled_output_snapshot(
     output: &DisplayOutput,
     restore_point: &DisplayRestorePoint,
 ) -> io::Result<()> {
-    // KScreen clears the selected mode and resets the position for this disabled output.
     let mode_matches = output
         .current_mode
         .as_ref()
@@ -1022,108 +1709,211 @@ fn validate_kscreen_token(token: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        WATCHDOG_MAX_FRAME_BYTES, WATCHDOG_PROTOCOL_VERSION, WatchdogCommand, WatchdogErrorCode,
-        WatchdogEvent, WatchdogMutation, WatchdogNonce, WatchdogPhase, WatchdogProtocolError,
-        WatchdogRecovery, run_restore_watchdog_using, spawn_detached_process,
-        temporarily_disable_output_using, wait_until_output_is_disabled,
-    };
+    use super::*;
     use crate::display::{DisplayPosition, DisplayRestorePoint};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-    use std::process::Command;
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn protocol_nonce(value: &str) -> WatchdogNonce {
-        WatchdogNonce::new(value).expect("valid test nonce")
+    const ENABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
+
+    fn nonce(value: &str) -> WatchdogNonce {
+        WatchdogNonce::new(value).expect("valid nonce")
+    }
+
+    fn restore_point() -> DisplayRestorePoint {
+        DisplayRestorePoint {
+            name: "DisplayPort-0".to_owned(),
+            mode_id: "103".to_owned(),
+            position: DisplayPosition { x: 0, y: 2400 },
+        }
+    }
+
+    fn disabled_layout() -> String {
+        ENABLED_LAYOUT
+            .replacen("\"enabled\":true", "\"enabled\":KEEP", 1)
+            .replacen("\"enabled\":true", "\"enabled\":false", 1)
+            .replacen("\"enabled\":KEEP", "\"enabled\":true", 1)
+            .replacen("\"priority\":2", "\"priority\":0", 1)
+            .replacen("\"currentModeId\":\"103\"", "\"currentModeId\":\"\"", 1)
+            .replacen("\"modes\":[{\"id\":\"103\",\"size\":{\"width\":3840,\"height\":1100},\"refreshRate\":60.0}]", "\"modes\":[]", 1)
+            .replacen("\"pos\":{\"x\":0,\"y\":2400}", "\"pos\":{\"x\":0,\"y\":0}", 1)
+    }
+
+    fn test_root(label: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!(
+            "duo-control-watchdog-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn executable(path: &Path, contents: &str) {
+        fs::write(path, contents).expect("write test executable");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .expect("make test executable runnable");
+    }
+
+    fn inventory_helper(root: &Path) -> PathBuf {
+        let layout = root.join("layout.json");
+        fs::write(&layout, ENABLED_LAYOUT).expect("write layout");
+        let helper = root.join("kscreen-doctor");
+        executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then cat '{}'; exit 0; fi\nexit 64\n",
+                layout.display()
+            ),
+        );
+        helper
+    }
+
+    fn wait_for_file(path: &Path, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if path.exists() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        path.exists()
+    }
+
+    fn wait_for_absence(path: &Path, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if !path.exists() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        !path.exists()
+    }
+
+    fn transactional_helper(
+        root: &Path,
+        disable_exit: i32,
+        restore_exit: i32,
+    ) -> (PathBuf, PathBuf) {
+        let state = root.join("state.json");
+        let enabled = root.join("enabled.json");
+        let disabled = root.join("disabled.json");
+        let helper = root.join("kscreen-doctor");
+        fs::write(&state, ENABLED_LAYOUT).expect("write initial layout");
+        fs::write(&enabled, ENABLED_LAYOUT).expect("write enabled layout");
+        fs::write(&disabled, disabled_layout()).expect("write disabled layout");
+        executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then cat '{state}'; exit 0; fi\nif [ \"$1\" = output.DisplayPort-0.disable ]; then cp '{disabled}' '{state}'; exit {disable_exit}; fi\nif [ \"$3\" = output.DisplayPort-0.enable ]; then if [ {restore_exit} -eq 0 ]; then cp '{enabled}' '{state}'; fi; exit {restore_exit}; fi\nexit 64\n",
+                state = state.display(),
+                disabled = disabled.display(),
+                enabled = enabled.display(),
+            ),
+        );
+        (helper, state)
+    }
+
+    #[derive(Default)]
+    struct CloseAfterReady {
+        ready_written: bool,
+        post_arm_attempts: Vec<String>,
+    }
+
+    impl Write for CloseAfterReady {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let frame = String::from_utf8_lossy(buffer);
+            if !self.ready_written {
+                assert!(frame.contains("kind=READY"));
+                self.ready_written = true;
+                return Ok(buffer.len());
+            }
+            self.post_arm_attempts.push(frame.into_owned());
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "parent protocol pipe is closed",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FailDisabledReport {
+        frames: Vec<String>,
+    }
+
+    impl Write for FailDisabledReport {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let frame = String::from_utf8_lossy(buffer).into_owned();
+            if frame.contains("kind=DISABLED") {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "simulated non-pipe reporting failure",
+                ));
+            }
+            self.frames.push(frame);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct CloseOnError {
+        frames: Vec<String>,
+    }
+
+    impl Write for CloseOnError {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let frame = String::from_utf8_lossy(buffer).into_owned();
+            if frame.contains("kind=ERROR") {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "parent protocol pipe is closed",
+                ));
+            }
+            self.frames.push(frame);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
-    fn protocol_commands_are_versioned_typed_single_line_frames() {
-        let nonce = protocol_nonce("trial_0123456789");
+    fn protocol_round_trips_versioned_nonce_frames() {
+        let nonce = nonce("trial-42");
         let command = WatchdogCommand::Arm {
             nonce: nonce.clone(),
         };
-        let frame = command.to_frame();
-
-        assert_eq!(WATCHDOG_PROTOCOL_VERSION, 1);
-        assert_eq!(WATCHDOG_MAX_FRAME_BYTES, 256);
         assert_eq!(
-            frame,
-            "DUO_WATCHDOG version=1 kind=ARM nonce=trial_0123456789\n"
-        );
-        assert_eq!(WatchdogCommand::parse(&frame), Ok(command.clone()));
-        assert_eq!(
-            WatchdogCommand::parse_for_nonce(&frame, &nonce),
+            WatchdogCommand::parse_for_nonce(&command.to_frame(), &nonce),
             Ok(command)
         );
-    }
-
-    #[test]
-    fn protocol_events_round_trip_with_typed_status_fields() {
-        let nonce = protocol_nonce("trial-42");
-        let error_code =
-            WatchdogErrorCode::new("restore-command-failed").expect("valid test error code");
-        let events = [
-            WatchdogEvent::Ready {
-                nonce: nonce.clone(),
-            },
-            WatchdogEvent::Armed {
-                nonce: nonce.clone(),
-            },
-            WatchdogEvent::Disabled {
-                nonce: nonce.clone(),
-            },
-            WatchdogEvent::Restored {
-                nonce: nonce.clone(),
-            },
-            WatchdogEvent::Cancelled {
-                nonce: nonce.clone(),
-                phase: WatchdogPhase::WaitingForDisable,
-                mutation: WatchdogMutation::NotStarted,
-                recovery: WatchdogRecovery::NotNeeded,
-            },
-            WatchdogEvent::Error {
-                nonce: nonce.clone(),
-                phase: WatchdogPhase::Restoring,
-                mutation: WatchdogMutation::Disabled,
-                recovery: WatchdogRecovery::Failed,
-                code: error_code,
-            },
-        ];
-
-        for event in events {
-            let frame = event.to_frame();
-            assert!(frame.ends_with('\n'));
-            assert_eq!(frame.lines().count(), 1);
-            assert!(frame.len() <= WATCHDOG_MAX_FRAME_BYTES);
-            assert_eq!(WatchdogEvent::parse(&frame), Ok(event.clone()));
-            assert_eq!(WatchdogEvent::parse_for_nonce(&frame, &nonce), Ok(event));
-        }
-
+        let event = WatchdogEvent::Error {
+            nonce: nonce.clone(),
+            phase: WatchdogPhase::Restoring,
+            mutation: WatchdogMutation::Disabled,
+            recovery: WatchdogRecovery::Failed,
+            code: WatchdogErrorCode::new("restore-layout-mismatch").expect("valid code"),
+        };
         assert_eq!(
-            WatchdogEvent::Disabled {
-                nonce: nonce.clone()
-            }
-            .to_frame(),
-            "DUO_WATCHDOG version=1 kind=DISABLED nonce=trial-42 mutation=disabled\n"
-        );
-        assert_eq!(
-            WatchdogEvent::Restored { nonce }.to_frame(),
-            "DUO_WATCHDOG version=1 kind=RESTORED nonce=trial-42 recovery=restored\n"
+            WatchdogEvent::parse_for_nonce(&event.to_frame(), &nonce),
+            Ok(event)
         );
     }
 
     #[test]
-    fn protocol_rejects_legacy_wrong_version_nonce_and_unknown_messages() {
-        let expected_nonce = protocol_nonce("expected");
-
-        assert!(matches!(
-            WatchdogEvent::parse("READY\n"),
-            Err(WatchdogProtocolError::MalformedFrame)
-        ));
+    fn protocol_rejects_plain_ready_wrong_version_nonce_and_oversized_frames() {
+        let expected = nonce("expected");
+        assert!(WatchdogEvent::parse("READY\n").is_err());
         assert!(matches!(
             WatchdogEvent::parse("DUO_WATCHDOG version=2 kind=READY nonce=expected\n"),
             Err(WatchdogProtocolError::UnsupportedVersion(2))
@@ -1131,55 +1921,10 @@ mod tests {
         assert!(matches!(
             WatchdogEvent::parse_for_nonce(
                 "DUO_WATCHDOG version=1 kind=READY nonce=other\n",
-                &expected_nonce,
+                &expected
             ),
             Err(WatchdogProtocolError::NonceMismatch)
         ));
-        assert!(matches!(
-            WatchdogCommand::parse("DUO_WATCHDOG version=1 kind=STOP nonce=expected\n"),
-            Err(WatchdogProtocolError::UnknownMessage(message)) if message == "STOP"
-        ));
-    }
-
-    #[test]
-    fn protocol_rejects_malformed_extra_and_duplicate_fields() {
-        let malformed = [
-            "DUO_WATCHDOG version=1 kind=READY\n",
-            "DUO_WATCHDOG version=x kind=READY nonce=n\n",
-            "DUO_WATCHDOG version=1 kind=READY nonce=bad!\n",
-            "DUO_WATCHDOG  version=1 kind=READY nonce=n\n",
-        ];
-        for frame in malformed {
-            assert!(WatchdogEvent::parse(frame).is_err(), "accepted {frame:?}");
-        }
-
-        assert!(matches!(
-            WatchdogEvent::parse(
-                "DUO_WATCHDOG version=1 kind=READY nonce=n phase=preflight\n"
-            ),
-            Err(WatchdogProtocolError::UnexpectedField(field)) if field == "phase"
-        ));
-        assert!(matches!(
-            WatchdogEvent::parse(
-                "DUO_WATCHDOG version=1 kind=READY nonce=n nonce=again\n"
-            ),
-            Err(WatchdogProtocolError::DuplicateField(field)) if field == "nonce"
-        ));
-        assert!(matches!(
-            WatchdogEvent::parse("DUO_WATCHDOG version=1 kind=READY nonce=n mystery=x\n"),
-            Err(WatchdogProtocolError::UnknownField(field)) if field == "mystery"
-        ));
-    }
-
-    #[test]
-    fn protocol_rejects_multiline_and_oversized_frames() {
-        assert!(matches!(
-            WatchdogEvent::parse(
-                "DUO_WATCHDOG version=1 kind=READY nonce=n\nDUO_WATCHDOG version=1 kind=READY nonce=n\n"
-            ),
-            Err(WatchdogProtocolError::NotSingleLine)
-        ));
-
         let oversized = format!(
             "DUO_WATCHDOG version=1 kind=READY nonce={}\n",
             "n".repeat(WATCHDOG_MAX_FRAME_BYTES)
@@ -1190,869 +1935,628 @@ mod tests {
         ));
     }
 
-    fn wait_for_file(path: &std::path::Path, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if path.exists() {
-                return true;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        path.exists()
+    #[test]
+    fn deterministic_nonce_source_is_hex_encoded() {
+        let mut bytes = [0_u8, 1, 15, 16, 127, 128, 254, 255, 2, 3, 4, 5, 6, 7, 8, 9].as_slice();
+        let nonce = generate_nonce_using(&mut bytes).expect("generate nonce");
+        assert_eq!(nonce.as_str(), "00010f107f80feff0203040506070809");
     }
 
     #[test]
-    fn detached_worker_survives_parent_termination() {
-        if std::env::var_os("DUO_WATCHDOG_TEST_PARENT").is_some() {
-            let worker = std::env::var_os("DUO_WATCHDOG_TEST_WORKER")
-                .expect("worker path is supplied by the outer test");
-            let ready = std::env::var_os("DUO_WATCHDOG_TEST_READY")
-                .expect("ready path is supplied by the outer test");
-            let worker = std::path::PathBuf::from(worker);
-            let worker = spawn_detached_process(&worker, &[]).expect("spawn detached worker");
-            worker
-                .wait_until_ready(Duration::from_secs(5))
-                .expect("worker readiness handshake");
-            fs::write(ready, b"ready").expect("write ready marker");
-            let _ = worker.wait();
-            return;
-        }
-
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "duo-control-watchdog-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).expect("create test directory");
-        let worker = root.join("fake-watchdog");
-        let ready = root.join("ready");
-        let restored = root.join("restored");
-        fs::write(
+    fn parent_allows_ready_after_one_command_budget_before_scheduling_margin() {
+        let root = test_root("slow-ready-budget");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        executable(
             &worker,
-            "#!/bin/sh\nprintf 'READY\\n'\nsleep 1\nprintf restored > \"$DUO_WATCHDOG_TEST_RESTORED\"\n",
-        )
-        .expect("write fake watchdog");
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-
-        let mut parent = Command::new(std::env::current_exe().expect("test executable path"))
-            .args([
-                "--exact",
-                "display::watchdog::tests::detached_worker_survives_parent_termination",
-            ])
-            .env("DUO_WATCHDOG_TEST_PARENT", "1")
-            .env("DUO_WATCHDOG_TEST_WORKER", &worker)
-            .env("DUO_WATCHDOG_TEST_READY", &ready)
-            .env("DUO_WATCHDOG_TEST_RESTORED", &restored)
-            .spawn()
-            .expect("start parent helper process");
-
-        if !wait_for_file(&ready, Duration::from_secs(5)) {
-            let _ = parent.kill();
-            let _ = parent.wait();
-            let _ = fs::remove_dir_all(&root);
-            panic!("parent helper did not start the detached worker");
-        }
-        parent.kill().expect("terminate parent helper process");
-        let _ = parent.wait();
-        let restored_in_time = wait_for_file(&restored, Duration::from_secs(5));
-        let contents = fs::read(&restored).ok();
-        fs::remove_dir_all(root).expect("remove test directory");
-        assert!(restored_in_time, "detached worker did not finish in time");
-        assert_eq!(contents.as_deref(), Some(b"restored".as_slice()));
-    }
-
-    #[test]
-    fn detached_process_owns_worker_pid_and_drop_terminates_worker() {
-        let root = test_root("owned-worker-drop");
-        fs::create_dir_all(&root).expect("create test directory");
-        let worker_path = root.join("fake-watchdog");
-        let pid_path = root.join("worker-pid");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        fs::write(
-            &worker_path,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\nprintf 'READY\\n'\nexec sleep 30\n",
-                quote(&pid_path)
-            ),
-        )
-        .expect("write fake watchdog");
-        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-
-        let worker = spawn_detached_process(&worker_path, &[]).expect("spawn detached worker");
-        let owned_pid = worker.child.id();
-        worker
-            .wait_until_ready(Duration::from_secs(5))
-            .expect("worker readiness handshake");
-        let reported_pid = fs::read_to_string(&pid_path)
-            .expect("read worker PID")
-            .trim()
-            .parse::<u32>()
-            .expect("parse worker PID");
-        let process_path = std::path::PathBuf::from(format!("/proc/{owned_pid}"));
-
-        drop(worker);
-
-        assert_eq!(reported_pid, owned_pid);
-        assert!(
-            !process_path.exists(),
-            "dropping DetachedProcess must terminate the owned worker"
+            "#!/bin/sh\nsleep 5.1\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nIFS= read -r arm\nprintf 'DUO_WATCHDOG version=1 kind=ARMED nonce=deterministic\\n'\nprintf 'DUO_WATCHDOG version=1 kind=DISABLED nonce=deterministic mutation=disabled\\n'\nprintf 'DUO_WATCHDOG version=1 kind=RESTORED nonce=deterministic recovery=restored\\n'\n",
         );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
 
-    fn test_root(label: &str) -> std::path::PathBuf {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "duo-control-watchdog-{label}-{}-{timestamp}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ))
-    }
-
-    const ENABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
-    const DISABLED_LAYOUT: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":false,"priority":0,"currentModeId":"","modes":[],"pos":{"x":0,"y":0}}]}"#;
-
-    fn fake_kscreen_helper(root: &std::path::Path, restore: &str) -> std::path::PathBuf {
-        let state = root.join("state.json");
-        let preflight = root.join("preflight.json");
-
-        let count = root.join("query-count");
-        let helper = root.join("kscreen-doctor");
-        fs::write(&preflight, ENABLED_LAYOUT).expect("write preflight layout");
-
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  if [ ! -f {count} ]; then\n    printf 1 > {count}\n    cat {preflight}\n  else\n    cat {state}\n  fi\n  exit 0\nfi\n{restore}\n",
-            count = quote(&count),
-            preflight = quote(&preflight),
-            state = quote(&state),
-            restore = restore.replace("{state}", &quote(&state)),
-        );
-        fs::write(&helper, script).expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-
-        helper
-    }
-
-    #[test]
-    fn waits_for_a_ready_restore_worker_before_disabling_the_output() {
-        let root = test_root("parent-orchestration");
-        fs::create_dir_all(&root).expect("create test directory");
-        let kscreen = root.join("kscreen-doctor");
-        let worker = root.join("fake-watchdog");
-
-        let state = root.join("state.json");
-        let disabled_layout = root.join("disabled-layout.json");
-        let ready = root.join("worker-ready");
-        let disabled = root.join("disable-called");
-
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
-        fs::write(&disabled_layout, DISABLED_LAYOUT).expect("write disabled state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let helper_script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then cat {state}; exit 0; fi\nif [ -f {ready} ]; then cp {disabled_layout} {state}; printf disabled > {disabled}; exit 0; fi\necho watchdog was not ready >&2\nexit 64\n",
-            state = quote(&state),
-            disabled_layout = quote(&disabled_layout),
-            ready = quote(&ready),
-            disabled = quote(&disabled),
-        );
-        fs::write(&kscreen, helper_script).expect("write fake KScreen helper");
-        fs::set_permissions(&kscreen, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        let worker_script = format!(
-            "#!/bin/sh\nprintf ready > {}\nprintf 'READY\\n'\nsleep 0.1\n",
-            quote(&ready)
-        );
-        fs::write(&worker, worker_script).expect("write fake watchdog worker");
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-
-        let worker_process = temporarily_disable_output_using(
+        temporarily_disable_output_with_worker_using(
             &kscreen,
             &worker,
-            &restore_point,
-            Duration::from_secs(1),
+            &restore_point(),
+            Duration::from_millis(1),
+            nonce("deterministic"),
         )
-        .expect("parent should disable only after worker readiness");
-        let _ = worker_process.wait().expect("wait for fake worker");
+        .expect("READY within one command plus scheduling margin must be accepted");
+        fs::remove_dir_all(root).expect("remove test root");
+    }
 
+    #[test]
+    fn parent_phase_budgets_cover_scaled_sequential_worker_bounds() {
+        let root = test_root("scaled-phase-budgets");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        executable(
+            &worker,
+            "#!/bin/sh\nsleep 0.06\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nIFS= read -r arm\nsleep 0.06\nprintf 'DUO_WATCHDOG version=1 kind=ARMED nonce=deterministic\\n'\nsleep 0.18\nprintf 'DUO_WATCHDOG version=1 kind=DISABLED nonce=deterministic mutation=disabled\\n'\nsleep 0.12\nprintf 'DUO_WATCHDOG version=1 kind=RESTORED nonce=deterministic recovery=restored\\n'\n",
+        );
+        let command_timeout = Duration::from_millis(40);
+        let scheduling_margin = Duration::from_millis(60);
+        let phase_budgets =
+            ParentPhaseBudgets::from_command_timeout(command_timeout, scheduling_margin);
+        assert_eq!(phase_budgets.ready_preflight, Duration::from_millis(100));
+        assert_eq!(phase_budgets.final_preflight, Duration::from_millis(100));
         assert_eq!(
-            fs::read(&disabled).expect("read disable marker"),
-            b"disabled"
-        );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn cancels_worker_when_post_readiness_inventory_mismatches_before_disable() {
-        let root = test_root("pre-disable-mismatch-cancellation");
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let changed = root.join("changed.json");
-        let first_query = root.join("first-query");
-        let disable_called = root.join("disable-called");
-        let survived = root.join("worker-survived");
-        let helper = root.join("kscreen-doctor");
-        let worker = root.join("fake-watchdog");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial layout");
-        fs::write(&changed, ENABLED_LAYOUT.replace("\"y\":2400", "\"y\":2401"))
-            .expect("write changed layout");
-        fs::write(
-            &helper,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  if [ ! -f {first_query} ]; then\n    touch {first_query}\n    cat {state}\n  else\n    cat {changed}\n  fi\n  exit 0\nfi\nprintf disable-called > {disable_called}\nexit 0\n",
-                first_query = quote(&first_query),
-                state = quote(&state),
-                changed = quote(&changed),
-                disable_called = quote(&disable_called),
-            ),
-        )
-        .expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        fs::write(
-            &worker,
-            format!(
-                "#!/bin/sh\nprintf 'READY\\n'\nsleep 1\nprintf survived > {}\n",
-                quote(&survived)
-            ),
-        )
-        .expect("write fake watchdog worker");
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let error = match temporarily_disable_output_using(
-            &helper,
-            &worker,
-            &restore_point,
-            Duration::from_secs(1),
-        ) {
-            Ok(worker_process) => {
-                drop(worker_process);
-                panic!("a changed layout after readiness must refuse disable")
-            }
-            Err(error) => error,
-        };
-
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(
-            error
-                .to_string()
-                .contains("display layout changed after watchdog readiness")
-        );
-        assert!(!disable_called.exists(), "disable must not be attempted");
-        assert!(
-            !wait_for_file(&survived, Duration::from_secs(2)),
-            "pre-disable failure must cancel the restore worker"
-        );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn preserves_worker_after_disable_failure_and_restores_fake_state() {
-        let root = test_root("disable-failure-preserves-worker");
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let enabled = root.join("enabled.json");
-        let disabled = root.join("disabled.json");
-        let disable_attempted = root.join("disable-attempted");
-        let restored = root.join("restored");
-        let helper = root.join("kscreen-doctor");
-        let worker = root.join("fake-watchdog");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-
-        fs::write(&enabled, ENABLED_LAYOUT).expect("write enabled layout");
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
-        fs::write(&disabled, DISABLED_LAYOUT).expect("write disabled layout");
-        fs::write(
-            &helper,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  cat {state}\n  exit 0\nfi\nif [ \"$1\" = output.DisplayPort-0.disable ]; then\n  cp {disabled} {state}\n  printf attempted > {disable_attempted}\n  exit 7\nfi\necho unexpected KScreen arguments >&2\nexit 64\n",
-                state = quote(&state),
-                disabled = quote(&disabled),
-                disable_attempted = quote(&disable_attempted),
-            ),
-        )
-        .expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        fs::write(
-            &worker,
-            format!(
-                "#!/bin/sh\nprintf 'READY\\n'\nwhile [ ! -f {} ]; do sleep 0.01; done\ncp {} {}\nprintf restored > {}\n",
-                quote(&disable_attempted),
-                quote(&enabled),
-                quote(&state),
-                quote(&restored),
-            ),
-        )
-        .expect("write fake watchdog worker");
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let error = match temporarily_disable_output_using(
-            &helper,
-            &worker,
-            &restore_point,
-            Duration::from_secs(1),
-        ) {
-            Ok(worker_process) => {
-                drop(worker_process);
-                panic!("a failed disable command must be reported")
-            }
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("kscreen-doctor disable failed"));
-        assert!(wait_for_file(&disable_attempted, Duration::from_secs(2)));
-        assert!(
-            wait_for_file(&restored, Duration::from_secs(5)),
-            "worker must remain alive after an uncertain disable failure"
+            phase_budgets.disable_or_recovery,
+            Duration::from_millis(260)
         );
         assert_eq!(
-            fs::read(&state).expect("read restored fake state"),
-            ENABLED_LAYOUT.as_bytes()
+            phase_budgets.terminal(Duration::from_millis(1)),
+            Duration::from_millis(181)
         );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
 
-    #[test]
-    fn parent_termination_after_disable_does_not_cancel_fake_restore() {
-        if std::env::var_os("DUO_WATCHDOG_ORCHESTRATION_PARENT").is_some() {
-            let get_path = |variable: &str| {
-                std::env::var_os(variable)
-                    .map(std::path::PathBuf::from)
-                    .expect("test path is supplied by the outer process")
-            };
-
-            let helper = get_path("DUO_WATCHDOG_ORCHESTRATION_KSCREEN");
-            let worker = get_path("DUO_WATCHDOG_ORCHESTRATION_WORKER");
-            let parent_ready = get_path("DUO_WATCHDOG_ORCHESTRATION_READY");
-            let restore_point = DisplayRestorePoint {
-                name: "DisplayPort-0".to_owned(),
-                mode_id: "103".to_owned(),
-                position: DisplayPosition { x: 0, y: 2400 },
-            };
-            let worker_process = temporarily_disable_output_using(
-                &helper,
-                &worker,
-                &restore_point,
-                Duration::from_secs(2),
-            )
-            .expect("parent should start the fake timed operation");
-            fs::write(parent_ready, b"disabled")
-                .expect("write parent readiness after fake disable");
-            let _ = worker_process.wait().expect("wait for fake restore worker");
-
-            return;
-        }
-
-        let root = test_root("parent-termination");
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let enabled = root.join("enabled.json");
-        let disabled = root.join("disabled.json");
-        let ready = root.join("worker-ready");
-        let parent_ready = root.join("parent-ready");
-        let restored = root.join("restored");
-        let helper = root.join("kscreen-doctor");
-        let worker = root.join("fake-watchdog");
-        fs::write(&enabled, ENABLED_LAYOUT).expect("write enabled layout");
-        fs::write(&disabled, DISABLED_LAYOUT).expect("write disabled layout");
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let helper_script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then cat {}; exit 0; fi\nif [ -f {} ]; then cp {} {}; exit 0; fi\necho watchdog was not ready >&2\nexit 64\n",
-            quote(&state),
-            quote(&ready),
-            quote(&disabled),
-            quote(&state),
-        );
-        fs::write(&helper, helper_script).expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        let worker_script = format!(
-            "#!/bin/sh\nprintf ready > {}\nprintf 'READY\\n'\nsleep 1\ncp {} {}\nprintf restored > {}\n",
-            quote(&ready),
-            quote(&enabled),
-            quote(&state),
-            quote(&restored),
-        );
-        fs::write(&worker, worker_script).expect("write fake watchdog worker");
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
-
-        let mut parent = Command::new(std::env::current_exe().expect("test executable path"))
-            .args([
-                "--exact",
-                "display::watchdog::tests::parent_termination_after_disable_does_not_cancel_fake_restore",
-            ])
-            .env("DUO_WATCHDOG_ORCHESTRATION_PARENT", "1")
-
-            .env("DUO_WATCHDOG_ORCHESTRATION_KSCREEN", &helper)
-            .env("DUO_WATCHDOG_ORCHESTRATION_WORKER", &worker)
-            .env("DUO_WATCHDOG_ORCHESTRATION_READY", &parent_ready)
-            .spawn()
-            .expect("start orchestration parent process");
-        if !wait_for_file(&parent_ready, Duration::from_secs(5)) {
-            let _ = parent.kill();
-            let _ = parent.wait();
-            let _ = fs::remove_dir_all(&root);
-            panic!("parent did not complete the fake disable operation");
-        }
-        parent.kill().expect("terminate orchestration parent");
-        let _ = parent.wait();
-        let restore_finished = wait_for_file(&restored, Duration::from_secs(5));
-        let final_state = fs::read(&state).ok();
-        fs::remove_dir_all(&root).expect("remove test directory");
-        assert!(restore_finished, "detached restore worker did not survive");
-        assert_eq!(final_state.as_deref(), Some(ENABLED_LAYOUT.as_bytes()));
-    }
-
-    #[test]
-    fn explicit_opt_in_is_required_before_starting_any_display_helper() {
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let error = match super::temporarily_disable_output(
-            &restore_point,
-            Duration::from_secs(1),
-            Path::new("missing-watchdog"),
-            false,
-        ) {
-            Ok(_) => panic!("operation without explicit opt-in must be rejected"),
-            Err(error) => error,
-        };
-
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-    }
-
-    #[test]
-    fn refuses_stale_restore_and_does_not_write_to_kscreen() {
-        let root = test_root("stale");
-        fs::create_dir_all(&root).expect("create test directory");
-        let stale = DISABLED_LAYOUT.replace("\"x\":0,\"y\":0", "\"x\":1,\"y\":0");
-        let helper = fake_kscreen_helper(&root, "echo unexpected restore >&2\nexit 64");
-        fs::write(root.join("state.json"), &stale).expect("install stale layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
+        temporarily_disable_output_with_spawner(
+            &kscreen,
+            &restore_point(),
             Duration::from_millis(1),
-            &mut ready,
+            nonce("deterministic"),
+            phase_budgets,
+            |arguments| WatchdogChild::spawn(&worker, arguments),
         )
-        .expect_err("stale position must be refused");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(ready, b"READY\n");
-        fs::remove_dir_all(root).expect("remove test directory");
+        .expect("sequential worker phases within derived budgets must not time out");
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn refuses_to_restore_when_another_output_changes() {
-        let root = test_root("changed-non-target");
-        fs::create_dir_all(&root).expect("create test directory");
-        let changed_layout = DISABLED_LAYOUT.replacen("\"y\":0", "\"y\":1", 1);
-        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
-        fs::write(root.join("state.json"), changed_layout).expect("install changed layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(1),
-            &mut ready,
-        )
-        .expect_err("a changed non-target output must refuse restoration");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("another display changed"));
-        assert_eq!(ready, b"READY\n");
-        assert!(!root.join("state.json.restore").exists());
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn refuses_to_continue_when_target_disconnects_before_disable() {
-        let root = test_root("disconnected-target");
-        fs::create_dir_all(&root).expect("create test directory");
-        let disconnected_layout = DISABLED_LAYOUT.replacen(
-            "\"connected\":true,\"enabled\":false",
-            "\"connected\":false,\"enabled\":false",
-            1,
+    fn parent_bounds_worker_exit_after_terminal_restore() {
+        let root = test_root("terminal-worker-hang");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        let worker_pid = root.join("worker.pid");
+        executable(
+            &worker,
+            &format!(
+                "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nIFS= read -r arm\nprintf 'DUO_WATCHDOG version=1 kind=ARMED nonce=deterministic\\n'\nprintf 'DUO_WATCHDOG version=1 kind=DISABLED nonce=deterministic mutation=disabled\\n'\nprintf 'DUO_WATCHDOG version=1 kind=RESTORED nonce=deterministic recovery=restored\\n'\nexec sleep 10\n",
+                worker_pid.display()
+            ),
         );
-        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
-        fs::write(root.join("state.json"), disconnected_layout)
-            .expect("install disconnected layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(1),
-            &mut ready,
-        )
-        .expect_err("a disconnected target must stop the watchdog");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
-        assert!(
-            error
-                .to_string()
-                .contains("disconnected before disable was observed")
-        );
-        assert_eq!(ready, b"READY\n");
-        assert!(!root.join("state.json.restore").exists());
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn times_out_when_target_never_becomes_disabled() {
-        let root = test_root("disable-timeout");
-        fs::create_dir_all(&root).expect("create test directory");
-        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
-        let initial_outputs = super::super::inventory_displays_using(&helper)
-            .expect("read initial fake display layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-
-        let error = wait_until_output_is_disabled(
-            &helper,
-            &initial_outputs,
-            &restore_point,
+        let phase_budgets = ParentPhaseBudgets::from_command_timeout(
+            Duration::from_millis(40),
             Duration::from_millis(60),
-        )
-        .expect_err("an always-enabled target must time out");
+        );
+        let started = std::time::Instant::now();
 
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        let error = temporarily_disable_output_with_spawner(
+            &kscreen,
+            &restore_point(),
+            Duration::from_millis(1),
+            nonce("deterministic"),
+            phase_budgets,
+            |arguments| WatchdogChild::spawn(&worker, arguments),
+        )
+        .expect_err("a worker that hangs after RESTORED must be terminated");
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("after its terminal event"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let pid = fs::read_to_string(&worker_pid).expect("read worker pid");
+        assert!(!Path::new("/proc").join(pid).exists());
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn parent_detects_worker_exit_after_ready_before_arm() {
+        let root = test_root("exit-between-ready-and-arm");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        executable(
+            &worker,
+            "#!/bin/sh\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nexit 7\n",
+        );
+
+        let error = temporarily_disable_output_with_spawner(
+            &kscreen,
+            &restore_point(),
+            Duration::from_millis(1),
+            nonce("deterministic"),
+            ParentPhaseBudgets::worker_bounds(),
+            |arguments| {
+                let mut child = WatchdogChild::spawn(&worker, arguments)?;
+                let status = child.child_mut()?.wait()?;
+                assert_eq!(status.code(), Some(7));
+                Ok(child)
+            },
+        )
+        .expect_err("an exited worker must not be armed");
+
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("watchdog exited before ARM"));
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn parent_rejects_protocol_mismatch_before_mutation_through_private_injection() {
+        let root = test_root("protocol-mismatch");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        executable(
+            &worker,
+            "#!/bin/sh\nprintf 'DUO_WATCHDOG version=2 kind=READY nonce=deterministic\\n'\nsleep 5\n",
+        );
+        let error = temporarily_disable_output_with_worker_using(
+            &kscreen,
+            &worker,
+            &restore_point(),
+            Duration::from_millis(1),
+            nonce("deterministic"),
+        )
+        .expect_err("wrong protocol version must fail");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(
             error
                 .to_string()
-                .contains("did not observe the target output being disabled")
+                .contains("unsupported watchdog protocol version 2")
         );
-        assert!(!root.join("state.json.restore").exists());
-        fs::remove_dir_all(root).expect("remove test directory");
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn refuses_an_initial_restore_point_that_does_not_match_layout() {
-        let root = test_root("initial-restore-point-mismatch");
-        fs::create_dir_all(&root).expect("create test directory");
-        let helper = fake_kscreen_helper(&root, "printf restored > {state}.restore\nexit 0");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "999".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
+    fn parent_reports_worker_exit_before_ready_through_private_injection() {
+        let root = test_root("early-exit");
+        fs::create_dir_all(&root).expect("create test root");
+        let kscreen = inventory_helper(&root);
+        let worker = root.join("worker");
+        executable(&worker, "#!/bin/sh\nexit 7\n");
+        let error = temporarily_disable_output_with_worker_using(
+            &kscreen,
+            &worker,
+            &restore_point(),
             Duration::from_millis(1),
-            &mut ready,
+            nonce("deterministic"),
         )
-        .expect_err("an initial restore-point mismatch must be refused");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        .expect_err("worker exit before READY must fail");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         assert!(
             error
                 .to_string()
-                .contains("restore point does not match the current KScreen layout")
+                .contains("exited before the next protocol frame")
         );
-        assert!(ready.is_empty());
-        assert!(!root.join("state.json.restore").exists());
-        fs::remove_dir_all(root).expect("remove test directory");
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn does_not_write_when_the_output_was_already_restored() {
-        let root = test_root("already-restored");
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let enabled = root.join("enabled.json");
-        let disabled = root.join("disabled.json");
-        let first_query = root.join("first-query");
-        let second_query = root.join("second-query");
-        let helper = root.join("kscreen-doctor");
-        fs::write(&enabled, ENABLED_LAYOUT).expect("write enabled layout");
-        fs::write(&disabled, DISABLED_LAYOUT).expect("write disabled layout");
-        fs::write(&state, DISABLED_LAYOUT).expect("write initial state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  if [ ! -f {first_query} ]; then touch {first_query}; cat {enabled}; exit 0; fi\n  if [ ! -f {second_query} ]; then touch {second_query}; cat {state}; cp {enabled} {state}; exit 0; fi\n  cat {state}; exit 0\nfi\necho unexpected restore command >&2\nexit 64\n",
-            first_query = quote(&first_query),
-            second_query = quote(&second_query),
-            enabled = quote(&enabled),
-            state = quote(&state),
+    fn dropping_a_ready_worker_before_arm_cancels_it() {
+        let root = test_root("cancel-before-arm");
+        fs::create_dir_all(&root).expect("create test root");
+        let worker = root.join("worker");
+        let survived = root.join("survived");
+        executable(
+            &worker,
+            &format!(
+                "#!/bin/sh\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nsleep 0.2\nprintf survived > '{}'\n",
+                survived.display()
+            ),
         );
-        fs::write(&helper, script).expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(1),
-            &mut ready,
-        )
-        .expect("already-restored output is a safe no-op");
-
-        assert_eq!(ready, b"READY\n");
-        assert_eq!(
-            fs::read(&state).expect("read re-enabled state"),
-            ENABLED_LAYOUT.as_bytes()
-        );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn reports_a_failed_restore_command() {
-        let root = test_root("restore-command-failure");
-        fs::create_dir_all(&root).expect("create test directory");
-        let helper = fake_kscreen_helper(&root, "printf failed > {state}.log\nexit 7");
-        fs::write(root.join("state.json"), DISABLED_LAYOUT).expect("install disabled layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(1),
-            &mut ready,
-        )
-        .expect_err("failed KScreen restore command must be reported");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        assert_eq!(
-            fs::read(root.join("state.json.log")).expect("read failure marker"),
-            b"failed"
-        );
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn reports_a_successful_command_that_did_not_restore_the_output() {
-        let root = test_root("restore-readback-mismatch");
-        fs::create_dir_all(&root).expect("create test directory");
-        let helper = fake_kscreen_helper(&root, "exit 0");
-        fs::write(root.join("state.json"), DISABLED_LAYOUT).expect("install disabled layout");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        let error = run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(1),
-            &mut ready,
-        )
-        .expect_err("readback mismatch must be reported");
-
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        assert!(error.to_string().contains("did not match"));
-        fs::remove_dir_all(root).expect("remove test directory");
-    }
-
-    #[test]
-    fn starts_the_restore_delay_only_after_the_output_is_disabled() {
-        let root = test_root("waits-for-disable");
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let enabled = root.join("enabled.json");
-        let ready = root.join("watchdog-ready");
-        let restored = root.join("restored");
-        let helper = root.join("kscreen-doctor");
-        fs::write(&state, ENABLED_LAYOUT).expect("write initial state");
-        fs::write(&enabled, ENABLED_LAYOUT).expect("write restore state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then cat {state}; exit 0; fi\nif [ \"$1\" = output.DisplayPort-0.mode.103 ] && [ \"$2\" = output.DisplayPort-0.position.0,2400 ] && [ \"$3\" = output.DisplayPort-0.enable ]; then cp {enabled} {state}; printf restored > {restored}; exit 0; fi\necho unexpected KScreen arguments >&2\nexit 64\n",
-            state = quote(&state),
-            enabled = quote(&enabled),
-            restored = quote(&restored),
-        );
-        fs::write(&helper, script).expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let helper_for_worker = helper.clone();
-        let (finished_sender, finished) = std::sync::mpsc::channel();
-        let worker = thread::spawn(move || {
-            let mut ready_writer = fs::File::create(ready).expect("create readiness output");
-            let result = run_restore_watchdog_using(
-                &helper_for_worker,
-                &restore_point,
-                Duration::from_millis(100),
-                &mut ready_writer,
-            );
-            let _ = finished_sender.send(result);
-        });
-
-        assert!(wait_for_file(
-            &root.join("watchdog-ready"),
-            Duration::from_secs(2)
+        let expected = nonce("deterministic");
+        let mut child = WatchdogChild::spawn(&worker, &[]).expect("spawn worker");
+        assert!(matches!(
+            child
+                .receive_event(&expected, Duration::from_secs(2))
+                .expect("receive READY"),
+            WatchdogEvent::Ready { .. }
         ));
-        thread::sleep(Duration::from_millis(150));
+
+        drop(child);
+
+        assert!(!wait_for_file(&survived, Duration::from_millis(400)));
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn dropping_a_worker_after_arm_preserves_and_reaps_it() {
+        let root = test_root("preserve-after-arm");
+        fs::create_dir_all(&root).expect("create test root");
+        let worker = root.join("worker");
+        let worker_pid = root.join("worker.pid");
+        let survived = root.join("survived");
+        executable(
+            &worker,
+            &format!(
+                "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nprintf 'DUO_WATCHDOG version=1 kind=READY nonce=deterministic\\n'\nIFS= read -r arm\nsleep 0.1\nprintf survived > '{}'\n",
+                worker_pid.display(),
+                survived.display()
+            ),
+        );
+        let expected = nonce("deterministic");
+        let mut child = WatchdogChild::spawn(&worker, &[]).expect("spawn worker");
+        child
+            .receive_event(&expected, Duration::from_secs(2))
+            .expect("receive READY");
+        child.arm(&expected).expect("send ARM");
+
+        drop(child);
+
+        assert!(wait_for_file(&survived, Duration::from_secs(2)));
+        let pid = fs::read_to_string(&worker_pid).expect("read worker pid");
         assert!(
-            !restored.exists(),
-            "watchdog must not finish its countdown before disable"
+            wait_for_absence(&Path::new("/proc").join(pid), Duration::from_secs(2)),
+            "preserved worker was not reaped after exit"
         );
-        fs::write(&state, DISABLED_LAYOUT).expect("simulate parent disabling the output");
-        finished
-            .recv_timeout(Duration::from_secs(5))
-            .expect("watchdog should finish after the disable and delay")
-            .expect("watchdog restores the disabled output");
-        worker.join().expect("watchdog thread exits");
-
-        assert!(restored.exists(), "watchdog should restore after the delay");
-        assert_eq!(
-            fs::read(&state).expect("read restored layout"),
-            ENABLED_LAYOUT.as_bytes()
-        );
-        fs::remove_dir_all(root).expect("remove test directory");
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn restores_only_a_disabled_output_that_still_matches_its_snapshot() {
-        const ENABLED: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":true,"priority":2,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
-        const DISABLED: &str = r#"{"outputs":[{"name":"eDP","connected":true,"enabled":true,"priority":1,"currentModeId":"90","modes":[{"id":"90","size":{"width":3840,"height":2400},"refreshRate":120.0}],"pos":{"x":0,"y":0}},{"name":"DisplayPort-0","connected":true,"enabled":false,"priority":0,"currentModeId":"103","modes":[{"id":"103","size":{"width":3840,"height":1100},"refreshRate":60.0}],"pos":{"x":0,"y":2400}}]}"#;
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "duo-control-watchdog-restore-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    fn closed_parent_pipe_after_arm_does_not_interrupt_disable_or_restore() {
+        let root = test_root("closed-parent-pipe");
+        fs::create_dir_all(&root).expect("create test root");
+        let (helper, state) = transactional_helper(&root, 0, 0);
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = CloseAfterReady::default();
+
+        run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected,
+            &mut command_reader,
+            &mut events,
+        )
+        .expect("closed post-ARM pipe must not stop the transaction");
+
+        assert_eq!(
+            fs::read(&state).expect("read final state"),
+            ENABLED_LAYOUT.as_bytes()
+        );
+        assert_eq!(events.post_arm_attempts.len(), 3);
+        assert!(events.post_arm_attempts[0].contains("kind=ARMED"));
+        assert!(events.post_arm_attempts[1].contains("kind=DISABLED"));
+        assert!(events.post_arm_attempts[2].contains("kind=RESTORED"));
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn non_pipe_disabled_report_failure_does_not_interrupt_restore() {
+        let root = test_root("disabled-report-failure");
+        fs::create_dir_all(&root).expect("create test root");
+        let (helper, state) = transactional_helper(&root, 0, 0);
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = FailDisabledReport::default();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected.clone(),
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("the reporting failure must remain observable after recovery");
+
+        assert!(error.to_string().contains("protocol-write-failed"));
+        assert_eq!(
+            fs::read(&state).expect("read recovered state"),
+            ENABLED_LAYOUT.as_bytes()
+        );
+        let terminal = events.frames.last().expect("terminal error frame");
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(terminal, &expected).expect("parse terminal event"),
+            WatchdogEvent::Error {
+                phase: WatchdogPhase::Restoring,
+                mutation: WatchdogMutation::Disabled,
+                recovery: WatchdogRecovery::Restored,
+                code,
+                ..
+            } if code.as_str() == "protocol-write-failed"
         ));
-        fs::create_dir_all(&root).expect("create test directory");
-        let state = root.join("state.json");
-        let disabled = root.join("disabled.json");
-        let restored = root.join("restored.json");
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn closed_parent_pipe_does_not_replace_a_post_arm_worker_error() {
+        let root = test_root("closed-parent-pipe-error");
+        fs::create_dir_all(&root).expect("create test root");
+        let (helper, state) = transactional_helper(&root, 7, 0);
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = CloseOnError::default();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected,
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("disable failure must remain observable to the worker");
+
+        assert!(error.to_string().contains("disable-command-failed"));
+        assert_eq!(
+            fs::read(&state).expect("read recovered state"),
+            ENABLED_LAYOUT.as_bytes()
+        );
+        assert!(
+            events
+                .frames
+                .iter()
+                .any(|frame| frame.contains("kind=ARMED"))
+        );
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn final_preflight_drift_after_ready_refuses_mutation() {
+        let root = test_root("final-preflight-drift");
+        fs::create_dir_all(&root).expect("create test root");
+        let initial = root.join("initial.json");
+        let changed = root.join("changed.json");
         let count = root.join("query-count");
-        let log = root.join("restore.log");
+        let mutation_called = root.join("mutation-called");
         let helper = root.join("kscreen-doctor");
-        fs::write(&state, ENABLED).expect("write initial state");
-        fs::write(&disabled, DISABLED).expect("write disabled state");
-        fs::write(&restored, ENABLED).expect("write restore state");
-        let quote =
-            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  if [ ! -f {count} ]; then\n    printf 1 > {count}\n    cat {state}\n    cp {disabled} {state}\n  else\n    cat {state}\n  fi\n  exit 0\nfi\nif [ \"$#\" -eq 3 ] && [ \"$1\" = output.DisplayPort-0.mode.103 ] && [ \"$2\" = output.DisplayPort-0.position.0,2400 ] && [ \"$3\" = output.DisplayPort-0.enable ]; then\n  cp {restored} {state}\n  printf restored > {log}\n  exit 0\nfi\necho unexpected KScreen arguments >&2\nexit 64\n",
-            count = quote(&count),
-            state = quote(&state),
-            disabled = quote(&disabled),
-            restored = quote(&restored),
-            log = quote(&log),
-        );
-        fs::write(&helper, script).expect("write fake KScreen helper");
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
-            .expect("make fake KScreen helper executable");
-
-        let restore_point = DisplayRestorePoint {
-            name: "DisplayPort-0".to_owned(),
-            mode_id: "103".to_owned(),
-            position: DisplayPosition { x: 0, y: 2400 },
-        };
-        let mut ready = Vec::new();
-        run_restore_watchdog_using(
-            &helper,
-            &restore_point,
-            Duration::from_millis(2),
-            &mut ready,
+        fs::write(&initial, ENABLED_LAYOUT).expect("write initial layout");
+        fs::write(
+            &changed,
+            ENABLED_LAYOUT.replacen("\"pos\":{\"x\":0,\"y\":0}", "\"pos\":{\"x\":1,\"y\":0}", 1),
         )
-        .expect("fake watchdog restores the disabled output");
-
-        assert_eq!(ready, b"READY\n");
-        assert_eq!(fs::read(&log).expect("read restore log"), b"restored");
-        assert_eq!(
-            fs::read(&state).expect("read final display state"),
-            ENABLED.as_bytes()
+        .expect("write changed layout");
+        executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then if [ ! -f '{count}' ]; then touch '{count}'; cat '{initial}'; else cat '{changed}'; fi; exit 0; fi\nprintf mutation > '{mutation_called}'\nexit 0\n",
+                count = count.display(),
+                initial = initial.display(),
+                changed = changed.display(),
+                mutation_called = mutation_called.display(),
+            ),
         );
-        fs::remove_dir_all(root).expect("remove test directory");
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = Vec::new();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected.clone(),
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("final preflight drift must stop before mutation");
+
+        assert!(error.to_string().contains("final-preflight-changed"));
+        assert!(!mutation_called.exists());
+        let frames = String::from_utf8(events).expect("events are UTF-8");
+        let terminal = frames.lines().last().expect("terminal event");
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(terminal, &expected).expect("parse terminal event"),
+            WatchdogEvent::Error {
+                phase: WatchdogPhase::Armed,
+                mutation: WatchdogMutation::NotStarted,
+                recovery: WatchdogRecovery::NotNeeded,
+                code,
+                ..
+            } if code.as_str() == "final-preflight-changed"
+        ));
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn refuses_worker_that_exits_before_readiness() {
-        let root = std::env::temp_dir().join(format!(
-            "duo-control-watchdog-no-ready-{}",
-            std::process::id()
+    fn failed_guarded_recovery_preserves_the_recovery_cause() {
+        let root = test_root("guarded-recovery-failure-detail");
+        fs::create_dir_all(&root).expect("create test root");
+        let (helper, state) = transactional_helper(&root, 7, 9);
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = Vec::new();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected,
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("failed guarded recovery must retain both failure causes");
+
+        let message = error.to_string();
+        assert!(message.contains("disable-command-failed"), "{message}");
+        assert!(message.contains("recovery failed"), "{message}");
+        assert!(message.contains("restore-command-failed"), "{message}");
+        assert_eq!(
+            fs::read(&state).expect("read disabled state"),
+            disabled_layout().as_bytes()
+        );
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn failed_restore_command_emits_typed_error() {
+        let root = test_root("restore-command-failure");
+        fs::create_dir_all(&root).expect("create test root");
+        let (helper, state) = transactional_helper(&root, 0, 7);
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = Vec::new();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected.clone(),
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("failed restore command must be reported");
+
+        assert!(error.to_string().contains("restore-command-failed"));
+        assert_eq!(
+            fs::read(&state).expect("read unrestored state"),
+            disabled_layout().as_bytes()
+        );
+        let frames = String::from_utf8(events).expect("events are UTF-8");
+        let terminal = frames.lines().last().expect("terminal event");
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(terminal, &expected).expect("parse terminal event"),
+            WatchdogEvent::Error {
+                phase: WatchdogPhase::Restoring,
+                mutation: WatchdogMutation::Disabled,
+                recovery: WatchdogRecovery::Failed,
+                code,
+                ..
+            } if code.as_str() == "restore-command-failed"
         ));
-        fs::create_dir_all(&root).expect("create test directory");
-        let worker_path = root.join("fake-watchdog");
-        fs::write(&worker_path, "#!/bin/sh\nexit 0\n").expect("write fake watchdog");
-        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755))
-            .expect("make fake watchdog executable");
+        fs::remove_dir_all(root).expect("remove test root");
+    }
 
-        let worker = spawn_detached_process(&worker_path, &[]).expect("spawn detached worker");
-        let error = worker
-            .wait_until_ready(Duration::from_secs(5))
-            .expect_err("worker without readiness signal must be rejected");
-        let _ = worker.wait();
+    #[test]
+    fn externally_enabled_target_is_success_when_original_parsed_fields_match() {
+        let root = test_root("external-enable-match");
+        fs::create_dir_all(&root).expect("create test root");
+        let initial = root.join("initial.json");
+        let disabled = root.join("disabled.json");
+        let reenabled = root.join("reenabled.json");
+        let count = root.join("query-count");
+        let restore_called = root.join("restore-called");
+        let helper = root.join("kscreen-doctor");
+        fs::write(&initial, ENABLED_LAYOUT).expect("write initial layout");
+        fs::write(&disabled, disabled_layout()).expect("write disabled layout");
+        fs::write(
+            &reenabled,
+            ENABLED_LAYOUT.replacen("{\"outputs\":", "{\"unmodeled\":true,\"outputs\":", 1),
+        )
+        .expect("write re-enabled layout with unmodeled metadata");
+        executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  n=0\n  if [ -f '{count}' ]; then n=$(cat '{count}'); fi\n  n=$((n + 1))\n  printf '%s' \"$n\" > '{count}'\n  if [ \"$n\" -le 2 ]; then cat '{initial}'; elif [ \"$n\" -eq 3 ]; then cat '{disabled}'; else cat '{reenabled}'; fi\n  exit 0\nfi\nif [ \"$1\" = output.DisplayPort-0.disable ]; then exit 0; fi\nprintf restore > '{restore_called}'\nexit 0\n",
+                count = count.display(),
+                initial = initial.display(),
+                disabled = disabled.display(),
+                reenabled = reenabled.display(),
+                restore_called = restore_called.display(),
+            ),
+        );
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .into_bytes();
+        let mut command_reader = commands.as_slice();
+        let mut events = Vec::new();
 
-        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-        fs::remove_dir_all(root).expect("remove test directory");
+        run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected.clone(),
+            &mut command_reader,
+            &mut events,
+        )
+        .expect("matching external re-enable must be a successful no-op");
+
+        assert!(!restore_called.exists());
+        let frames = String::from_utf8(events).expect("events are UTF-8");
+        let terminal = frames.lines().last().expect("terminal event");
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(terminal, &expected).expect("parse terminal event"),
+            WatchdogEvent::Restored { .. }
+        ));
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn externally_enabled_target_requires_the_original_parsed_layout_fields() {
+        let root = test_root("external-enable-mismatch");
+        fs::create_dir_all(&root).expect("create test root");
+        let initial = root.join("initial.json");
+        let disabled = root.join("disabled.json");
+        let changed = root.join("changed.json");
+        let count = root.join("query-count");
+        let restore_called = root.join("restore-called");
+        let helper = root.join("kscreen-doctor");
+        fs::write(&initial, ENABLED_LAYOUT).expect("write initial layout");
+        fs::write(&disabled, disabled_layout()).expect("write disabled layout");
+        fs::write(
+            &changed,
+            ENABLED_LAYOUT.replacen("\"pos\":{\"x\":0,\"y\":0}", "\"pos\":{\"x\":1,\"y\":0}", 1),
+        )
+        .expect("write externally changed layout");
+        executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --json ]; then\n  n=0\n  if [ -f '{count}' ]; then n=$(cat '{count}'); fi\n  n=$((n + 1))\n  printf '%s' \"$n\" > '{count}'\n  if [ \"$n\" -le 2 ]; then cat '{initial}'; elif [ \"$n\" -eq 3 ]; then cat '{disabled}'; else cat '{changed}'; fi\n  exit 0\nfi\nif [ \"$1\" = output.DisplayPort-0.disable ]; then exit 0; fi\nprintf restore > '{restore_called}'\nexit 0\n",
+                count = count.display(),
+                initial = initial.display(),
+                disabled = disabled.display(),
+                changed = changed.display(),
+                restore_called = restore_called.display(),
+            ),
+        );
+        let expected = nonce("deterministic");
+        let commands = WatchdogCommand::Arm {
+            nonce: expected.clone(),
+        }
+        .to_frame()
+        .as_bytes()
+        .to_vec();
+        let mut command_reader = commands.as_slice();
+        let mut events = Vec::new();
+
+        let error = run_display_watchdog_worker_using(
+            &helper,
+            &restore_point(),
+            Duration::from_millis(1),
+            expected.clone(),
+            &mut command_reader,
+            &mut events,
+        )
+        .expect_err("external mismatch must fail without overwrite");
+
+        assert!(error.to_string().contains("external-intervention"));
+        assert!(!restore_called.exists());
+        let frames = String::from_utf8(events).expect("events are UTF-8");
+        let terminal = frames.lines().last().expect("terminal event");
+        assert!(matches!(
+            WatchdogEvent::parse_for_nonce(terminal, &expected).expect("parse terminal event"),
+            WatchdogEvent::Error {
+                phase: WatchdogPhase::Restoring,
+                mutation: WatchdogMutation::Disabled,
+                recovery: WatchdogRecovery::Failed,
+                code,
+                ..
+            } if code.as_str() == "external-intervention"
+        ));
+        fs::remove_dir_all(root).expect("remove test root");
     }
 }

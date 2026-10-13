@@ -10,10 +10,14 @@ use duo_control::backlight::sysfs::{
     inventory_keyboard_led_candidates,
 };
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::temporarily_disable_output;
+use duo_control::display::watchdog::{
+    WatchdogNonce, run_display_watchdog_worker, temporarily_disable_output,
+};
 use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::{DisplayPlanError, plan_display_disable};
+use duo_control::display::{
+    DisplayPlanError, DisplayPosition, DisplayRestorePoint, plan_display_disable,
+};
 use duo_control::input::{HidIdentity, inventory_touchpads};
 use serde_json::{Value, json};
 use std::io;
@@ -22,7 +26,7 @@ use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "duo-control")]
-#[command(version = "0.0.1")]
+#[command(version)]
 #[command(author = "Quentin Cartier")]
 #[command(about = "ASUS Duo hardware discovery and guarded keyboard control")]
 struct Cli {
@@ -78,12 +82,27 @@ enum Commands {
         /// Restoration delay, limited to 1 through 60 seconds.
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
         after_seconds: u64,
-        /// Path to the separately built duo-control-display-watchdog binary.
-        #[arg(long, value_name = "PATH")]
-        watchdog_program: PathBuf,
         /// Required acknowledgement that this command changes real display state.
         #[arg(long, required = true)]
         experimental_display_write: bool,
+    },
+    #[cfg(feature = "experimental-display-writes")]
+    #[command(name = "__display-watchdog", hide = true)]
+    DisplayWatchdog {
+        #[arg(long, required = true)]
+        experimental_display_write: bool,
+        #[arg(long)]
+        output: String,
+        #[arg(long)]
+        mode_id: String,
+        #[arg(long, allow_hyphen_values = true)]
+        x: i64,
+        #[arg(long, allow_hyphen_values = true)]
+        y: i64,
+        #[arg(long, value_name = "MILLISECONDS")]
+        after_ms: u64,
+        #[arg(long)]
+        nonce: String,
     },
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
@@ -100,7 +119,6 @@ enum Commands {
 fn run_display_disable(
     output_name: &str,
     after_seconds: u64,
-    watchdog_program: &std::path::Path,
     experimental_display_write: bool,
 ) -> io::Result<()> {
     if !experimental_display_write {
@@ -127,20 +145,38 @@ fn run_display_disable(
         "EXPERIMENTAL: temporarily disabling {} for up to {} seconds; the watchdog must be ready first",
         restore_point.name, after_seconds
     );
-    let worker = temporarily_disable_output(
+    temporarily_disable_output(
         &restore_point,
         std::time::Duration::from_secs(after_seconds),
-        watchdog_program,
         experimental_display_write,
     )?;
-    let status = worker.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "display restore watchdog failed with {status}"
-        )));
-    }
     eprintln!("display restore watchdog completed successfully");
     Ok(())
+}
+
+#[cfg(feature = "experimental-display-writes")]
+fn run_internal_display_watchdog(
+    output: String,
+    mode_id: String,
+    x: i64,
+    y: i64,
+    after_ms: u64,
+    nonce: String,
+    experimental_display_write: bool,
+) -> io::Result<()> {
+    let nonce = WatchdogNonce::new(nonce)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let restore_point = DisplayRestorePoint {
+        name: output,
+        mode_id,
+        position: DisplayPosition { x, y },
+    };
+    run_display_watchdog_worker(
+        &restore_point,
+        std::time::Duration::from_millis(after_ms),
+        nonce,
+        experimental_display_write,
+    )
 }
 
 #[cfg(feature = "experimental-writes")]
@@ -590,18 +626,38 @@ fn main() -> ExitCode {
         Some(Commands::DisplayDisable {
             output,
             after_seconds,
-            watchdog_program,
             experimental_display_write,
         }) => {
-            return match run_display_disable(
-                &output,
-                after_seconds,
-                &watchdog_program,
+            return match run_display_disable(&output, after_seconds, experimental_display_write) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        #[cfg(feature = "experimental-display-writes")]
+        Some(Commands::DisplayWatchdog {
+            experimental_display_write,
+            output,
+            mode_id,
+            x,
+            y,
+            after_ms,
+            nonce,
+        }) => {
+            return match run_internal_display_watchdog(
+                output,
+                mode_id,
+                x,
+                y,
+                after_ms,
+                nonce,
                 experimental_display_write,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("error: {error}");
+                    eprintln!("display watchdog error: {error}");
                     ExitCode::FAILURE
                 }
             };
