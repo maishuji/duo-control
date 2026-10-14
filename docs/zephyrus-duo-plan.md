@@ -146,7 +146,7 @@ hardware; see the [development commands](../README.md#development--testing).
 | Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
 | Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
 | Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory and the current worker protocol are fake-tested. One predecessor-code GX650RX X11 trial provides narrow historical evidence; current-revision package acceptance, Wayland, other layouts/models, and release enablement remain unvalidated. |
-| Packaging | Debian CLI package plus an optional GUI package; no helper package in v0.1 | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. |
+| Packaging | Debian CLI package plus an optional GUI package; read-only `.deb` validation exists, release packaging remains gated | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. Installed-image and production acceptance remain open. |
 
 GTK4/libadwaita is the recommendation, not a dependency change made today. It
 can run outside GNOME, but verify the target desktop, accessibility, theming,

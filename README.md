@@ -20,7 +20,13 @@ The first investigation targets one confirmed Zephyrus Duo GX650RX on Debian 12.
 
 ## Installation
 
-There is no end-user Duo Control application or Debian package to install yet. To build the development prototype, use Rust 1.89 or newer and run `cargo build --locked` in this checkout. This builds the read-only CLI and developing library; it does **not** install a hardware controller. No root privileges, ASUS daemon installation, or hardware permission changes are needed for development tests.
+There is no release package to install yet. On Debian 12, the repository can build a temporary read-only `.deb` for inspection without installing it:
+
+```sh
+CARGO_BIN=/path/to/cargo packaging/build-deb.sh .private/debian-validation
+```
+
+The script builds with `packaged-helper-paths`, pins `/usr/bin/kscreen-doctor` at build time, declares `libkf5screen-bin`, and writes the archive only to the selected output directory. Inspect it with `dpkg-deb --info` and `dpkg-deb --contents`; use `dpkg --simulate --unpack` for a non-installing dependency check. Display writes are not included. To build the development prototype instead, use Rust 1.89 or newer and run `cargo build --locked`. No root privileges, ASUS daemon installation, or hardware permission changes are needed for these checks.
 
 ## Usage
 
