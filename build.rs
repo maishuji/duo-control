@@ -13,10 +13,6 @@ fn main() {
     if packaged_writes && !packaged_helpers {
         panic!("packaged-display-writes requires packaged-helper-paths");
     }
-    if packaged_writes {
-        panic!("packaged-display-writes is not implemented; refusing an unsafe packaged writer");
-    }
-
     let kscreen_path = if packaged_helpers {
         Some(required_absolute_path("DUO_KSCREEN_DOCTOR_PATH"))
     } else {

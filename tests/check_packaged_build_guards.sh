@@ -30,5 +30,13 @@ check_failure \
     env DUO_KSCREEN_DOCTOR_PATH=relative/kscreen-doctor cargo check --locked --features packaged-helper-paths
 
 check_failure \
-    'packaged-display-writes is not implemented; refusing an unsafe packaged writer' \
+    'DUO_SETSID_PATH is required by the selected packaged feature' \
     env -u DUO_SETSID_PATH cargo check --locked --features packaged-display-writes
+
+check_failure \
+    'DUO_SETSID_PATH must be a non-empty absolute path' \
+    env DUO_SETSID_PATH= cargo check --locked --features packaged-display-writes
+
+check_failure \
+    'DUO_SETSID_PATH must be a non-empty absolute path' \
+    env DUO_SETSID_PATH=relative/setsid cargo check --locked --features packaged-display-writes

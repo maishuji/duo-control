@@ -66,27 +66,54 @@ pub fn inventory_displays() -> io::Result<Vec<DisplayOutput>> {
 #[derive(Clone, Copy)]
 pub(crate) struct DisplayHelperPolicy {
     kscreen_doctor: &'static Path,
+    #[cfg(feature = "experimental-display-writes")]
+    setsid: &'static Path,
 }
 
 impl DisplayHelperPolicy {
-    pub(crate) const fn new(kscreen_doctor: &'static Path) -> Self {
-        Self { kscreen_doctor }
+    pub(crate) const fn new(
+        kscreen_doctor: &'static Path,
+        #[cfg(feature = "experimental-display-writes")] setsid: &'static Path,
+    ) -> Self {
+        Self {
+            kscreen_doctor,
+            #[cfg(feature = "experimental-display-writes")]
+            setsid,
+        }
     }
 
     pub(crate) const fn kscreen_doctor(self) -> &'static Path {
         self.kscreen_doctor
     }
+
+    #[cfg(feature = "experimental-display-writes")]
+    pub(crate) const fn setsid(self) -> &'static Path {
+        self.setsid
+    }
 }
 
 fn default_helper_policy() -> DisplayHelperPolicy {
     #[cfg(feature = "packaged-helper-paths")]
-    {
-        DisplayHelperPolicy::new(Path::new(env!("DUO_COMPILED_KSCREEN_DOCTOR_PATH")))
-    }
+    let kscreen_doctor = Path::new(env!("DUO_COMPILED_KSCREEN_DOCTOR_PATH"));
     #[cfg(not(feature = "packaged-helper-paths"))]
-    {
-        DisplayHelperPolicy::new(Path::new("kscreen-doctor"))
-    }
+    let kscreen_doctor = Path::new("kscreen-doctor");
+
+    #[cfg(all(
+        feature = "experimental-display-writes",
+        feature = "packaged-display-writes"
+    ))]
+    let setsid = Path::new(env!("DUO_COMPILED_SETSID_PATH"));
+    #[cfg(all(
+        feature = "experimental-display-writes",
+        not(feature = "packaged-display-writes")
+    ))]
+    let setsid = Path::new("setsid");
+
+    DisplayHelperPolicy::new(
+        kscreen_doctor,
+        #[cfg(feature = "experimental-display-writes")]
+        setsid,
+    )
 }
 
 fn inventory_displays_using(program: &Path) -> io::Result<Vec<DisplayOutput>> {

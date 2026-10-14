@@ -639,7 +639,14 @@ pub fn temporarily_disable_output(
         ));
     }
     let nonce = generate_nonce()?;
-    temporarily_disable_output_using(Path::new("kscreen-doctor"), restore_point, delay, nonce)
+    let policy = super::default_helper_policy();
+    temporarily_disable_output_using(
+        policy.kscreen_doctor(),
+        policy.setsid(),
+        restore_point,
+        delay,
+        nonce,
+    )
 }
 
 fn running_executable() -> io::Result<PathBuf> {
@@ -701,6 +708,7 @@ fn worker_arguments(
 
 fn temporarily_disable_output_using(
     kscreen_program: &Path,
+    setsid_program: &Path,
     restore_point: &DisplayRestorePoint,
     delay: Duration,
     nonce: WatchdogNonce,
@@ -712,7 +720,7 @@ fn temporarily_disable_output_using(
         delay,
         nonce,
         ParentPhaseBudgets::worker_bounds(),
-        |arguments| WatchdogChild::spawn(&executable, arguments),
+        |arguments| WatchdogChild::spawn_using(setsid_program, &executable, arguments),
     )
 }
 
@@ -730,7 +738,7 @@ fn temporarily_disable_output_with_worker_using(
         delay,
         nonce,
         ParentPhaseBudgets::worker_bounds(),
-        |arguments| WatchdogChild::spawn(worker_program, arguments),
+        |arguments| WatchdogChild::spawn_using(Path::new("setsid"), worker_program, arguments),
     )
 }
 
@@ -884,8 +892,17 @@ struct WatchdogChild {
 }
 
 impl WatchdogChild {
+    #[cfg(test)]
     fn spawn(program: &Path, arguments: &[OsString]) -> io::Result<Self> {
-        let mut child = Command::new("setsid")
+        Self::spawn_using(Path::new("setsid"), program, arguments)
+    }
+
+    fn spawn_using(
+        setsid_program: &Path,
+        program: &Path,
+        arguments: &[OsString],
+    ) -> io::Result<Self> {
+        let mut child = Command::new(setsid_program)
             .arg("--wait")
             .arg(program)
             .args(arguments)
@@ -1130,8 +1147,9 @@ pub fn run_display_watchdog_worker(
     }
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let policy = super::default_helper_policy();
     run_display_watchdog_worker_using(
-        Path::new("kscreen-doctor"),
+        policy.kscreen_doctor(),
         restore_point,
         delay,
         nonce,

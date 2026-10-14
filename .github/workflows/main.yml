@@ -22,15 +22,30 @@ jobs:
       run: cargo clippy --all-targets --locked --features experimental-display-writes -- -D warnings
     - name: Clippy combined writes
       run: cargo clippy --all-targets --locked --features "experimental-writes experimental-display-writes" -- -D warnings
+    - name: Clippy packaged read-only helper paths
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+      run: cargo clippy --all-targets --locked --features packaged-helper-paths -- -D warnings
+    - name: Clippy packaged display writes
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
+      run: cargo clippy --all-targets --locked --features packaged-display-writes -- -D warnings
     - name: Build default features
       run: cargo build --locked
     - name: Test packaged read-only helper identity
       env:
         DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
       run: cargo test --locked --features packaged-helper-paths --test packaged_display_paths
+    - name: Test packaged display-write helper identity
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
+      run: cargo test --locked --features packaged-display-writes --test packaged_display_paths
     - name: Test packaged helper build guards
       env:
         DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
       run: tests/check_packaged_build_guards.sh
     - name: Test default features
       run: cargo test --locked
