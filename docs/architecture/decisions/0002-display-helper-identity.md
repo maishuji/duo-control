@@ -1,6 +1,6 @@
 # ADR 0002: Display helper executable identity
 
-- **Status:** Accepted; compile-time path policy implemented; Debian 12 read-only package install/inventory passed; one local packaged-path writer X11 trial passed; writer-enabled `.deb` built and fake-root validated, system install pending
+- **Status:** Accepted; compile-time path policy implemented; Debian 12 read-only and writer-enabled package install/read-only invocation/removal passed; one local packaged-path writer X11 trial passed; clean-VM and upgrade acceptance pending
 - **Date:** 2026-10-14
 - **Scope:** `kscreen-doctor` used by read-only display inventory and display control, plus `setsid` used by the experimental write path
 
@@ -43,7 +43,7 @@ Source and development builds may continue resolving helpers through `PATH` only
 
 ## Consequences and release gates
 
-- The source/development default still uses inherited-`PATH` resolution. Both packaged features implement the accepted compiled-path policy, and CI checks their build-time inputs and shadow-`PATH` behavior. The read-only Debian 12 package was installed temporarily and its help and inventory commands succeeded. A local release binary built with the packaged writer feature and absolute helper paths passed one owner-observed three-second X11 display restore trial. The writer-enabled `.deb` has been built, inspected, simulated, extracted, and unpacked in a private fake-root; it has not been system-installed. Installed helper ownership/version checks, broader session acceptance, and other hardware/session cases remain pending.
+- The source/development default still uses inherited-`PATH` resolution. Both packaged features implement the accepted compiled-path policy, and CI checks their build-time inputs and shadow-`PATH` behavior. The read-only Debian 12 package was installed temporarily and its help and inventory commands succeeded. A local release binary built with the packaged writer feature and absolute helper paths passed one owner-observed three-second X11 display restore trial. The writer-enabled `.deb` has been built, inspected, simulated, extracted, and unpacked in a private fake-root, then temporarily installed on the target. Installed help and read-only inventory passed; removal was confirmed. No hardware operation was run from that installed package. Clean-VM/upgrade, installed helper ownership/version checks, broader session acceptance, and other hardware/session cases remain pending.
 - Packaged read-only artifacts use `packaged-helper-paths`; write-enabled packaged artifacts use `packaged-display-writes`. Keep development and test injection structurally separate from packaged paths.
 - CI proves that each packaged feature fails to build with its required path missing, empty, or relative. Packaged artifacts ignore shadow executables in runtime `PATH`; tests cover read-only `displays` and, when writes are enabled, planning, parent, worker, and `setsid`, with exact fake-backed restoration.
 - CLI/help review must prove there is no helper-path option. Source review or a focused test must prove the packaged binary performs no runtime read of the build-input variable names.

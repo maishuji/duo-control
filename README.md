@@ -34,7 +34,7 @@ For package-path acceptance only, an explicit opt-in also builds the experimenta
 DUO_CONTROL_PACKAGE_DISPLAY_WRITES=1 CARGO_BIN=/path/to/cargo packaging/build-deb.sh .private/debian-validation/writer-package
 ```
 
-The writer package remains experimental, requires `--experimental-display-write` for a real operation, and must not be treated as release-ready. The artifact has been inspected, simulated, and unpacked in a private fake-root; it has not been installed through `dpkg`. No hardware command is run by either build mode. To build the development prototype instead, use Rust 1.89 or newer and run `cargo build --locked`. Package installation requires administrator privileges; inspection and build do not. No ASUS daemon installation or hardware permission changes are needed.
+The writer package remains experimental, requires `--experimental-display-write` for a real operation, and must not be treated as release-ready. The artifact has been inspected, simulated, and unpacked in a private fake-root. It was then temporarily installed on the target Debian 12 host; installed help and read-only display inventory succeeded, and it was removed and confirmed absent. No hardware command was run from the installed package. To build the development prototype instead, use Rust 1.89 or newer and run `cargo build --locked`. Package installation requires administrator privileges; inspection and build do not. No ASUS daemon installation or hardware permission changes are needed.
 
 ## Usage
 
