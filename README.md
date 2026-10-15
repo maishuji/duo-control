@@ -26,7 +26,15 @@ There is no release package to install yet. On Debian 12, the repository can bui
 CARGO_BIN=/path/to/cargo packaging/build-deb.sh .private/debian-validation
 ```
 
-The script builds with `packaged-helper-paths`, pins `/usr/bin/kscreen-doctor` at build time, declares `libkf5screen-bin`, and writes the archive only to the selected output directory. Inspect it with `dpkg-deb --info` and `dpkg-deb --contents`; use `dpkg --simulate --unpack` for a non-installing dependency check. Display writes are not included. The read-only package was also installed temporarily on the target Debian 12 host: installed help and display inventory succeeded, and the package was then removed and confirmed absent. This is a local acceptance result, not a release package or clean-VM upgrade test. To build the development prototype instead, use Rust 1.89 or newer and run `cargo build --locked`. Package installation requires administrator privileges; inspection and build do not. No ASUS daemon installation or hardware permission changes are needed.
+By default, the script builds a read-only package with `packaged-helper-paths`, pins `/usr/bin/kscreen-doctor` at build time, declares `libkf5screen-bin`, and writes the archive only to the selected output directory. Inspect it with `dpkg-deb --info` and `dpkg-deb --contents`; use `dpkg --simulate --unpack` for a non-installing dependency check. The read-only package was temporarily installed on the target Debian 12 host: installed help and display inventory succeeded, then the package was removed and confirmed absent. This is local acceptance, not a release package or clean-VM upgrade test.
+
+For package-path acceptance only, an explicit opt-in also builds the experimental display writer with pinned Debian helpers and its `util-linux` dependency:
+
+```sh
+DUO_CONTROL_PACKAGE_DISPLAY_WRITES=1 CARGO_BIN=/path/to/cargo packaging/build-deb.sh .private/debian-validation/writer-package
+```
+
+The writer package remains experimental, requires `--experimental-display-write` for a real operation, and must not be treated as release-ready. The artifact has been inspected, simulated, and unpacked in a private fake-root; it has not been installed through `dpkg`. No hardware command is run by either build mode. To build the development prototype instead, use Rust 1.89 or newer and run `cargo build --locked`. Package installation requires administrator privileges; inspection and build do not. No ASUS daemon installation or hardware permission changes are needed.
 
 ## Usage
 
