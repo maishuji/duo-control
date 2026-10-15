@@ -1,6 +1,6 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-Status: living plan (begun 2026-10-06; aligned 2026-10-13). The default build
+Status: living plan (begun 2026-10-06; aligned 2026-10-15). The default build
 remains read-only and provides fixture-backed LED, touchpad, and KScreen output
 inventory. The non-default `experimental-writes` feature exposes guarded
 keyboard-brightness commands through the fake-tested core and isolated-bus-tested
@@ -10,9 +10,7 @@ the same `duo-control` executable. One approved repeated keyboard-brightness
 trial and one three-second lower-display disable/restore have been owner-confirmed
 on the exact GX650RX under X11. The display trial predates the self-hosted worker
 migration; that migration is fake-validated and did not run a new hardware write.
-These are narrow results, not general model, session, or release support. No GUI
-or Debian package has been implemented. The former `lsblk` practice lookup has
-been retired.
+These are narrow results, not general model, session, or release support. The Debian 12 read-only `.deb` recipe has been built and its temporary install, read-only invocation, and removal have been validated on the target; upgrade, clean-VM, and release acceptance remain open. No GUI or release package has been implemented. The former `lsblk` practice lookup has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -145,8 +143,8 @@ hardware; see the [development commands](../README.md#development--testing).
 | Serialization | Typed data with `serde` + existing `serde_json` | Stable machine-readable status; add `serde` explicitly when derive is needed. |
 | Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
 | Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
-| Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory and the current worker protocol are fake-tested. One predecessor-code GX650RX X11 trial provides narrow historical evidence; current-revision package acceptance, Wayland, other layouts/models, and release enablement remain unvalidated. |
-| Packaging | Debian CLI package plus an optional GUI package; read-only `.deb` validation exists, release packaging remains gated | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. Installed-image and production acceptance remain open. |
+| Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory and the current worker protocol are fake-tested. One predecessor-code GX650RX X11 trial provides narrow historical evidence. Debian 12 read-only package installation/inventory passed; current-worker hardware acceptance, Wayland, other layouts/models, and release enablement remain unvalidated. |
+| Packaging | Debian CLI package plus an optional GUI package; read-only `.deb` validation exists, release packaging remains gated | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. Read-only package installation and invocation passed on the target host; clean-VM, upgrade, write-enabled artifact, and production acceptance remain open. |
 
 GTK4/libadwaita is the recommendation, not a dependency change made today. It
 can run outside GNOME, but verify the target desktop, accessibility, theming,
@@ -176,9 +174,9 @@ A read-only review of the exact Debian Bookworm `libkscreen` source package `4:5
 
 ### Display-control status
 
-Duo Control includes a non-default `experimental-display-writes` build feature with an explicit `display-disable` command and no public worker-path option. The same `duo-control` executable exposes a hidden internal worker mode; the command form and prerequisites are in the README. Each real display trial requires separate, explicit approval for its target and duration. In one earlier owner-approved trial on the GX650RX X11 session, the owner saw the lower `DisplayPort-0` display return after three seconds; final KScreen readback confirmed mode `103` and position `0,2400`, with `eDP` still primary. The first attempt exposed that KScreen clears a disabled output's current mode and position; the watchdog was corrected to restore from its saved snapshot and refuse if other parsed output fields change, then the single successful trial confirmed that predecessor implementation. The same-executable launcher and worker-owned transaction were introduced afterward and validated with fakes only. No immediate hardware rerun was performed for that software-only refactor; current-revision hardware acceptance remains pending.
+Duo Control includes a non-default `experimental-display-writes` build feature with an explicit `display-disable` command and no public worker-path option. The same `duo-control` executable exposes a hidden internal worker mode; the command form and prerequisites are in the README. Each real display trial requires separate, explicit approval for its target and duration. In one earlier owner-approved trial on the GX650RX X11 session, the owner saw the lower `DisplayPort-0` display return after three seconds; final KScreen readback confirmed mode `103` and position `0,2400`, with `eDP` still primary. The first attempt exposed that KScreen clears a disabled output's current mode and position; the watchdog was corrected to restore from its saved snapshot and refuse if other parsed output fields change, then the single successful trial confirmed that predecessor implementation. The same-executable launcher and worker-owned transaction were introduced afterward and validated with fakes only. The current Debian 12 read-only package was since installed temporarily and its installed help and display inventory passed, but this package excludes display writes and the worker has not been exercised on hardware. Current-worker hardware acceptance remains pending.
 
-Removing the caller-selected worker path closes the arbitrary recovery-executable problem, but does not make KScreen transactional. Separate preflight and write operations still have a TOCTOU window with no compare-and-set, generation, or ownership lock. Duo Control also currently resolves `setsid` and `kscreen-doctor` through inherited `PATH`, and its layout equality covers only parsed KScreen fields. The accepted [display helper identity decision](architecture/decisions/0002-display-helper-identity.md) is implemented in code: `packaged-helper-paths` pins read-only inventory to an absolute compile-time KScreen path, and `packaged-display-writes` additionally pins `setsid` and applies the same KScreen path to planning, parent preflight, worker operations, and spawn. Fake-backed packaged artifacts test shadowed-`PATH` resistance. Installed-package dependency/path acceptance remains open; these paths still do not resolve the KScreen TOCTOU or hardware-release gates. Wayland, package/install behavior, suspend/resume, session loss, and other layouts remain unvalidated. Continue testing layout changes, process termination, reporting failures, and restore failures with fakes or a disposable session. A later installed-package acceptance trial is required to validate the self-hosted worker before release and requires separate explicit authorization.
+Removing the caller-selected worker path closes the arbitrary recovery-executable problem, but does not make KScreen transactional. Separate preflight and write operations still have a TOCTOU window with no compare-and-set, generation, or ownership lock. Source/development builds resolve `setsid` and `kscreen-doctor` through inherited `PATH`; packaged builds use the compiled absolute paths described below. Layout equality covers only parsed KScreen fields. The accepted [display helper identity decision](architecture/decisions/0002-display-helper-identity.md) is implemented in code: `packaged-helper-paths` pins read-only inventory to an absolute compile-time KScreen path, and `packaged-display-writes` additionally pins `setsid` and applies the same KScreen path to planning, parent preflight, worker operations, and spawn. Fake-backed packaged artifacts test shadowed-`PATH` resistance. The owner temporarily installed the Debian 12 read-only package, ran installed `--help` and `displays` successfully, and removed it; follow-up checks confirmed the package and `/usr/bin/duo-control` were absent. This validates read-only installed-package behavior and its declared runtime dependency on this host, but not upgrade/purge behavior, a clean VM, or the write-enabled packaged artifact. It also does not validate the current self-hosted display worker against real hardware. KScreen TOCTOU, hardware-release gates, Wayland, suspend/resume, session loss, and other layouts remain open. Continue testing layout changes, process termination, reporting failures, and restore failures with fakes or a disposable session. A separately authorized X11 acceptance trial of the current worker remains required before release.
 
 ## 4. Hardware facts and assumptions to verify
 
@@ -599,14 +597,15 @@ phase, not a request to add another writer.
 2. **Keyboard side effects — pending.** Confirm no trigger takeover, stuck state,
    RGB/effect change, NumberPad change, or display change. Test rather than promise
    firmware persistence. Signal-interruption behavior also remains open.
-3. **Display X11 — historical narrow evidence; current revision pending package
-   acceptance.** One GX650RX X11 `display-disable` trial on the predecessor
-   launcher visibly restored the lower panel after three seconds and matched final
-   KScreen readback. The later same-executable worker migration is fake-validated
-   and does not require an immediate hardware rerun, but the installed self-hosted
-   revision must be covered by a separately authorized acceptance trial before
-   release. Keep the command experimental until broader failure/race review and
-   public CLI semantics are accepted.
+3. **Display X11 — historical hardware evidence; current worker hardware acceptance
+   pending.** One GX650RX X11 `display-disable` trial on the predecessor launcher
+   visibly restored the lower panel after three seconds and matched final KScreen
+   readback. The Debian 12 read-only package's install/remove and installed
+   inventory were validated, but it excludes the display writer. The later
+   same-executable worker migration is fake-validated; a separately authorized
+   hardware acceptance trial is still required before release. Keep the command
+   experimental until broader failure/race review and public CLI semantics are
+   accepted.
 4. **Display Wayland — pending and separately authorized.** Re-run read-only
    discovery first, then validate the same bounded recovery flow only after an
    explicit Wayland-session approval. Plugin presence is not validation.
@@ -639,8 +638,11 @@ configuration; CLI-only builds remain independent of GUI libraries.
 
 Produce Debian packages with correct runtime dependencies, optional GUI
 installation, desktop entry/icon, help/man documentation, and uninstall behavior.
-Test install, upgrade, remove, and purge in a clean Debian VM, including policy
-files, missing hardware, and preservation of administrator settings.
+The read-only package was installed and removed temporarily on the target Debian 12
+host; installed help and display inventory worked, and follow-up checks confirmed
+removal. Still test install, upgrade, remove, and purge in a clean Debian VM,
+including policy files, missing hardware, and preservation of administrator
+settings. The write-enabled package has not been built or accepted.
 
 Exit: Debian CI/package evidence, license notices, security review, hardware
 matrix, and a documented recovery path. A VM validates packaging, not physical
@@ -726,15 +728,18 @@ architecture questions:
   behavior does not authorize or broaden keyboard-backlight writes. The KScreen
   display prototype remains disabled by default; exact selection and restoration
   are fake-tested, with narrow historical GX650RX X11 evidence from before the
-  self-hosted worker migration. Keep current-revision package acceptance, Wayland,
-  other layouts/models, and package enablement gated separately. The installed
+  self-hosted worker migration. Debian 12 read-only installed-package acceptance
+  has passed; keep current-worker hardware acceptance, Wayland, other
+  layouts/models, and write-enabled package release gated separately. The installed
   KWayland plugin alone does not validate Wayland support.
 
 The following are evidence tasks, not open architecture choices: exact daemon API
 compatibility detection; disposable-bus negative-test results; trigger/lifecycle
 coexistence on the target; Duo Control adapter hardware acceptance; every native
 level, hotkey, restart, suspend/resume, and power-source behavior; compatible GTK
-crate/runtime versions; and clean Debian package install/upgrade/removal evidence.
+crate/runtime versions; and clean-VM Debian package install/upgrade/removal and
+write-enabled package acceptance. The read-only package has passed temporary
+install, read-only invocation, and removal on the target Debian 12 host.
 If any required evidence fails, the predetermined fallback is read-only operation,
 not a second writer or weakened guardrail.
 
