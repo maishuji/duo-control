@@ -1,3 +1,4 @@
+pub mod panel_backlight;
 #[cfg(feature = "experimental-display-writes")]
 pub mod watchdog;
 

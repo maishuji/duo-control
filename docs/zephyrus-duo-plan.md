@@ -744,11 +744,21 @@ identity. Never infer the target from output order, name alone, or touchpad/
 keyboard evidence; re-inventory and require an unambiguous, owner-confirmed
 mapping before enabling either control. Keep `eDP` primary and available.
 
-1. **Discover brightness before selecting a writer (read-only).** Inventory
-   which, if any, per-panel brightness/backlight interface actually addresses
-   the lower display, its native range, current value, permissions, and readback
-   behavior. Keep a physical backlight change distinct from X11 gamma/software
-   dimming, which changes the rendered image rather than panel backlight. If
+1. **Discover brightness before selecting a writer (read-only).** On the
+   recorded 2026-10-16 GX650RX session, `/sys/class/backlight/asus_screenpad`
+   is a `raw` backlight exposed below `asus-nb-wmi`, readable at requested and
+   actual value 92 of native maximum 235; its `brightness` attribute is
+   owner-writable (`-rw-r--r--`). The separate `amdgpu_bl0` sits beneath the
+   main `card0-eDP-1` connector (12/255 at observation time). XRandR reports
+   only `Brightness: 1.0` for both X11 outputs; that is software dimming, not
+   physical backlight evidence. The ScreenPad name and platform ancestry make
+   it a strong candidate, **not a validated physical mapping or write/readback
+   path to the lower panel**. Read-only, fixture-backed candidate inventory is
+   implemented; no slider writes are enabled. Confirm which, if any, per-panel
+   interface actually addresses the lower display, its native range, current
+   value, permissions, and readback behavior. Keep a physical backlight change
+   distinct from X11 gamma/software dimming, which changes the rendered image
+   rather than panel backlight. If
    only dimming is feasible, propose a clearly labelled **Dimming** control
    with its limitations for owner approval; do not mislabel it **Brightness**.
    Do not reuse the keyboard LED or `asusd` brightness writer, add a privileged

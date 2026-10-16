@@ -2,6 +2,9 @@ use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState,
     inventory_keyboard_led_candidates,
 };
+use duo_control::display::panel_backlight::{
+    PanelBacklightObservation, observe_screenpad_backlight,
+};
 use duo_control::display::{DisplayOutput, inventory_displays};
 use duo_control::input::{TouchpadInventory, inventory_touchpads};
 use libadwaita::{self as adw, glib, gtk, prelude::*};
@@ -60,7 +63,10 @@ impl RefreshTracker {
 enum Observation {
     Keyboard(io::Result<Vec<CandidateEvidence>>),
     Touchpads(io::Result<TouchpadInventory>),
-    Display(io::Result<Vec<DisplayOutput>>),
+    Display(
+        io::Result<Vec<DisplayOutput>>,
+        io::Result<Option<PanelBacklightObservation>>,
+    ),
 }
 
 impl Observation {
@@ -68,7 +74,7 @@ impl Observation {
         match self {
             Self::Keyboard(_) => Surface::Keyboard,
             Self::Touchpads(_) => Surface::Touchpads,
-            Self::Display(_) => Surface::Display,
+            Self::Display(_, _) => Surface::Display,
         }
     }
 }
@@ -218,6 +224,23 @@ fn display_text(result: io::Result<Vec<DisplayOutput>>) -> String {
     }
 }
 
+fn lower_brightness_text(result: io::Result<Option<PanelBacklightObservation>>) -> String {
+    match result {
+        Ok(Some(value)) => format!(
+            "ScreenPad backlight candidate: requested {} / {}, actual {} / {} ({}). Lower-panel identity and write behavior unverified; brightness control unavailable.",
+            value.brightness,
+            value.max_brightness,
+            value.actual_brightness,
+            value.max_brightness,
+            value.kind
+        ),
+        Ok(None) => "No ScreenPad backlight candidate; brightness control unavailable.".into(),
+        Err(error) => format!(
+            "Cannot read ScreenPad backlight candidate: {error}; brightness control unavailable."
+        ),
+    }
+}
+
 fn section(title: &str) -> (gtk::Box, gtk::Label) {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let heading = gtk::Label::new(Some(title));
@@ -258,6 +281,14 @@ fn main() {
         content.append(&keyboard_section);
         content.append(&touchpad_section);
         content.append(&display_section);
+        let (lower_section, lower_status) = section("Lower-screen controls (not yet verified)");
+        let brightness_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
+        brightness_scale.set_sensitive(false);
+        brightness_scale.update_property(&[gtk::accessible::Property::Label(
+            "Lower-screen physical brightness unavailable",
+        )]);
+        lower_section.append(&brightness_scale);
+        content.append(&lower_section);
 
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_vexpand(true);
@@ -296,6 +327,8 @@ fn main() {
         let loading_keyboard = keyboard.clone();
         let loading_touchpad = touchpad.clone();
         let loading_display = display.clone();
+        let loading_lower = lower_status.clone();
+        let receiving_scale = brightness_scale.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
             if window_weak.upgrade().is_none() {
                 return glib::ControlFlow::Break;
@@ -310,7 +343,14 @@ fn main() {
                 match observation {
                     Observation::Keyboard(result) => keyboard.set_text(&keyboard_text(result)),
                     Observation::Touchpads(result) => touchpad.set_text(&touchpad_text(result)),
-                    Observation::Display(result) => display.set_text(&display_text(result)),
+                    Observation::Display(result, backlight) => {
+                        display.set_text(&display_text(result));
+                        if let Ok(Some(value)) = &backlight {
+                            receiving_scale.set_range(0.0, f64::from(value.max_brightness));
+                            receiving_scale.set_value(f64::from(value.actual_brightness));
+                        }
+                        lower_status.set_text(&lower_brightness_text(backlight));
+                    }
                 }
             }
             glib::ControlFlow::Continue
@@ -324,6 +364,7 @@ fn main() {
             loading_keyboard.set_text("Loading…");
             loading_touchpad.set_text("Loading…");
             loading_display.set_text("Loading…");
+            loading_lower.set_text("Loading…");
 
             let keyboard_sender = sender.clone();
             std::thread::spawn(move || {
@@ -337,7 +378,13 @@ fn main() {
             });
             let display_sender = sender.clone();
             std::thread::spawn(move || {
-                let _ = display_sender.send((id, Observation::Display(inventory_displays())));
+                let _ = display_sender.send((
+                    id,
+                    Observation::Display(
+                        inventory_displays(),
+                        observe_screenpad_backlight(Path::new("/sys/class/backlight")),
+                    ),
+                ));
             });
         });
         window.present();
@@ -350,6 +397,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenpad_candidate_does_not_enable_unverified_brightness_control() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/display_backlight");
+        let text = lower_brightness_text(observe_screenpad_backlight(&root));
+        assert!(text.contains("requested 92 / 235, actual 92 / 235"));
+        assert!(text.contains("identity and write behavior unverified"));
+        assert!(text.contains("control unavailable"));
+    }
+
+    #[test]
+    fn absent_screenpad_does_not_claim_zero_brightness() {
+        assert!(lower_brightness_text(Ok(None)).contains("No ScreenPad backlight candidate"));
+    }
 
     #[test]
     fn empty_keyboard_inventory_does_not_claim_a_device() {
