@@ -10,11 +10,18 @@ experimental-writes = []
 experimental-display-writes = []
 packaged-helper-paths = []
 packaged-display-writes = ["experimental-display-writes", "packaged-helper-paths"]
+gui = ["dep:libadwaita"]
 
 [dependencies]
 clap = { version = "4.5.60", features = ["derive"] }
 serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
+libadwaita = { version = "=0.5.3", optional = true }
+
+[[bin]]
+name = "duo-control-gui"
+path = "src/gui.rs"
+required-features = ["gui"]
 
 [[test]]
 name = "packaged_display_paths"

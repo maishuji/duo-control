@@ -12,7 +12,7 @@ on the exact GX650RX under X11. A separately authorized three-second X11 trial h
 self-hosted worker on the exact GX650RX: the owner saw the lower panel turn off
 and return, the watchdog reported successful restoration, and immediate KScreen
 readback matched the pre-test layout. This remains narrow evidence, not general
-model, session, or release support. The Debian 12 read-only `.deb` passed temporary install, read-only invocation, and removal on the target. An opt-in writer-enabled `.deb` has been built, inspected, simulated, unpacked and version-upgraded/removed in a private fake-root, then temporarily installed on the target; installed help and read-only inventory passed and removal was confirmed. The installed writer-enabled package has now passed one separately authorized three-second X11 disable/restore trial on the exact target. A clean Debian 12 container also passed install/upgrade/purge; full clean-VM validation, broader hardware acceptance, and release readiness remain open. No GUI or release package has been implemented. The former `lsblk` practice lookup has been retired.
+model, session, or release support. The Debian 12 read-only `.deb` passed temporary install, read-only invocation, and removal on the target. An opt-in writer-enabled `.deb` has been built, inspected, simulated, unpacked and version-upgraded/removed in a private fake-root, then temporarily installed on the target; installed help and read-only inventory passed and removal was confirmed. The installed writer-enabled package has now passed one separately authorized three-second X11 disable/restore trial on the exact target. A clean Debian 12 container also passed install/upgrade/purge; full clean-VM validation, broader hardware acceptance, and release readiness remain open. An opt-in read-only GTK4/libadwaita GUI prototype now builds and displays observations; it is not an accepted or packaged GUI. No release package has been implemented. The former `lsblk` practice lookup has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -101,10 +101,10 @@ hardware surfaces into one assumed backend.
   abrupt parent-process death recovery is separately fake-tested. Fake tests cover
   protocol mismatch, parent termination, stale layouts, reporting failures,
   command/readback failures, bounded exit, and already-restored state. One earlier
-  owner-approved GX650RX X11 trial visibly
-  restored the lower display after three seconds, but no hardware write was run
-  for the self-hosted worker migration. Wayland and other configurations remain
-  unvalidated.
+  owner-approved GX650RX X11 trial visibly restored the lower display after
+  three seconds; the current self-hosted worker has since passed separately
+  authorized local-binary and installed-package three-second X11 trials on the
+  same target. Wayland and other configurations remain unvalidated.
 - [`src/backlight/sysfs.rs`](../src/backlight/sysfs.rs): read-only candidate-name
   enumeration and per-candidate level, trigger, and parent-driver observations.
   An inventory preserves independent failures but does not verify device
@@ -148,15 +148,18 @@ hardware; see the [development commands](../README.md#development--testing).
 | Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory and the current worker protocol are fake-tested. The current worker also passed one owner-observed three-second GX650RX X11 disable/restore trial using a locally built writer-enabled release binary with pinned helper paths. Debian 12 read-only package installation/inventory passed separately. The write-enabled `.deb` was built, fake-root validated, temporarily installed for read-only help/inventory, and removed. It then passed one separately authorized three-second `DisplayPort-0` X11 trial: the owner saw the lower panel turn off and return, the watchdog reported success, and post-test readback matched baseline. A clean Debian 12 container passed package install/upgrade/purge; a full clean-VM test, Wayland, other layouts/models, and release enablement remain open. |
 | Packaging | Debian CLI package plus an optional GUI package; read-only `.deb` validation exists, release packaging remains gated | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. Read-only package installation and invocation passed on the target host; the writer-enabled artifact passed temporary target install/remove using read-only commands, while a full clean-VM test, broader hardware acceptance, and production acceptance remain open; the Debian 12 container passed install/upgrade/purge. |
 
-GTK4/libadwaita is the recommendation, not a dependency change made today. It
-can run outside GNOME, but verify the target desktop, accessibility, theming,
-Wayland, and X11. Do a short prototype on the target Debian installation before
-locking crate versions. Iced/egui are alternatives if native GNOME-style
-integration is not wanted. A webview stack is unnecessary for this small UI.
+GTK4/libadwaita is the selected direction for the native Rust desktop GUI.
+The target Debian 12 installation has GTK 4.8.3 and libadwaita 1.2.2
+headers/runtimes; the optional Rust libadwaita 0.5.3 dependency builds with
+Rust 1.89 against those libraries. The recorded KDE/X11 session has a narrow
+build/launch and single-window reactivation check; Wayland and detailed
+accessibility remain separate validations. No webview, browser UI, or root-run
+GUI is used.
 
-Keep GUI dependencies behind a feature or in a later separate package so the
-CLI and its tests build without GTK development libraries. The package and CLI
-are named `duo-control`; a later GUI can use the same product name.
+The `gui` feature and `required-features`-gated `duo-control-gui` binary isolate
+the desktop dependencies from the default CLI and tests. GUI Debian packaging
+is a later, separate release gate; the CLI-only Debian artifact must continue
+to build without GTK development or runtime libraries.
 
 ### Secondary-display control recommendation
 
@@ -289,7 +292,7 @@ narrow GX650RX X11 validation; broader acceptance remains open:
   pre/post trigger checks, readback, and bounded D-Bus calls are implemented and
   covered by fakes/disposable-bus tests. One trial containing two level-1
   decreases and restorations was owner-confirmed on hardware; broader acceptance remains gated by Phase 3.
-- `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype; the current worker is fake-tested, with one owner-confirmed predecessor-code X11 trial. Other session types remain unvalidated.
+- `display`: read-only KScreen inventory plus a separate, feature-gated timed-disable prototype; the current worker is fake-tested and has narrow owner-confirmed local-binary and installed-package X11 trials. Other session types remain unvalidated.
 
 Keep domain logic independent of GTK, CLI parsing, concrete D-Bus proxies, and
 absolute sysfs paths. Use a controlled fixture root for sysfs tests, not the
@@ -327,9 +330,9 @@ only in the non-default `experimental-display-writes` build, requires the
 explicit `--experimental-display-write` flag, and limits the temporary disable
 to 1–60 seconds. It relaunches the same executable in a hidden worker mode and
 accepts no caller-selected recovery program. The current architecture has
-fake-backed coverage; its restoration behavior has one narrow predecessor-code
-GX650RX X11 hardware trial, but the self-hosted worker refactor has not been run
-on hardware. Never use it on hardware without approval for that specific trial.
+fake-backed coverage and narrow owner-confirmed current-worker GX650RX X11
+trials from both a local binary and a temporary installed package. Never use
+it on hardware without approval for that specific trial.
 
 Use native integer levels and report the range. Do not pretend a four-level
 keyboard has continuous 0–100% control.
@@ -352,17 +355,34 @@ prototype currently reports text diagnostics and process status; define any
 machine-readable display-control contract before treating it as a stable public
 interface.
 
-### GUI contract proposal
+### GUI contract proposal (read-only first)
 
-One small window: device/status, on/off switch, discrete level selector, refresh,
-and actionable errors. Disable unsupported or unavailable operations. Do not
-show a success state until the backend reports the outcome; distinguish a
-requested level from an observed level when confirmation is incomplete.
+The first window is an observation dashboard, not a hardware controller. Show
+keyboard LED candidates and their independent evidence, the sole-candidate
+status only when unambiguous (identity remains unverified), touchpad-name/HID
+observations (NumberPad state unverified), and KDE display outputs (no automatic
+physical Duo-panel selection). Provide a manual Refresh action and separate
+loading, empty, ambiguous, unavailable, and actionable error states for each
+surface. A missing KScreen session must not blank otherwise available data.
+Do not imply that touchpad metadata enables or toggles NumberPad.
 
-Handle keyboard navigation, accessible labels, focus, contrast, and a disabled
-state on non-ASUS machines. Keep D-Bus/I/O work off the GTK main thread and
-handle cancellation, daemon restart, and stale responses. Reflect external
-brightness changes without overwriting the owner's hotkey actions.
+Call reusable typed read-only library APIs shared with the CLI; extract any
+CLI-owned formatting/orchestration into library-side queries as needed. Do not
+shell out to `duo-control`, duplicate discovery parsers in widgets, or turn a
+failed status query into a guessed device. Run sysfs and KScreen I/O off the GTK
+main thread; marshal results back to it, distinguish concurrent surfaces, and
+ignore superseded refresh results (e.g. generation tokens). Only live readback
+counts as observed state. No background polling is required for the MVP:
+refresh after activation and on demand; reconsider polling only if tested for
+external changes, cancellation, lifecycle, and resource use.
+
+Use accessible labels/status messages, keyboard navigation and focus, adequate
+contrast, and legible dense output on the target KDE/X11 desktop. No GUI
+brightness switch, display-disable button, or NumberPad toggle in the first
+release. Later opt-in controls must call the same guarded service paths as the
+CLI, report requested versus observed state, remain disabled when unsupported,
+and pass their own security, error, lifecycle, and exact-hardware acceptance
+gates; merely hiding an experimental command behind a button is insufficient.
 
 ## 6. Security and authorization gate
 
@@ -604,10 +624,12 @@ phase, not a request to add another writer.
    `packaged-display-writes` disabled `DisplayPort-0` for three seconds. The owner
    saw the lower panel turn off and return; the watchdog reported successful
    restoration and immediate KScreen readback matched the original mode and
-   position with `eDP` still primary. This does not validate a write-enabled
-   `.deb`, Wayland, other layouts/models, or recovery from host/session failure.
-   Keep the command experimental until broader failure/race review and public CLI
-   semantics are accepted.
+   position with `eDP` still primary. A separately authorized trial from the
+   temporarily installed writer-enabled `.deb` also reported successful restore,
+   with owner-observed return and matching readback. Neither validates Wayland,
+   other layouts/models, or recovery from host/session failure. Keep the command
+   experimental until broader failure/race review and public CLI semantics are
+   accepted.
 4. **Display Wayland — pending and separately authorized.** Re-run read-only
    discovery first, then validate the same bounded recovery flow only after an
    explicit Wayland-session approval. Plugin presence is not validation.
@@ -626,15 +648,80 @@ coexistence evidence, safe restoration, and no unintended RGB, NumberPad, or
 display changes. X11 display evidence does not satisfy Wayland acceptance. All
 other configurations remain read-only until separately validated.
 
-### Phase 5 — Build the modern GUI
+### Phase 5 — Deliver a native read-only GUI in parallel with Phase 4
 
-Prototype GTK4/libadwaita on target Debian, choose compatible versions, then
-implement the small window on the shared service. Validate nonblocking updates,
-error/denial states, keyboard navigation, accessibility, external changes, and
-the intended Wayland/X11 sessions. No hardware logic duplicated in widgets.
+Phase 4 hardware-write acceptance does **not** block a read-only GUI prototype.
+Build the first useful desktop app without requesting root or touching hardware
+state. Work in small passing slices, with focused commits and tests:
 
-Exit: the GUI matches CLI semantics and works as a normal user on the validated
-configuration; CLI-only builds remain independent of GUI libraries.
+1. **Compatibility probe — build, timed launch, and initial owner feedback.**
+   Debian 12 has GTK4 4.8.3 and libadwaita 1.2.2 headers/runtimes. Opt-in
+   `libadwaita = 0.5.3` resolves to GTK Rust bindings 0.7.3 and builds on Rust
+   1.89. The normal-user KDE/X11 binary remained running until a four-second
+   test timeout (exit 124); this proves startup only. The owner later replied
+   "c'est ok" after the GUI checklist, which supports initial usability on the
+   active X11 session but does not itemize screen-reader, navigation, or every
+   output state. GTK warned about an unrelated `gtk-modules` setting in the
+   user's GTK4 configuration. Do not infer support from newer upstream APIs or
+   add a mandatory CLI GUI dependency.
+2. **Frontend boundary — initial implementation.** The opt-in
+   `duo-control-gui` binary uses existing public typed read-only inventory
+   functions from the library, with no CLI subprocess bridge, duplicated parser,
+   or hardware writes. The default CLI test suite still passes without GTK
+   features. Extract any additional shared read-only queries only when a real
+   need arises; keep existing fixture tests and CLI behavior intact.
+3. **Usable observation window — prototype only.** Three inventory sections,
+   manual Refresh, loading messages, candidate ambiguity, per-section errors,
+   and explicit identity/NumberPad/panel uncertainty are implemented. Candidate
+   levels, attribute errors, and display modes now have readable summaries rather
+   than Rust debug structs. All parsed KScreen fields used by the CLI are shown,
+   without claiming a physical Duo-panel mapping. LED fixtures, a touchpad-local
+   error, a sample display output, and missing/single-candidate cases cover the
+   basic presenter contract. The owner reported the GUI "ok" on X11; this is
+   not detailed visual, screen-reader, or complete-state acceptance.
+4. **Responsiveness and quality — in progress.** Sysfs and KScreen queries run
+   in independent background workers; each section updates as its result arrives.
+   A refresh stays disabled until all three reply, preventing overlapping
+   KScreen queries; a tested generation/surface tracker rejects stale or
+   duplicate results. Re-activating the application presents its existing window
+   rather than starting another inventory: on this KDE/X11 login, two bounded
+   normal-user launches produced the same single visible X11 window ID, the
+   second process exited successfully, and no window remained after cleanup.
+   This is narrow local lifecycle evidence, not Wayland validation. Headings
+   have semantic roles and the close button has an accessible label. A separate
+   Ubuntu CI job is configured to install GTK development libraries and
+   build/test the GUI on Rust 1.89, then lint on
+   stable; it has not run on a GitHub runner and is not a Debian 12 validation.
+   Remaining: more fixture states, target KDE/X11 visual and keyboard-only
+   navigation, screen-reader checks where available, focus and contrast. No
+   privileged or live display-write tests belong in GUI CI.
+
+   **Target-session acceptance (initial owner feedback; itemized checks open):**
+   run `make gui` from the repository root in the normal KDE/X11 login (no
+   `sudo`). Confirm
+   the keyboard, touchpad, and display sections show observations or specific
+   errors rather than implying NumberPad/Duo identity; click Refresh and confirm
+   sections update independently and the button re-enables. Use Tab/Shift+Tab
+   to reach Refresh and the header-bar Close button, activate them with the
+   keyboard, and check the button labels with a screen reader if available.
+   Report missing controls, clipped text, poor contrast, freezes, or any
+   unexpected change to keyboard lighting or display layout. Closing the window
+   must end the process without leaving a background GUI running. This is a
+   read-only desktop check, not hardware-write acceptance.
+5. **Separate future gates.** Consider GUI write controls only after the relevant
+   Phase 3/4 service, authorization, and exact-host acceptance; require observed
+   readback and explicit UI treatment of denial/uncertain completion. Validate
+   Wayland separately in a genuine Wayland session. GUI `.deb`, desktop entry,
+   icon, dependencies, install/upgrade/remove, and release inclusion belong to
+   Phase 6, not the first window.
+
+**Read-only MVP exit:** an opt-in native GUI launches as a normal user on Debian
+12 KDE/X11, shows accurate shared-library observations for all three surfaces,
+refreshes without freezing or stale overwrites, makes uncertainty/errors clear,
+passes fixture-driven state tests and manual accessibility/navigation smoke
+checks, and leaves `cargo test --locked`/the default CLI independent of GTK.
+No brightness/display/NumberPad write action, Wayland claim, or release package
+is implied by this exit.
 
 ### Phase 6 — Package and release a narrow, honest v0.1
 
@@ -673,10 +760,11 @@ to demonstrate the red phase.
 
 The Ubuntu pull-request workflow gates changes on project-wide formatting,
 Clippy with warnings denied, a locked build, and tests on stable Rust; a separate
-job runs locked tests on the declared Rust 1.89 minimum. Adapt commands to the
-features chosen later and add separate CLI-only and GUI/target-Debian jobs when
-those features exist. The workflow changes have been checked locally, but have
-not yet been observed on a GitHub runner.
+job runs locked tests on the declared Rust 1.89 minimum. A new separate Ubuntu
+GUI job installs GTK development libraries, builds/tests the opt-in GUI on
+Rust 1.89, and lints it on stable without changing the CLI-only jobs. This is
+not a Debian 12 job or desktop smoke test. The workflow has been checked locally,
+but has not yet been observed on a GitHub runner.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs
@@ -693,8 +781,11 @@ Illustrative subjects, not an obligation to use exactly this sequence:
 8. `docs(security): select the authorized hardware backend`
 9. `feat(service): authorize scoped keyboard brightness changes`
 10. `feat(cli): add keyboard brightness and on-off commands`
-11. `feat(gui): add a native keyboard backlight window`
-12. `chore(debian): package the validated CLI and GUI`
+11. `build(gui): probe Debian 12 GTK compatibility behind an opt-in binary`
+12. `refactor(core): share typed read-only queries with frontends`
+13. `feat(gui): show read-only device and display observations`
+14. `test(gui): cover refresh and unavailable states`
+15. `chore(debian): package the validated CLI and optional GUI`
 
 Split or combine according to logical independence, not file count. Each
 behavioral commit includes its tests and directly related docs. Nontrivial
@@ -728,17 +819,20 @@ architecture questions:
 - CLI semantics: native integer levels; `off` means `0`; `on` preserves an
   observed nonzero level or selects maximum when off; no remembered-level state
   in v0.1. Write commands never accept a custom sysfs root.
-- Delivery: CLI first; GTK4/libadwaita GUI only after the shared service and CLI
-  pass hardware acceptance. Package initially for the owner's Debian system;
-  do not describe it as official Debian support or archive inclusion.
+- Delivery: keep the CLI usable independently; begin an opt-in, read-only
+  GTK4/libadwaita desktop GUI now, in parallel with write-path hardware
+  acceptance. GUI write controls need their own later safety/acceptance gate.
+  Package initially for the owner's Debian system; do not describe it as
+  official Debian support or archive inclusion.
 - NumberPad and secondary-screen control remain separate tracks. Their observed
   behavior does not authorize or broaden keyboard-backlight writes. The KScreen
   display prototype remains disabled by default; exact selection and restoration
-  are fake-tested, with narrow historical GX650RX X11 evidence from before the
-  self-hosted worker migration. Debian 12 read-only installed-package acceptance
-  has passed; keep current-worker hardware acceptance, Wayland, other
-  layouts/models, and write-enabled package release gated separately. The installed
-  KWayland plugin alone does not validate Wayland support.
+  are fake-tested, with narrow owner-confirmed GX650RX X11 trials of the
+  current self-hosted worker from a local build and a temporarily installed
+  writer-enabled package. Debian 12 read-only installed-package acceptance has
+  also passed; keep broader hardware acceptance, Wayland, other layouts/models,
+  and write-enabled package release gated separately. The installed KWayland
+  plugin alone does not validate Wayland support.
 
 The following are evidence tasks, not open architecture choices: exact daemon API
 compatibility detection; disposable-bus negative-test results; trigger/lifecycle

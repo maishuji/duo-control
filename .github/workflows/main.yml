@@ -56,6 +56,28 @@ jobs:
     - name: Test combined writes
       run: cargo test --locked --features "experimental-writes experimental-display-writes"
 
+  gui:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install GTK and libadwaita development libraries
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy
+    - name: Install minimum Rust for GUI tests
+      run: rustup toolchain install 1.89.0 --profile minimal
+    - name: Build and test GUI on minimum Rust
+      run: |
+        cargo +1.89.0 build --locked --features gui --bin duo-control-gui
+        cargo +1.89.0 test --locked --features gui --all-targets
+    - name: Lint GUI on stable Rust
+      run: cargo clippy --all-targets --locked --features gui -- -D warnings
+
   minimum-rust:
     runs-on: ubuntu-latest
 
