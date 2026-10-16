@@ -779,10 +779,12 @@ mapping before enabling either control. Keep `eDP` primary and available.
    library/service path as the CLI, with explicit X11 opt-in, fresh KScreen
    selection, preflight, snapshots, bounded calls, observed readback, drift
    refusal, and distinct unavailable/uncertain/recovery-failed states. The
-   current watchdog restarts `/proc/self/exe` in a hidden **CLI** mode; calling
-   it unchanged from `duo-control-gui` would restart a binary without that
-   worker entry point. Refactor and fake-test worker dispatch/executable
-   identity for both frontends **before** any GUI display write; do not shell
+   watchdog restarts `/proc/self/exe` in a hidden worker mode. Both CLI and GUI
+   now dispatch the same shared worker arguments and library restoration path
+   before GTK starts; invalid requests have been subprocess-tested on both
+   executables without changing the display. This closes the missing-GUI-worker
+   entry-point issue, **not** the need for a GUI action policy, fake-backed
+   lifecycle/recovery tests, or an exact-host trial. Do not shell
    out to the CLI or duplicate restoration logic in widgets. Only advertise
    On/Off based on observed state, not the requested action.
 4. **Define slider semantics after backend evidence.** Use the verified native

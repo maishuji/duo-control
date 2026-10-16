@@ -1,3 +1,5 @@
+#[cfg(feature = "experimental-display-writes")]
+use clap::Parser;
 use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState,
     inventory_keyboard_led_candidates,
@@ -5,6 +7,8 @@ use duo_control::backlight::sysfs::{
 use duo_control::display::panel_backlight::{
     PanelBacklightObservation, observe_screenpad_backlight,
 };
+#[cfg(feature = "experimental-display-writes")]
+use duo_control::display::watchdog::WatchdogWorkerArgs;
 use duo_control::display::{DisplayOutput, inventory_displays};
 use duo_control::input::{TouchpadInventory, inventory_touchpads};
 use libadwaita::{self as adw, glib, gtk, prelude::*};
@@ -256,7 +260,26 @@ fn section(title: &str) -> (gtk::Box, gtk::Label) {
     (container, detail)
 }
 
+#[cfg(feature = "experimental-display-writes")]
+#[derive(Parser)]
+struct HiddenWorker {
+    #[command(flatten)]
+    request: WatchdogWorkerArgs,
+}
+
 fn main() {
+    #[cfg(feature = "experimental-display-writes")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__display-watchdog")) {
+        let result = HiddenWorker::try_parse_from(std::env::args_os().skip(1))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+            .and_then(|worker| worker.request.run());
+        if let Err(error) = result {
+            eprintln!("display watchdog error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let app = adw::Application::builder()
         .application_id("io.github.duo_control.DuoControl")
         .build();

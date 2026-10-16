@@ -10,14 +10,10 @@ use duo_control::backlight::sysfs::{
     inventory_keyboard_led_candidates,
 };
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::{
-    WatchdogNonce, run_display_watchdog_worker, temporarily_disable_output,
-};
+use duo_control::display::watchdog::{WatchdogWorkerArgs, temporarily_disable_output};
 use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::{
-    DisplayPlanError, DisplayPosition, DisplayRestorePoint, plan_display_disable,
-};
+use duo_control::display::{DisplayPlanError, plan_display_disable};
 use duo_control::input::{HidIdentity, inventory_touchpads};
 use serde_json::{Value, json};
 use std::io;
@@ -88,22 +84,7 @@ enum Commands {
     },
     #[cfg(feature = "experimental-display-writes")]
     #[command(name = "__display-watchdog", hide = true)]
-    DisplayWatchdog {
-        #[arg(long, required = true)]
-        experimental_display_write: bool,
-        #[arg(long)]
-        output: String,
-        #[arg(long)]
-        mode_id: String,
-        #[arg(long, allow_hyphen_values = true)]
-        x: i64,
-        #[arg(long, allow_hyphen_values = true)]
-        y: i64,
-        #[arg(long, value_name = "MILLISECONDS")]
-        after_ms: u64,
-        #[arg(long)]
-        nonce: String,
-    },
+    DisplayWatchdog(WatchdogWorkerArgs),
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
         /// Emit JSON evidence without claiming NumberPad support or state.
@@ -152,31 +133,6 @@ fn run_display_disable(
     )?;
     eprintln!("display restore watchdog completed successfully");
     Ok(())
-}
-
-#[cfg(feature = "experimental-display-writes")]
-fn run_internal_display_watchdog(
-    output: String,
-    mode_id: String,
-    x: i64,
-    y: i64,
-    after_ms: u64,
-    nonce: String,
-    experimental_display_write: bool,
-) -> io::Result<()> {
-    let nonce = WatchdogNonce::new(nonce)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let restore_point = DisplayRestorePoint {
-        name: output,
-        mode_id,
-        position: DisplayPosition { x, y },
-    };
-    run_display_watchdog_worker(
-        &restore_point,
-        std::time::Duration::from_millis(after_ms),
-        nonce,
-        experimental_display_write,
-    )
 }
 
 #[cfg(feature = "experimental-writes")]
@@ -645,24 +601,8 @@ fn main() -> ExitCode {
             };
         }
         #[cfg(feature = "experimental-display-writes")]
-        Some(Commands::DisplayWatchdog {
-            experimental_display_write,
-            output,
-            mode_id,
-            x,
-            y,
-            after_ms,
-            nonce,
-        }) => {
-            return match run_internal_display_watchdog(
-                output,
-                mode_id,
-                x,
-                y,
-                after_ms,
-                nonce,
-                experimental_display_write,
-            ) {
+        Some(Commands::DisplayWatchdog(request)) => {
+            return match request.run() {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("display watchdog error: {error}");

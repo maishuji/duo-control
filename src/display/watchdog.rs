@@ -1129,6 +1129,47 @@ impl fmt::Display for WorkerFailure {
 
 impl std::error::Error for WorkerFailure {}
 
+/// Arguments shared by the hidden CLI and GUI watchdog entry points.
+#[derive(clap::Args, Debug)]
+pub struct WatchdogWorkerArgs {
+    #[arg(long, required = true)]
+    experimental_display_write: bool,
+    #[arg(long)]
+    output: String,
+    #[arg(long)]
+    mode_id: String,
+    #[arg(long, allow_hyphen_values = true)]
+    x: i64,
+    #[arg(long, allow_hyphen_values = true)]
+    y: i64,
+    #[arg(long)]
+    after_ms: u64,
+    #[arg(long)]
+    nonce: String,
+}
+
+impl WatchdogWorkerArgs {
+    /// Execute the hidden restoration protocol; never use this for a GUI action directly.
+    pub fn run(self) -> io::Result<()> {
+        let nonce = WatchdogNonce::new(self.nonce)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let restore_point = DisplayRestorePoint {
+            name: self.output,
+            mode_id: self.mode_id,
+            position: super::DisplayPosition {
+                x: self.x,
+                y: self.y,
+            },
+        };
+        run_display_watchdog_worker(
+            &restore_point,
+            Duration::from_millis(self.after_ms),
+            nonce,
+            self.experimental_display_write,
+        )
+    }
+}
+
 /// Run the hidden internal display worker over stdin/stdout.
 ///
 /// This entry point is public only so the package's executable can dispatch to
