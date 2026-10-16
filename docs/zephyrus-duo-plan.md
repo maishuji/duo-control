@@ -377,12 +377,15 @@ refresh after activation and on demand; reconsider polling only if tested for
 external changes, cancellation, lifecycle, and resource use.
 
 Use accessible labels/status messages, keyboard navigation and focus, adequate
-contrast, and legible dense output on the target KDE/X11 desktop. No GUI
-brightness switch, display-disable button, or NumberPad toggle in the first
-release. Later opt-in controls must call the same guarded service paths as the
-CLI, report requested versus observed state, remain disabled when unsupported,
-and pass their own security, error, lifecycle, and exact-hardware acceptance
-gates; merely hiding an experimental command behind a button is insufficient.
+contrast, and legible dense output on the target KDE/X11 desktop. The first
+**read-only MVP** has no write controls. After its own safety gates, the next
+X11-specific GUI milestone should offer a lower-display on/off control and,
+only if a separate backend is verified, a lower-display brightness slider.
+These are distinct from keyboard brightness and NumberPad; neither is
+implemented today. GUI write controls must report requested versus observed
+state, remain unavailable when identity/capability is uncertain, and pass their
+own security, error, lifecycle, and exact-hardware acceptance gates. Merely
+hiding an experimental command behind a button is insufficient.
 
 ## 6. Security and authorization gate
 
@@ -413,12 +416,14 @@ A generic udev `MODE`/`GROUP` rule changes device-node permissions; it is not an
 automatic solution for sysfs attribute permissions. Do not ship an unreviewed
 chmod/chown workaround as the default installation path.
 
-### Selected v0.1 write policy
+### Selected v0.1 keyboard-brightness write policy
 
-The following choices are fixed for the first write-capable milestone:
+The following choices are fixed for the first keyboard write-capable milestone;
+secondary-display controls have separate gates:
 
-1. `asusd` is the only writer. The CLI and future GUI call the typed D-Bus adapter;
-   they never invoke `asusctl`, accept a caller-supplied object/sysfs path, or fall
+1. `asusd` is the only keyboard-brightness writer. The CLI and future GUI
+   call the typed D-Bus adapter; they never invoke `asusctl`, accept a
+   caller-supplied object/sysfs path, or fall
    back to direct sysfs.
 2. Writes are available only for the exact allowlisted target configuration:
    GX650RX DMI identity, one `asus::kbd_backlight` candidate, ASUS USB
@@ -630,9 +635,11 @@ phase, not a request to add another writer.
    other layouts/models, or recovery from host/session failure. Keep the command
    experimental until broader failure/race review and public CLI semantics are
    accepted.
-4. **Display Wayland — pending and separately authorized.** Re-run read-only
-   discovery first, then validate the same bounded recovery flow only after an
-   explicit Wayland-session approval. Plugin presence is not validation.
+4. **Display Wayland — deferred by owner until a Wayland login.** X11 remains
+   the current session; the KWayland plugin is not validation. Once the owner
+   chooses to log in to Wayland, re-run read-only discovery and separately
+   approve any bounded write trial. Wayland is not a prerequisite for an
+   explicitly X11-only prototype.
 5. **Host failure behavior — pending.** Repeat safe service-loss and identity-drift
    checks without corrupting policy or disconnecting internal hardware. Keep unsafe
    or destructive fault injection fixture/disposable-bus only.
@@ -693,8 +700,10 @@ state. Work in small passing slices, with focused commits and tests:
    build/test the GUI on Rust 1.89, then lint on
    stable. The owner reports CI is OK; the GUI run and logs have not been
    independently reviewed here. Ubuntu CI is not a Debian 12 validation.
-   Remaining: more fixture states, target KDE/X11 visual and keyboard-only
-   navigation, screen-reader checks where available, focus and contrast. No
+   Remaining for the read-only MVP: more fixture states and itemized KDE/X11
+   keyboard navigation, focus, and contrast checks. The owner elects to defer
+   Orca/screen-reader acceptance until the app has more functionality; preserve
+   accessible roles/labels now, but do not claim screen-reader validation. No
    privileged or live display-write tests belong in GUI CI.
 
    **Target-session acceptance (initial owner feedback; itemized checks open):**
@@ -703,26 +712,91 @@ state. Work in small passing slices, with focused commits and tests:
    the keyboard, touchpad, and display sections show observations or specific
    errors rather than implying NumberPad/Duo identity; click Refresh and confirm
    sections update independently and the button re-enables. Use Tab/Shift+Tab
-   to reach Refresh and the header-bar Close button, activate them with the
-   keyboard, and check the button labels with a screen reader if available.
-   Report missing controls, clipped text, poor contrast, freezes, or any
+   to reach Refresh and the header-bar Close button and activate them with the
+   keyboard. Full Orca/screen-reader review is deferred, not passed. Report
+   missing controls, clipped text, poor contrast, freezes, or any
    unexpected change to keyboard lighting or display layout. Closing the window
    must end the process without leaving a background GUI running. This is a
    read-only desktop check, not hardware-write acceptance.
-5. **Separate future gates.** Consider GUI write controls only after the relevant
-   Phase 3/4 service, authorization, and exact-host acceptance; require observed
-   readback and explicit UI treatment of denial/uncertain completion. Validate
-   Wayland separately in a genuine Wayland session. GUI `.deb`, desktop entry,
-   icon, dependencies, install/upgrade/remove, and release inclusion belong to
-   Phase 6, not the first window.
+5. **Separate future gates.** X11 lower-display controls need the gated work
+   below; keyboard writes and NumberPad control retain their own acceptance
+   tracks. Validate Wayland only after an actual Wayland login. GUI `.deb`,
+   desktop entry, icon, dependencies, install/upgrade/remove, and release
+   inclusion belong to Phase 6, not the first window.
 
 **Read-only MVP exit:** an opt-in native GUI launches as a normal user on Debian
 12 KDE/X11, shows accurate shared-library observations for all three surfaces,
 refreshes without freezing or stale overwrites, makes uncertainty/errors clear,
-passes fixture-driven state tests and manual accessibility/navigation smoke
-checks, and leaves `cargo test --locked`/the default CLI independent of GTK.
+passes fixture-driven state tests and manual keyboard-navigation/focus checks,
+and leaves `cargo test --locked`/the default CLI independent of GTK. Full
+screen-reader acceptance is postponed, not silently treated as passed.
 No brightness/display/NumberPad write action, Wayland claim, or release package
 is implied by this exit.
+
+### Phase 5B — X11 lower-display controls (planned; no GUI writes yet)
+
+The next desired desktop features are **an on/off button for the lower screen**
+and **a slider for that screen's brightness**. Implement and accept these as
+two independent capabilities on the recorded GX650RX KDE/X11 session. Neither
+is provided by the current read-only GUI. `DisplayPort-0` was owner-mapped to
+the lower screen on that session, not established as a permanent model-wide
+identity. Never infer the target from output order, name alone, or touchpad/
+keyboard evidence; re-inventory and require an unambiguous, owner-confirmed
+mapping before enabling either control. Keep `eDP` primary and available.
+
+1. **Discover brightness before selecting a writer (read-only).** Inventory
+   which, if any, per-panel brightness/backlight interface actually addresses
+   the lower display, its native range, current value, permissions, and readback
+   behavior. Keep a physical backlight change distinct from X11 gamma/software
+   dimming, which changes the rendered image rather than panel backlight. If
+   only dimming is feasible, propose a clearly labelled **Dimming** control
+   with its limitations for owner approval; do not mislabel it **Brightness**.
+   Do not reuse the keyboard LED or `asusd` brightness writer, add a privileged
+   helper, or change system policy during discovery. An unavailable or
+   ambiguous capability leaves the slider disabled with a reason.
+2. **Design an actual on/off lifecycle.** The existing feature-gated
+   `display-disable` is a **timed** 1–60-second transaction that restores the
+   screen automatically; it is not a persistent toggle. Define what Off means,
+   including on-click restoration, normal GUI exit, crash/session loss, external
+   KDE changes, and a recovery path from the still-visible primary panel.
+   Recommend a separate, reviewed recovery owner outside the GUI process before
+   permitting an extended Off state; never offer an indefinite off switch that
+   depends solely on the GUI staying alive. If this safety gate cannot be met,
+   offer only a clearly named **Temporarily turn off (3 s)** action with automatic
+   restoration, not a misleading on/off toggle. No such GUI action is authorized
+   or implemented merely by this plan.
+3. **Share the display transaction safely.** The GUI must use the same guarded
+   library/service path as the CLI, with explicit X11 opt-in, fresh KScreen
+   selection, preflight, snapshots, bounded calls, observed readback, drift
+   refusal, and distinct unavailable/uncertain/recovery-failed states. The
+   current watchdog restarts `/proc/self/exe` in a hidden **CLI** mode; calling
+   it unchanged from `duo-control-gui` would restart a binary without that
+   worker entry point. Refactor and fake-test worker dispatch/executable
+   identity for both frontends **before** any GUI display write; do not shell
+   out to the CLI or duplicate restoration logic in widgets. Only advertise
+   On/Off based on observed state, not the requested action.
+4. **Define slider semantics after backend evidence.** Use the verified native
+   per-screen range (not an invented percentage); define a safe non-black
+   minimum and a tested restore/readback policy. Debounce or apply on release
+   rather than writing at every pointer movement, show pending versus observed
+   values, reflect external changes, and never retry blindly after an uncertain
+   result. Test denial, missing output, hotplug, competing changes, and backend
+   failure with fakes before any live trial.
+5. **Gate each exact-host trial separately.** Request explicit owner approval
+   for the target, X11 session, action, value/duration, baseline, visible effect,
+   and rollback before changing either panel property. Verify the lower display
+   alone changed, `eDP` remains primary, keyboard/NumberPad are unaffected, and
+   restoration/readback match the recorded baseline. The past three-second
+   installed-package trial validates only the timed CLI path, not a persistent
+   GUI toggle or brightness slider. Wayland is deferred until the owner logs
+   into a Wayland session; do not block X11 investigation on that switch.
+
+**Separate exits:** the X11 on/off control needs verified independent recovery
+and observed on/off/readback across GUI closure and relevant failures; otherwise
+ship only the honestly labelled timed action. The brightness slider needs a
+proven lower-panel-specific backend, range, readback, and safe failure behavior;
+otherwise leave it unavailable. Neither exit makes the other control, Wayland,
+other models, GUI packaging, or production display writes release-ready.
 
 ### Phase 6 — Package and release a narrow, honest v0.1
 
@@ -807,7 +881,7 @@ architecture questions:
 - Product/binary name: `duo-control`; the practice `lsblk` command stays retired.
 - First write-capable target: only the recorded GX650RX configuration. Other Duo
   models and hardware surfaces require separate evidence and acceptance gates.
-- Writer: compatible pre-existing `asusd` D-Bus only. No `asusctl` subprocess,
+- Keyboard-brightness writer: compatible pre-existing `asusd` D-Bus only. No `asusctl` subprocess,
   direct sysfs writer, helper, automatic daemon installation/management, or
   backend fallback in v0.1.
 - Authorization: accept the host's existing `asusd` system-bus policy as a stated
@@ -825,6 +899,12 @@ architecture questions:
   acceptance. GUI write controls need their own later safety/acceptance gate.
   Package initially for the owner's Debian system; do not describe it as
   official Debian support or archive inclusion.
+- Next GUI capability targets: an X11-only lower-display on/off control and a
+  separately evidenced brightness slider. Neither is implemented or authorized
+  by the read-only GUI MVP. A timed 3-second off/restore is not a persistent
+  toggle; a screen-dimming gamma control is not physical panel brightness.
+  Defer Orca acceptance until the GUI is more complete and Wayland discovery/
+  acceptance until the owner logs in to Wayland. Neither blocks X11 planning.
 - NumberPad and secondary-screen control remain separate tracks. Their observed
   behavior does not authorize or broaden keyboard-backlight writes. The KScreen
   display prototype remains disabled by default; exact selection and restoration
