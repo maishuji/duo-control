@@ -691,7 +691,8 @@ state. Work in small passing slices, with focused commits and tests:
    have semantic roles and the close button has an accessible label. A separate
    Ubuntu CI job is configured to install GTK development libraries and
    build/test the GUI on Rust 1.89, then lint on
-   stable; it has not run on a GitHub runner and is not a Debian 12 validation.
+   stable. The owner reports CI is OK; the GUI run and logs have not been
+   independently reviewed here. Ubuntu CI is not a Debian 12 validation.
    Remaining: more fixture states, target KDE/X11 visual and keyboard-only
    navigation, screen-reader checks where available, focus and contrast. No
    privileged or live display-write tests belong in GUI CI.
@@ -763,8 +764,8 @@ Clippy with warnings denied, a locked build, and tests on stable Rust; a separat
 job runs locked tests on the declared Rust 1.89 minimum. A new separate Ubuntu
 GUI job installs GTK development libraries, builds/tests the opt-in GUI on
 Rust 1.89, and lints it on stable without changing the CLI-only jobs. This is
-not a Debian 12 job or desktop smoke test. The workflow has been checked locally,
-but has not yet been observed on a GitHub runner.
+not a Debian 12 job or desktop smoke test. Local checks passed; the owner
+reports CI is OK, but the GitHub run and logs have not been reviewed here.
 Default tests must never write the developer's actual `/sys` or require root.
 
 ## 9. Small targeted commits and agent handoffs
