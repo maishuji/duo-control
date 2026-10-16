@@ -112,7 +112,7 @@ A non-default, read-only native GUI prototype can be built and launched on Debia
 make gui
 ```
 
-It reads the same library inventories as the CLI and has no write controls. It is not packaged or validated for Wayland; GUI usability and accessibility review are still pending. The default CLI build needs no GTK libraries.
+The default GUI reads the same library inventories as the CLI, shows a read-only native ScreenPad backlight candidate value on a disabled slider, and has no active write controls. A separate `make gui-timed` build offers an **experimental X11-only**, explicitly confirmed **three-second** lower-output disable with a watchdog that attempts restoration after three seconds and verifies parsed KScreen readback on success; failure can leave recovery uncertain. It is not a persistent on/off toggle. Do not activate it without a new, specific approved trial, a confirmed `DisplayPort-0` mapping and a visible primary `eDP` recovery path. The GUI action has not been exercised on live hardware. No physical-brightness slider writes are enabled: candidate identity and visible response remain unverified. Neither GUI is packaged or validated for Wayland; full GUI usability/accessibility review is pending. The default CLI build needs no GTK libraries.
 
 ```sh
 cargo fmt --all -- --check

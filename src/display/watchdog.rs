@@ -1490,6 +1490,48 @@ fn validate_restore_point(
             format!("restore point does not match {context}"),
         ));
     }
+    // DisplayPort-0 is the owner-mapped GX650RX lower panel only in this X11 layout.
+    // Guard it again inside the detached worker, not just before spawning it.
+    if restore_point.name == "DisplayPort-0" {
+        let primary = outputs
+            .iter()
+            .filter(|output| {
+                output.name == "eDP"
+                    && output.connected
+                    && output.enabled
+                    && output.primary
+                    && output
+                        .current_mode
+                        .as_ref()
+                        .is_some_and(|mode| mode.width == 3840 && mode.height == 2400)
+            })
+            .count();
+        let target = outputs
+            .iter()
+            .find(|output| output.name == restore_point.name);
+        if primary != 1
+            || outputs
+                .iter()
+                .filter(|output| output.connected && output.enabled && output.primary)
+                .count()
+                != 1
+            || target.is_none_or(|output| {
+                output
+                    .current_mode
+                    .as_ref()
+                    .is_none_or(|mode| mode.width != 3840 || mode.height != 1100)
+                    || output.position != (super::DisplayPosition { x: 0, y: 2400 })
+                    || output.replication_source != 0
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unsafe {context}: GX650RX lower output requires active primary eDP and confirmed X11 layout"
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1950,6 +1992,25 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn gx650rx_lower_output_requires_primary_edp_even_if_another_output_is_active() {
+        let mut outputs =
+            super::super::parse_kscreen_outputs(ENABLED_LAYOUT.as_bytes()).expect("layout");
+        let primary = outputs
+            .iter_mut()
+            .find(|output| output.name == "eDP")
+            .expect("eDP");
+        primary.enabled = false;
+        primary.primary = false;
+        let mut other = primary.clone();
+        other.name = "HDMI-1".into();
+        other.enabled = true;
+        other.primary = true;
+        outputs.push(other);
+        assert!(super::super::plan_display_disable(&outputs, "DisplayPort-0").is_ok());
+        assert!(validate_restore_point(&outputs, &restore_point(), "test").is_err());
     }
 
     #[test]

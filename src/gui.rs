@@ -8,8 +8,10 @@ use duo_control::display::panel_backlight::{
     PanelBacklightObservation, observe_screenpad_backlight,
 };
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::WatchdogWorkerArgs;
+use duo_control::display::watchdog::{WatchdogWorkerArgs, temporarily_disable_output};
 use duo_control::display::{DisplayOutput, inventory_displays};
+#[cfg(feature = "experimental-display-writes")]
+use duo_control::display::{DisplayRestorePoint, plan_display_disable};
 use duo_control::input::{TouchpadInventory, inventory_touchpads};
 use libadwaita::{self as adw, glib, gtk, prelude::*};
 use std::cell::RefCell;
@@ -62,6 +64,13 @@ impl RefreshTracker {
     fn busy(&self) -> bool {
         self.pending != 0
     }
+}
+
+#[cfg(feature = "experimental-display-writes")]
+enum TrialOutcome {
+    Restored,
+    Refused(io::Error),
+    WatchdogFailed(io::Error),
 }
 
 enum Observation {
@@ -228,6 +237,72 @@ fn display_text(result: io::Result<Vec<DisplayOutput>>) -> String {
     }
 }
 
+#[cfg(feature = "experimental-display-writes")]
+fn plan_gui_trial(
+    outputs: &[DisplayOutput],
+    confirmed_name: &str,
+    session: &str,
+) -> io::Result<DisplayRestorePoint> {
+    if session != "x11" {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "timed GUI trial requires an X11 session",
+        ));
+    }
+    let primaries = outputs
+        .iter()
+        .filter(|output| output.connected && output.enabled && output.primary)
+        .collect::<Vec<_>>();
+    let [primary] = primaries.as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "exactly one active primary output is required",
+        ));
+    };
+    if primary.name != "eDP"
+        || primary
+            .current_mode
+            .as_ref()
+            .is_none_or(|mode| mode.width != 3840 || mode.height != 2400)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "primary eDP does not match the confirmed GX650RX X11 layout",
+        ));
+    }
+    // No connector name alone establishes panel identity; a new session requires the owner's confirmation.
+    if confirmed_name != "DisplayPort-0" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only the owner-confirmed DisplayPort-0 mapping is eligible",
+        ));
+    }
+    let point = plan_display_disable(outputs, confirmed_name).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot plan timed display trial: {error:?}"),
+        )
+    })?;
+    let output = outputs
+        .iter()
+        .find(|output| output.name == confirmed_name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "lower output missing"))?;
+    if output
+        .current_mode
+        .as_ref()
+        .is_none_or(|mode| mode.width != 3840 || mode.height != 1100)
+        || output.position.x != 0
+        || output.position.y != 2400
+        || output.replication_source != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "lower output layout does not match the confirmed GX650RX X11 layout",
+        ));
+    }
+    Ok(point)
+}
+
 fn lower_brightness_text(result: io::Result<Option<PanelBacklightObservation>>) -> String {
     match result {
         Ok(Some(value)) => format!(
@@ -311,6 +386,27 @@ fn main() {
             "Lower-screen physical brightness unavailable",
         )]);
         lower_section.append(&brightness_scale);
+        let timed_off = gtk::Button::with_label("Temporarily turn off lower screen (3 s)");
+        timed_off.set_sensitive(false);
+        lower_section.append(&timed_off);
+        #[cfg(feature = "experimental-display-writes")]
+        let trial_status = gtk::Label::new(Some("Timed action requires session-specific confirmation and a separate authorized trial."));
+        #[cfg(feature = "experimental-display-writes")]
+        {
+            trial_status.set_wrap(true);
+            trial_status.set_xalign(0.0);
+            lower_section.append(&trial_status);
+        }
+        #[cfg(feature = "experimental-display-writes")]
+        let confirmation = gtk::CheckButton::with_label("I confirm DisplayPort-0 is the lower screen on this X11 session; eDP stays on");
+        #[cfg(feature = "experimental-display-writes")]
+        lower_section.append(&confirmation);
+        #[cfg(not(feature = "experimental-display-writes"))]
+        {
+            let unavailable = gtk::Label::new(Some("Timed off requires an experimental-display-writes build and explicit confirmation."));
+            unavailable.set_wrap(true);
+            lower_section.append(&unavailable);
+        }
         content.append(&lower_section);
 
         let scroll = gtk::ScrolledWindow::new();
@@ -330,7 +426,11 @@ fn main() {
         layout.append(&scroll);
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Duo Control — read-only")
+            .title(if cfg!(feature = "experimental-display-writes") {
+                "Duo Control — experimental X11 display control"
+            } else {
+                "Duo Control — read-only"
+            })
             .default_width(720)
             .default_height(560)
             .content(&layout)
@@ -343,8 +443,75 @@ fn main() {
         });
 
         let tracker = Rc::new(RefCell::new(RefreshTracker::default()));
+        let action_pending = Rc::new(std::cell::Cell::new(false));
+        #[cfg(feature = "experimental-display-writes")]
+        {
+            let (action_sender, action_receiver) = std::sync::mpsc::channel::<TrialOutcome>();
+            let pending = action_pending.clone();
+            let enabled_button = timed_off.clone();
+            let toggled_pending = pending.clone();
+            confirmation.connect_toggled(move |check| enabled_button.set_sensitive(check.is_active() && !toggled_pending.get()));
+            let receiving_pending = pending.clone();
+            let receiving_button = timed_off.clone();
+            let receiving_confirmation = confirmation.clone();
+            let receiving_refresh = refresh.clone();
+            let receiving_status = trial_status.clone();
+            let receiving_window = window.downgrade();
+            glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                if receiving_window.upgrade().is_none() {
+                    return glib::ControlFlow::Break;
+                }
+                if let Ok(result) = action_receiver.try_recv() {
+                    receiving_pending.set(false);
+                    receiving_button.set_sensitive(false);
+                    receiving_confirmation.set_active(false);
+                    receiving_confirmation.set_sensitive(true);
+                    receiving_refresh.set_sensitive(true);
+                    let message = match result {
+                        TrialOutcome::Restored => "Watchdog verified lower output restored; refreshing observed layout.".to_owned(),
+                        TrialOutcome::Refused(error) => format!("No trial started: {error}"),
+                        TrialOutcome::WatchdogFailed(error) => format!("Watchdog failed: {error}. Restoration may be uncertain; verify the lower output in KDE."),
+                    };
+                    receiving_status.set_text(&message);
+                    receiving_refresh.emit_clicked();
+                }
+                glib::ControlFlow::Continue
+            });
+            let action_confirmation = confirmation.clone();
+            let action_status = trial_status.clone();
+            let action_tracker = tracker.clone();
+            let action_refresh = refresh.clone();
+            timed_off.connect_clicked(move |button| {
+                if !action_confirmation.is_active() || pending.get() || action_tracker.borrow().busy() {
+                    return;
+                }
+                action_confirmation.set_active(false);
+                action_confirmation.set_sensitive(false);
+                pending.set(true);
+                button.set_sensitive(false);
+                action_refresh.set_sensitive(false);
+                action_status.set_text("Timed trial pending: watchdog must restore after 3 seconds. Do not turn off eDP.");
+                let sender = action_sender.clone();
+                std::thread::spawn(move || {
+                    let trial = (|| {
+                        let outputs = inventory_displays()?;
+                        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+                        plan_gui_trial(&outputs, "DisplayPort-0", &session)
+                    })();
+                    let result = match trial {
+                        Ok(point) => match temporarily_disable_output(&point, std::time::Duration::from_secs(3), true) {
+                            Ok(()) => TrialOutcome::Restored,
+                            Err(error) => TrialOutcome::WatchdogFailed(error),
+                        },
+                        Err(error) => TrialOutcome::Refused(error),
+                    };
+                    let _ = sender.send(result);
+                });
+            });
+        }
         let (sender, receiver) = std::sync::mpsc::channel::<(u64, Observation)>();
         let receiving_tracker = tracker.clone();
+        let receiving_pending = action_pending.clone();
         let window_weak = window.downgrade();
         let receiving_refresh = refresh.clone();
         let loading_keyboard = keyboard.clone();
@@ -361,7 +528,7 @@ fn main() {
                 if !tracker.receive(id, observation.surface()) {
                     continue;
                 }
-                receiving_refresh.set_sensitive(!tracker.busy());
+                receiving_refresh.set_sensitive(!tracker.busy() && !receiving_pending.get());
                 drop(tracker);
                 match observation {
                     Observation::Keyboard(result) => keyboard.set_text(&keyboard_text(result)),
@@ -371,6 +538,9 @@ fn main() {
                         if let Ok(Some(value)) = &backlight {
                             receiving_scale.set_range(0.0, f64::from(value.max_brightness));
                             receiving_scale.set_value(f64::from(value.actual_brightness));
+                        } else {
+                            receiving_scale.set_range(0.0, 1.0);
+                            receiving_scale.set_value(0.0);
                         }
                         lower_status.set_text(&lower_brightness_text(backlight));
                     }
@@ -420,6 +590,45 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "experimental-display-writes")]
+    #[test]
+    fn timed_trial_rejects_unknown_session_primary_and_drifted_lower_layout() {
+        let mut primary = sample_display("eDP", 3840, 2400, 0);
+        primary.primary = true;
+        let lower = sample_display("DisplayPort-0", 3840, 1100, 2400);
+        let layout = [primary.clone(), lower.clone()];
+        assert!(plan_gui_trial(&layout, "DisplayPort-0", "x11").is_ok());
+        assert!(plan_gui_trial(&layout, "DisplayPort-0", "wayland").is_err());
+        assert!(plan_gui_trial(&layout, "eDP", "x11").is_err());
+        let mut drifted = lower;
+        drifted.position.y = 0;
+        assert!(plan_gui_trial(&[primary.clone(), drifted], "DisplayPort-0", "x11").is_err());
+        primary.primary = false;
+        assert!(plan_gui_trial(&[primary, layout[1].clone()], "DisplayPort-0", "x11").is_err());
+    }
+
+    #[cfg(feature = "experimental-display-writes")]
+    fn sample_display(name: &str, width: u32, height: u32, y: i64) -> DisplayOutput {
+        DisplayOutput {
+            name: name.into(),
+            connected: true,
+            enabled: true,
+            primary: false,
+            priority: 2,
+            scale: 1.0,
+            rotation: 1,
+            replication_source: 0,
+            follow_preferred_mode: false,
+            current_mode: Some(duo_control::display::DisplayMode {
+                id: "test-mode".into(),
+                width,
+                height,
+                refresh_rate_hz: 60.0,
+            }),
+            position: duo_control::display::DisplayPosition { x: 0, y },
+        }
+    }
 
     #[test]
     fn screenpad_candidate_does_not_enable_unverified_brightness_control() {

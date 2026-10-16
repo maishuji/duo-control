@@ -733,12 +733,12 @@ screen-reader acceptance is postponed, not silently treated as passed.
 No brightness/display/NumberPad write action, Wayland claim, or release package
 is implied by this exit.
 
-### Phase 5B — X11 lower-display controls (planned; no GUI writes yet)
+### Phase 5B — X11 lower-display controls (experimental timed GUI path; no live GUI trial yet)
 
 The next desired desktop features are **an on/off button for the lower screen**
 and **a slider for that screen's brightness**. Implement and accept these as
 two independent capabilities on the recorded GX650RX KDE/X11 session. Neither
-is provided by the current read-only GUI. `DisplayPort-0` was owner-mapped to
+is provided as a persistent toggle or active brightness slider by the default read-only GUI. An opt-in GUI build now includes a separately gated timed-off action; it has not been tried on live hardware. `DisplayPort-0` was owner-mapped to
 the lower screen on that session, not established as a permanent model-wide
 identity. Never infer the target from output order, name alone, or touchpad/
 keyboard evidence; re-inventory and require an unambiguous, owner-confirmed
@@ -771,10 +771,18 @@ mapping before enabling either control. Keep `eDP` primary and available.
    KDE changes, and a recovery path from the still-visible primary panel.
    Recommend a separate, reviewed recovery owner outside the GUI process before
    permitting an extended Off state; never offer an indefinite off switch that
-   depends solely on the GUI staying alive. If this safety gate cannot be met,
-   offer only a clearly named **Temporarily turn off (3 s)** action with automatic
-   restoration, not a misleading on/off toggle. No such GUI action is authorized
-   or implemented merely by this plan.
+   depends solely on the GUI staying alive. Until this safety gate can be met,
+   the `gui,experimental-display-writes` build offers only a clearly named
+   **Temporarily turn off lower screen (3 s)** action with automatic watchdog
+   restoration and an unchecked-per-operation session-mapping confirmation;
+   the normal `make gui` build leaves that button disabled. The candidate
+   X11 layout is checked afresh at click time (one active primary `eDP` at
+   3840×2400; owner-confirmed `DisplayPort-0` at 3840×1100, position 0,2400).
+   For that connector, the watchdog now also rejects any preflight or final
+   preflight where primary `eDP` or lower geometry drifts, including when
+   another screen remains active. This narrows the experimental CLI behavior
+   for `DisplayPort-0` on other layouts. KScreen has no atomic mutation, so
+   TOCTOU remains; no GUI live trial has been authorized or performed.
 3. **Share the display transaction safely.** The GUI must use the same guarded
    library/service path as the CLI, with explicit X11 opt-in, fresh KScreen
    selection, preflight, snapshots, bounded calls, observed readback, drift
@@ -784,7 +792,10 @@ mapping before enabling either control. Keep `eDP` primary and available.
    before GTK starts; invalid requests have been subprocess-tested on both
    executables without changing the display. This closes the missing-GUI-worker
    entry-point issue, **not** the need for a GUI action policy, fake-backed
-   lifecycle/recovery tests, or an exact-host trial. Do not shell
+   lifecycle/recovery tests, or an exact-host trial. The GUI trial calls the
+   library watchdog off the GTK main thread, refuses concurrent clicks, and
+   reports restoration/uncertainty separately from read-only observations.
+   Do not shell
    out to the CLI or duplicate restoration logic in widgets. Only advertise
    On/Off based on observed state, not the requested action.
 4. **Define slider semantics after backend evidence.** Use the verified native
