@@ -755,9 +755,14 @@ mapping before enabling either control. Keep `eDP` primary and available.
    recorded 2026-10-16 GX650RX session, `/sys/class/backlight/asus_screenpad`
    is a `raw` backlight exposed below `asus-nb-wmi`, readable at requested and
    actual value 92 of native maximum 235; its `brightness` attribute is
-   owner-writable (`-rw-r--r--`). The separate `amdgpu_bl0` sits beneath the
-   main `card0-eDP-1` connector (12/255 at observation time). XRandR reports
-   only `Brightness: 1.0` for both X11 outputs; that is software dimming, not
+   writable only by its `root` owner (`-rw-r--r--`). The separate
+   `amdgpu_bl0` sits beneath the main `card0-eDP-1` connector (12/255 at
+   observation time). On 2026-10-17,
+   read-only KDE PowerDevil `BrightnessControl` calls returned `brightness=12`,
+   `brightnessMax=255`; its introspection exposes no per-panel argument. Those
+   values match `amdgpu_bl0`, not `asus_screenpad` (still 92/235). Do not reuse
+   this global KDE setter for the lower panel. XRandR reports only
+   `Brightness: 1.0` for both X11 outputs; that is software dimming, not
    physical backlight evidence. The ScreenPad name and platform ancestry make
    it a strong candidate, **not a validated physical mapping or write/readback
    path to the lower panel**. Read-only, fixture-backed candidate inventory is
