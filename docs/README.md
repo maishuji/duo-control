@@ -4,9 +4,20 @@ Duo Control is an independent Linux project whose long-term goal is to support k
 
 ## Reading paths
 
-- **Understand the project and its gates:** [Implementation plan](zephyrus-duo-plan.md) — intended scope, architecture, proposed CLI/GUI behavior, security constraints, testing, and release milestones. The [read-only native GUI roadmap](zephyrus-duo-plan.md#phase-5--deliver-a-native-read-only-gui-in-parallel-with-phase-4) now has an opt-in GTK4 prototype; the owner reports CI is OK. The [X11 lower-display control gates](zephyrus-duo-plan.md#phase-5b--x11-lower-display-controls-one-owner-observed-gui-trial) now include one owner-observed experimental timed GUI action and a read-only, disabled brightness slider; persistent on/off and GUI brightness writes remain gated despite one owner-observed root-only ScreenPad brightening/restoration trial. Orca and Wayland are deferred; GUI release packaging remains open.
+- **Understand the project and its gates:** The [implementation plan](zephyrus-duo-plan.md)
+  covers scope, architecture, security, validation, and release milestones. The
+  [read-only native GUI roadmap](zephyrus-duo-plan.md#phase-5--deliver-a-native-read-only-gui-in-parallel-with-phase-4)
+  has an opt-in GTK4 prototype; the owner reports CI is OK. The
+  [capability-driven GUI foundation](zephyrus-duo-plan.md#phase-5a--build-a-capability-driven-duo-desktop-foundation)
+  plans one unprivileged app with distinct per-model, per-surface backends. The
+  [X11 lower-display control gates](zephyrus-duo-plan.md#phase-5b--x11-lower-display-controls-one-owner-observed-gui-trial)
+  include one owner-observed experimental timed GUI action and a disabled
+  brightness slider. Persistent on/off and GUI brightness writes remain gated
+  despite one owner-observed root-only ScreenPad brightness trial. Orca and
+  Wayland are deferred; GUI release packaging remains open.
 - **Check per-model coverage:** [ASUS Duo model and hardware-surface matrix](support-matrix.md) — read-only evidence and validation status for each model/surface pair; unknowns are not presented as unsupported.
 - **Check the exact target evidence:** [GX650RX hardware inventory](hardware-inventory.md) — dated Debian 12 observations, bounded owner-confirmed keyboard-brightness and X11 display trials, authorized external-driver recovery, and limited NumberPad usability, with explicit limits. The keyboard writer is validated only for its recorded operation; the current display worker has one owner-observed three-second X11 trial on this GX650RX, not general session/model acceptance.
+- **Review the desktop architecture:** [Capability-driven Duo GUI ADR](architecture/decisions/0003-duo-desktop-capabilities.md) — keeps one unprivileged GUI, separates backend decisions and validation gates by model/surface, and defers any Polkit-backed service until a specific capability needs it.
 - **Review the keyboard write-path decision:** [Keyboard brightness authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md) — selects compatible pre-existing `asusd` as the only v0.1 writer and rejects helper/sysfs/subprocess fallbacks. The default build remains read-only; only the explicitly gated experimental keyboard-brightness build can request writes, and its exact-host acceptance remains incomplete.
 - **Review display helper identity:** [Display helper executable identity ADR](architecture/decisions/0002-display-helper-identity.md) — implements compile-time absolute helper paths for packaged read-only inventory and the explicitly gated display-write mode; runtime `PATH` substitution is covered by fake-backed integration tests. Both read-only and writer-enabled Debian 12 packages passed temporary install, read-only help/inventory, and removal. The local writer binary and the installed writer-enabled package each passed one owner-observed three-second X11 trial on the exact target; full clean-VM testing and broader hardware acceptance remain open.
 - **Coordinate specialist work:** [Agent-team proposal](agent-team.md) — optional roles, TDD handoffs, and review responsibilities; not an installed set of agents.

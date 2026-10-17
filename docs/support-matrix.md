@@ -35,9 +35,11 @@ Last updated: 2026-10-17.
 | ASUS Zenbook Duo (exact SKU not recorded) | Keyboard backlight | No model-specific evidence collected. | **Not investigated** |
 | ASUS Zenbook Duo (exact SKU not recorded) | Touchpad ASUS NumberPad | No model-specific evidence collected. | **Not investigated** |
 | ASUS Zenbook Duo (exact SKU not recorded) | Duo secondary screen | No model-specific evidence collected. | **Not investigated** |
+| ASUS Zenbook Duo (exact SKU not recorded) | Secondary-screen brightness capability | No exact panel technology, brightness interface, or model-specific behavior established. | **Not investigated** |
 | Other Zephyrus Duo variants (exact SKU not recorded) | Keyboard backlight | No exact model/configuration has been inventoried here. | **Not investigated** |
 | Other Zephyrus Duo variants (exact SKU not recorded) | Touchpad ASUS NumberPad | No exact model/configuration has been inventoried here. | **Not investigated** |
 | Other Zephyrus Duo variants (exact SKU not recorded) | Duo secondary screen | No exact model/configuration has been inventoried here. | **Not investigated** |
+| Other Zephyrus Duo variants (exact SKU not recorded) | Secondary-screen brightness capability | No exact model, panel technology, or brightness interface has been inventoried here. | **Not investigated** |
 
 ## How to extend this matrix
 

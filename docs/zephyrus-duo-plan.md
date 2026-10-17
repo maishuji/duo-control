@@ -1,6 +1,6 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-Status: living plan (begun 2026-10-06; aligned 2026-10-15). The default build
+Status: living plan (begun 2026-10-06; GUI architecture updated 2026-10-17). The default build
 remains read-only and provides fixture-backed LED, touchpad, and KScreen output
 inventory. The non-default `experimental-writes` feature exposes guarded
 keyboard-brightness commands through the fake-tested core and isolated-bus-tested
@@ -16,10 +16,12 @@ model, session, or release support. The Debian 12 read-only `.deb` passed tempor
 
 ## 1. Product direction and initial scope
 
-The long-term goal is an independent Linux application for ASUS Duo laptops,
-with controls for keyboard backlighting, numpad behavior, and Duo secondary
-screens. Zephyrus Duo and Zenbook Duo are distinct hardware targets: do not
-infer support for one from evidence about the other, and maintain a separate
+The long-term goal is **one native desktop application** for ASUS Duo laptops,
+with model-specific controls for keyboard backlighting, NumberPad behavior, and
+Duo secondary screens; the CLI remains a separately usable companion. One GUI
+must not imply one hardware backend or one privilege level. Zephyrus Duo and
+Zenbook Duo are distinct hardware targets: do not infer support for one from
+evidence about the other, and maintain a separate
 validation record for every supported model and control surface in the
 [model and hardware-surface matrix](support-matrix.md).
 
@@ -144,9 +146,11 @@ hardware; see the [development commands](../README.md#development--testing).
 | CLI | Keep `clap` derive | Existing dependency and a good fit for subcommands. |
 | Serialization | Typed data with `serde` + existing `serde_json` | Stable machine-readable status; add `serde` explicitly when derive is needed. |
 | Hardware | Linux LED-class ABI for discovery; existing compatible `asusd` as the only v0.1 write path | The installed path is hardware-validated on the target; keep kernel/vendor transport ownership in `asusd` and add no direct-sysfs fallback. |
-| Permissions | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a helper for v0.1; absence or incompatibility leaves control unavailable and read-only status intact. |
+| Keyboard permissions (v0.1) | Accept the pre-existing `asusd` system-bus policy as an explicit target-host prerequisite | Duo Control will neither broaden that policy nor install a keyboard helper for v0.1; absence or incompatibility leaves keyboard control unavailable and read-only status intact. |
 | Secondary display | Keep separate from keyboard control; use KDE's `kscreen-doctor` behind its own experimental feature | Read-only inventory and the current worker protocol are fake-tested. The current worker also passed one owner-observed three-second GX650RX X11 disable/restore trial using a locally built writer-enabled release binary with pinned helper paths. Debian 12 read-only package installation/inventory passed separately. The write-enabled `.deb` was built, fake-root validated, temporarily installed for read-only help/inventory, and removed. It then passed one separately authorized three-second `DisplayPort-0` X11 trial: the owner saw the lower panel turn off and return, the watchdog reported success, and post-test readback matched baseline. A clean Debian 12 container passed package install/upgrade/purge; a full clean-VM test, Wayland, other layouts/models, and release enablement remain open. |
 | Packaging | Debian CLI package plus an optional GUI package; read-only `.deb` validation exists, release packaging remains gated | Headless use must not pull the desktop stack, and packaging must not modify `asusd` or system authorization policy. Read-only package installation and invocation passed on the target host; the writer-enabled artifact passed temporary target install/remove using read-only commands, while a full clean-VM test, broader hardware acceptance, and production acceptance remain open; the Debian 12 container passed install/upgrade/purge. |
+| Multi-model GUI | One unprivileged capability-driven desktop, with an exact-model and per-surface adapter | Reuse the GUI and typed state while keeping keyboard, KScreen, ScreenPad and NumberPad ownership distinct. Add other models only after their own validation. See [desktop capability decision](architecture/decisions/0003-duo-desktop-capabilities.md) and Phase 5A. |
+| Future privilege | Existing authorized interfaces first; Polkit only if a separately validated capability needs a narrow privileged service | Polkit authorizes a request; it does not implement the hardware writer or its recovery. No generic root daemon, root GUI, default helper, or policy installation is selected. |
 
 GTK4/libadwaita is the selected direction for the native Rust desktop GUI.
 The target Debian 12 installation has GTK 4.8.3 and libadwaita 1.2.2
@@ -239,6 +243,11 @@ the MVP refusal policy unenforceable; backend compatibility includes this safety
 assessment, not just the presence of a brightness property.
 
 ## 5. Architecture and observable behavior
+
+The following diagram is specifically the **keyboard writer** decision. It does
+not route KScreen, ScreenPad backlight, or NumberPad through the keyboard backend;
+see the [GUI capability architecture decision](architecture/decisions/0003-duo-desktop-capabilities.md)
+for the wider desktop product.
 
 ```mermaid
 flowchart TB
@@ -395,7 +404,8 @@ Control must not reproduce, widen, or rely on that condition as its write path.
 Do not use `sudo` for the GUI, a setuid application, broad hidraw/USB permissions,
 or an arbitrary-path privileged writer.
 
-For any future custom-helper proposal after v0.1:
+For any future **keyboard-specific** custom-helper proposal after v0.1
+(ADR 0001 currently rejects this path):
 
 - Expose only discover/read/set-level operations on validated keyboard IDs.
 - Check authorization against the actual D-Bus sender for every write; define
@@ -415,6 +425,15 @@ For any future custom-helper proposal after v0.1:
 A generic udev `MODE`/`GROUP` rule changes device-node permissions; it is not an
 automatic solution for sysfs attribute permissions. Do not ship an unreviewed
 chmod/chown workaround as the default installation path.
+
+For the broader GUI, do not generalize this keyboard policy to all surfaces.
+The GUI stays unprivileged. KScreen operates in the desktop session; keyboard
+writes continue through the selected `asusd` route. Polkit may later authorize
+one **ScreenPad-specific** privileged service if normal-user interfaces cannot
+meet that control's requirements. It is not itself a writer or rollback owner.
+The separate [desktop capability decision](architecture/decisions/0003-duo-desktop-capabilities.md)
+compares alternatives and requires a new authorization/security decision before
+shipping any privileged service or system policy.
 
 ### Selected v0.1 keyboard-brightness write policy
 
@@ -733,6 +752,75 @@ screen-reader acceptance is postponed, not silently treated as passed.
 No brightness/display/NumberPad write action, Wayland claim, or release package
 is implied by this exit.
 
+### Phase 5A — Build a capability-driven Duo desktop foundation
+
+**Decision (2026-10-17):** make the Rust/GTK GUI the single user-facing center
+for ASUS Duo functions, but keep capability selection and authorization
+**per exact model, hardware surface, and session**. An independent review of
+existing code, the [support matrix](support-matrix.md), and the accepted keyboard
+[authorization decision](architecture/decisions/0001-keyboard-write-authorization.md)
+found that a universal privileged daemon would duplicate `asusd`, put KDE
+session control in the wrong trust domain, and add a premature NumberPad writer.
+Running GTK as root or invoking `pkexec` on every slider movement is also a poor
+security/UX default. The [desktop capability ADR](architecture/decisions/0003-duo-desktop-capabilities.md)
+records the alternatives and the conditional Polkit decision. This phase is
+architecture preparation, **not** a claim that multiple Duo models or any new
+GUI setter already work; it does not retroactively change the existing
+experimental three-second X11 action in Phase 5B.
+
+Implement in small, passing, separately reviewable steps:
+
+1. **Typed capability contract (planned).** Represent keyboard brightness,
+   lower-screen layout, physical ScreenPad brightness, and NumberPad separately.
+   For each model/surface/session, keep the candidate identity and evidence,
+   whether observation is available, whether a specific action is *validated*,
+   the selected backend and authorization, observed state, and the precise
+   unavailable/ambiguous/error reason. Distinguish owner-confirmed physical
+   behavior from a release-ready application writer. An unrecognized model must
+   not acquire GX650RX controls from matching names or IDs alone. Fake-test
+   GX650RX known/unknown surfaces, a different or absent SKU, two candidate
+   devices, missing KDE/`asusd`, denial, and changed device/session identity.
+   Do not introduce a plugin system or workspace split without a second real
+   backend needing it; reuse the existing library and CLI types where possible.
+2. **Presenter and usability (planned).** Have the GUI render those states with
+   clear per-surface reasons and last observed requested/actual values. Keep
+   keyboard, display, ScreenPad and NumberPad sections useful even when another
+   surface fails. Maintain off-main-thread discovery, stale-refresh rejection,
+   keyboard focus, labels, and the ordinary window close behavior. Keep the
+   default build read-only and the CLI free of GTK; test fixture-driven states
+   and owner-review the normal KDE/X11 window. No NumberPad command is implied
+   by its separately owner-confirmed existing user-service behavior.
+3. **Individually gated controls (separate work).** Reuse the existing `asusd`
+   keyboard adapter only after its remaining GUI/hardware gates; do not add a
+   competing root writer. Keep KScreen in the user session and offer only the
+   honestly named timed action until extended Off recovery is proven. ScreenPad
+   physical brightness needs a separately validated authorization, safe range,
+   readback, and independent recovery before a slider; its existing fake-only
+   `92 -> 160 -> 92` model is not a worker. If a narrow privileged ScreenPad
+   service is necessary, define its sender-bound API/Polkit policy, worker
+   lifecycle and Debian package in a **new, reviewed decision** before enabling
+   it. Never fall back automatically to another writer after an uncertain result
+   or run the GUI as root. Apply slider changes on release rather than sending
+   every pointer motion; a permitted value must be observed, not inferred.
+4. **Expand by exact model (later).** For each new Zephyrus or Zenbook Duo SKU,
+   inventory its surfaces and session backend independently, add fake fixtures,
+   update the [matrix](support-matrix.md), and request separate bounded owner
+   acceptance before activating a writer. Unknown is not equivalent to
+   unsupported; do not import GX650RX geometry or connector names as defaults.
+5. **Distribution and accessibility gates.** An optional GUI package must not
+   make the CLI depend on GTK. Test Debian 12 GUI dependencies, desktop entry,
+   missing hardware/service, upgrade/removal, and preservation of admin policy
+   in a clean VM. Include an operation-specific privileged package only after
+   its own security and install/remove approval. Wayland and Orca acceptance
+   remain deferred as already decided; keyboard/focus/contrast still need
+   ordinary GUI checks now.
+
+**Phase 5A exit:** a capability-driven, read-only GUI explains known and unknown
+surfaces accurately for the recorded GX650RX and fake alternative/ambiguous
+models without regressing CLI, existing GTK lifecycle, or default write
+isolation. No second-model support, persistent display Off, ScreenPad slider,
+NumberPad writer, or Polkit service is implied by this foundation.
+
 ### Phase 5B — X11 lower-display controls (one owner-observed GUI trial)
 
 The next desired desktop features are **an on/off button for the lower screen**
@@ -918,8 +1006,11 @@ host; installed help and display inventory worked, and follow-up checks confirme
 removal. A clean Debian 12 Docker container passed writer-package install,
 upgrade from `0.1.0` to `0.1.1`, and purge. Still test install, upgrade, remove,
 and purge in a full clean Debian VM, including policy files, missing hardware,
-and preservation of administrator settings. The writer-enabled package also
-passed private fake-root unpack/upgrade/removal and a temporary target
+and preservation of administrator settings. Do not silently install or enable
+a new privileged GUI service: if a future surface-specific backend requires one,
+package its executable and authorization policy separately with reviewed
+install/upgrade/remove behavior and explicit owner approval. The writer-enabled
+package also passed private fake-root unpack/upgrade/removal and a temporary target
 install/help/inventory/removal. Its installed binary passed one owner-observed
 three-second X11 disable/restore trial on the exact GX650RX. Full clean-VM and
 policy-file/missing-hardware acceptance remain open.
@@ -1005,11 +1096,20 @@ architecture questions:
 - CLI semantics: native integer levels; `off` means `0`; `on` preserves an
   observed nonzero level or selects maximum when off; no remembered-level state
   in v0.1. Write commands never accept a custom sysfs root.
-- Delivery: keep the CLI usable independently; begin an opt-in, read-only
-  GTK4/libadwaita desktop GUI now, in parallel with write-path hardware
-  acceptance. GUI write controls need their own later safety/acceptance gate.
-  Package initially for the owner's Debian system; do not describe it as
-  official Debian support or archive inclusion.
+- Delivery: one native, unprivileged GTK4/libadwaita GUI is the long-term ASUS
+  Duo control center, with exact-model/per-surface capabilities and explicit
+  unavailable states; the CLI remains independently usable. The current
+  opt-in GUI is still largely read-only. Each write control has its own
+  safety/acceptance gate, not a shared privilege shortcut. Start with the
+  recorded GX650RX; new model adapters require separate evidence. Package
+  initially for the owner's Debian system; do not describe it as official
+  Debian support or archive inclusion.
+- Privilege boundary: reuse compatible existing services for their own
+  surfaces (`asusd` for the selected GX650RX keyboard path), and keep KDE
+  display operations in the desktop session. Polkit is conditional for a
+  separately reviewed surface-specific privileged service, not a universal
+  backend, default dependency or authorization for all GUI controls. Do not
+  run the GUI as root or install new policies from read-only discovery.
 - Next GUI capability targets: an X11-only lower-display on/off control and a
   separately evidenced brightness slider. Neither is implemented or authorized
   by the read-only GUI MVP. A timed 3-second off/restore is not a persistent
