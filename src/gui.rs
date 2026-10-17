@@ -4,6 +4,13 @@ use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState,
     inventory_keyboard_led_candidates,
 };
+use duo_control::capabilities::observations::{
+    display_inventory, keyboard_inventory, observe_host, screenpad_inventory, touchpad_inventory,
+};
+use duo_control::capabilities::{
+    Availability, CapabilityReport, Inventory, Reason, Surface as CapabilitySurface,
+    SurfaceCapability,
+};
 use duo_control::display::panel_backlight::{
     PanelBacklightObservation, observe_screenpad_backlight,
 };
@@ -74,21 +81,72 @@ enum TrialOutcome {
 }
 
 enum Observation {
-    Keyboard(io::Result<Vec<CandidateEvidence>>),
-    Touchpads(io::Result<TouchpadInventory>),
+    Keyboard(io::Result<Vec<CandidateEvidence>>, String),
+    Touchpads(io::Result<TouchpadInventory>, String),
     Display(
         io::Result<Vec<DisplayOutput>>,
         io::Result<Option<PanelBacklightObservation>>,
+        String,
+        String,
     ),
 }
 
 impl Observation {
     fn surface(&self) -> Surface {
         match self {
-            Self::Keyboard(_) => Surface::Keyboard,
-            Self::Touchpads(_) => Surface::Touchpads,
-            Self::Display(_, _) => Surface::Display,
+            Self::Keyboard(_, _) => Surface::Keyboard,
+            Self::Touchpads(_, _) => Surface::Touchpads,
+            Self::Display(_, _, _, _) => Surface::Display,
         }
+    }
+}
+
+fn capability_summary(capability: &SurfaceCapability) -> String {
+    let observation = match &capability.observation {
+        Availability::Available => {
+            "Candidate metadata observed; physical identity and behavior unverified".to_owned()
+        }
+        Availability::Unavailable(Reason::NotInvestigated) => "Not investigated".to_owned(),
+        Availability::Unavailable(Reason::ModelUnverified) => {
+            "Model not verified for this candidate; metadata only".to_owned()
+        }
+        Availability::Unavailable(Reason::Missing) => {
+            "No candidates observed; support is unknown".to_owned()
+        }
+        Availability::Unavailable(Reason::Ambiguous) => {
+            "Candidate selection ambiguous; metadata only".to_owned()
+        }
+        Availability::Unavailable(Reason::IdentityUnverified) => {
+            "Candidate metadata only; association with this surface unverified".to_owned()
+        }
+        Availability::Unavailable(Reason::InventoryFailed(error)) => {
+            format!("Inventory unavailable: {error}")
+        }
+        Availability::Unavailable(Reason::NotValidated) => "Observation not validated".to_owned(),
+    };
+    format!("Capability: {observation}. Action: not validated in read-only foundation.")
+}
+
+fn snapshot_summary(surface: CapabilitySurface, inventory: Inventory) -> String {
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    let host = observe_host(Path::new("/sys/class/dmi/id"), &session);
+    let (host, host_error) = match host {
+        Ok(host) => (host, None),
+        Err(error) => (
+            duo_control::capabilities::HostEvidence {
+                manufacturer: String::new(),
+                product: String::new(),
+                board: String::new(),
+                session,
+            },
+            Some(error.to_string()),
+        ),
+    };
+    let report = CapabilityReport::new(host, [(surface, inventory)]);
+    let detail = capability_summary(report.get(surface));
+    match host_error {
+        Some(error) => format!("{detail} DMI unavailable: {error}"),
+        None => detail,
     }
 }
 
@@ -531,10 +589,14 @@ fn main() {
                 receiving_refresh.set_sensitive(!tracker.busy() && !receiving_pending.get());
                 drop(tracker);
                 match observation {
-                    Observation::Keyboard(result) => keyboard.set_text(&keyboard_text(result)),
-                    Observation::Touchpads(result) => touchpad.set_text(&touchpad_text(result)),
-                    Observation::Display(result, backlight) => {
-                        display.set_text(&display_text(result));
+                    Observation::Keyboard(result, summary) => {
+                        keyboard.set_text(&format!("{}\n\n{summary}", keyboard_text(result)));
+                    }
+                    Observation::Touchpads(result, summary) => {
+                        touchpad.set_text(&format!("{}\n\n{summary}", touchpad_text(result)));
+                    }
+                    Observation::Display(result, backlight, layout_summary, panel_summary) => {
+                        display.set_text(&format!("{}\n\n{layout_summary}", display_text(result)));
                         if let Ok(Some(value)) = &backlight {
                             receiving_scale.set_range(0.0, f64::from(value.max_brightness));
                             receiving_scale.set_value(f64::from(value.actual_brightness));
@@ -542,7 +604,10 @@ fn main() {
                             receiving_scale.set_range(0.0, 1.0);
                             receiving_scale.set_value(0.0);
                         }
-                        lower_status.set_text(&lower_brightness_text(backlight));
+                        lower_status.set_text(&format!(
+                            "{}\n\n{panel_summary}",
+                            lower_brightness_text(backlight)
+                        ));
                     }
                 }
             }
@@ -562,21 +627,34 @@ fn main() {
             let keyboard_sender = sender.clone();
             std::thread::spawn(move || {
                 let result = inventory_keyboard_led_candidates(Path::new("/sys/class/leds"));
-                let _ = keyboard_sender.send((id, Observation::Keyboard(result)));
+                let summary = snapshot_summary(
+                    CapabilitySurface::KeyboardBrightness,
+                    keyboard_inventory(&result),
+                );
+                let _ = keyboard_sender.send((id, Observation::Keyboard(result, summary)));
             });
             let touchpad_sender = sender.clone();
             std::thread::spawn(move || {
                 let result = inventory_touchpads(Path::new("/sys/class/input"));
-                let _ = touchpad_sender.send((id, Observation::Touchpads(result)));
+                let summary =
+                    snapshot_summary(CapabilitySurface::NumberPad, touchpad_inventory(&result));
+                let _ = touchpad_sender.send((id, Observation::Touchpads(result, summary)));
             });
             let display_sender = sender.clone();
             std::thread::spawn(move || {
+                let outputs = inventory_displays();
+                let backlight = observe_screenpad_backlight(Path::new("/sys/class/backlight"));
+                let layout_summary = snapshot_summary(
+                    CapabilitySurface::DisplayLayout,
+                    display_inventory(&outputs),
+                );
+                let panel_summary = snapshot_summary(
+                    CapabilitySurface::ScreenpadBrightness,
+                    screenpad_inventory(&backlight),
+                );
                 let _ = display_sender.send((
                     id,
-                    Observation::Display(
-                        inventory_displays(),
-                        observe_screenpad_backlight(Path::new("/sys/class/backlight")),
-                    ),
+                    Observation::Display(outputs, backlight, layout_summary, panel_summary),
                 ));
             });
         });
@@ -628,6 +706,38 @@ mod tests {
             }),
             position: duo_control::display::DisplayPosition { x: 0, y },
         }
+    }
+
+    #[test]
+    fn presenter_keeps_unknown_models_and_failed_surfaces_unavailable() {
+        let host = duo_control::capabilities::HostEvidence {
+            manufacturer: "ASUSTeK COMPUTER INC.".into(),
+            product: "Other Duo".into(),
+            board: "Other".into(),
+            session: "x11".into(),
+        };
+        let report = CapabilityReport::new(
+            host,
+            [
+                (
+                    CapabilitySurface::KeyboardBrightness,
+                    Inventory::Candidates(vec![duo_control::capabilities::Candidate {
+                        identity: "asus::kbd_backlight".into(),
+                        evidence: "name only".into(),
+                    }]),
+                ),
+                (
+                    CapabilitySurface::DisplayLayout,
+                    Inventory::Failed("KScreen unavailable".into()),
+                ),
+            ],
+        );
+        let keyboard = capability_summary(report.get(CapabilitySurface::KeyboardBrightness));
+        let display = capability_summary(report.get(CapabilitySurface::DisplayLayout));
+        assert!(keyboard.contains("Model not verified"));
+        assert!(keyboard.contains("Action: not validated"));
+        assert!(display.contains("KScreen unavailable"));
+        assert!(display.contains("Action: not validated"));
     }
 
     #[test]

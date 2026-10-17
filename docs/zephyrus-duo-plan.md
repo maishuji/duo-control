@@ -772,26 +772,35 @@ Implement in small, passing, separately reviewable steps:
 
 1. **Typed capability contract (in progress).** A pure, read-only library snapshot
    now distinguishes four surfaces, candidate evidence, missing/ambiguous/failed
-   discovery, exact recorded product/board versus other models, and unavailable
-   write actions. Fake tests cover these states; no live adapter, backend
-   selection, authorization, or GUI presenter consumes this contract yet.
-   Next, enrich each model/surface/session result with the selected backend
-   and authorization (only when validated), typed observed state and the
-   precise unavailable/ambiguous/error reason. Distinguish owner-confirmed physical
-   behavior from a release-ready application writer. An unrecognized model must
-   not acquire GX650RX controls from matching names or IDs alone. Fake-test
+   discovery, exact recorded vendor/product/board versus other models, and
+   unavailable write actions. Read-only adapters now map the existing LED,
+   input, KScreen, and ScreenPad inventories into candidate snapshots; DMI is read off the GUI
+   thread for presentation only and never authorizes a write. Fake fixtures
+   exercise partial errors and requested/actual values. The GTK window now
+   shows per-surface availability beside its existing observations, using the
+   same off-thread refresh and
+   stale-response guard. Ordinary touchpad/output metadata cannot establish
+   NumberPad or lower-panel identity. A candidate is not a validated physical
+   identity or working setter. Next, enrich each model/surface/session result
+   with a selected backend and authorization (only when validated), typed
+   observed state, and precise unavailable/error reasons. Distinguish
+   owner-confirmed physical behavior from a release-ready application writer.
+   An unrecognized model must not acquire GX650RX controls from matching names
+   or IDs alone. Fake-test
    GX650RX known/unknown surfaces, a different or absent SKU, two candidate
    devices, missing KDE/`asusd`, denial, and changed device/session identity.
    Do not introduce a plugin system or workspace split without a second real
    backend needing it; reuse the existing library and CLI types where possible.
-2. **Presenter and usability (planned).** Have the GUI render those states with
-   clear per-surface reasons and last observed requested/actual values. Keep
-   keyboard, display, ScreenPad and NumberPad sections useful even when another
-   surface fails. Maintain off-main-thread discovery, stale-refresh rejection,
-   keyboard focus, labels, and the ordinary window close behavior. Keep the
-   default build read-only and the CLI free of GTK; test fixture-driven states
-   and owner-review the normal KDE/X11 window. No NumberPad command is implied
-   by its separately owner-confirmed existing user-service behavior.
+2. **Presenter and usability (in progress).** The GUI renders candidate
+   availability and reasons without enabling new write controls. Keep keyboard,
+   display, ScreenPad and NumberPad sections useful even when another surface
+   fails. Maintain off-main-thread discovery, stale-refresh rejection, keyboard
+   focus, labels, and the ordinary window close behavior. Keep the default build
+   read-only and the CLI free of GTK. Continue with richer typed state, precise
+   unavailable reasons and last observed requested/actual values; test
+   fixture-driven states and owner-review the normal KDE/X11 window. No
+   NumberPad command is implied by its separately owner-confirmed existing
+   user-service behavior.
 3. **Individually gated controls (separate work).** Reuse the existing `asusd`
    keyboard adapter only after its remaining GUI/hardware gates; do not add a
    competing root writer. Keep KScreen in the user session and offer only the

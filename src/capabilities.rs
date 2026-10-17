@@ -1,5 +1,7 @@
 //! Read-only desktop capability vocabulary; no writer is selected by this module.
 
+pub mod observations;
+
 /// A hardware surface with an independent discovery and authorization boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -64,6 +66,8 @@ pub enum Reason {
     Missing,
     /// More than one candidate was found.
     Ambiguous,
+    /// Candidate metadata exists, but its association with this surface is unverified.
+    IdentityUnverified,
     /// Discovery failed with the given reason.
     InventoryFailed(String),
     /// This read-only contract never selects or authorizes a writer.
@@ -129,10 +133,15 @@ impl CapabilityReport {
                         Availability::Unavailable(Reason::Missing)
                     } else if candidates.len() > 1 {
                         Availability::Unavailable(Reason::Ambiguous)
-                    } else if host.product != "ROG Zephyrus Duo 16 GX650RX_GX650RX"
+                    } else if host.manufacturer != "ASUSTeK COMPUTER INC."
+                        || host.product != "ROG Zephyrus Duo 16 GX650RX_GX650RX"
                         || host.board != "GX650RX"
                     {
                         Availability::Unavailable(Reason::ModelUnverified)
+                    } else if surface != Surface::KeyboardBrightness {
+                        // An output, touchpad or backlight name alone cannot identify the
+                        // physical lower display, NumberPad or ScreenPad on this host.
+                        Availability::Unavailable(Reason::IdentityUnverified)
                     } else {
                         Availability::Available
                     };
