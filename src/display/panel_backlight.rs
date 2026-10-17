@@ -20,6 +20,11 @@ pub fn observe_screenpad_backlight(root: &Path) -> io::Result<Option<PanelBackli
     if !candidate.try_exists()? {
         return Ok(None);
     }
+    read_backlight_directory(&candidate).map(Some)
+}
+
+/// Read one already selected backlight directory; the caller must verify its identity.
+pub(crate) fn read_backlight_directory(candidate: &Path) -> io::Result<PanelBacklightObservation> {
     let read_number = |attribute| -> io::Result<u32> {
         let text = std::fs::read_to_string(candidate.join(attribute))?;
         text.trim().parse::<u32>().map_err(|_| {
@@ -47,12 +52,12 @@ pub fn observe_screenpad_backlight(root: &Path) -> io::Result<Option<PanelBackli
             "empty backlight type",
         ));
     }
-    Ok(Some(PanelBacklightObservation {
+    Ok(PanelBacklightObservation {
         brightness,
         actual_brightness,
         max_brightness,
         kind,
-    }))
+    })
 }
 
 #[cfg(test)]

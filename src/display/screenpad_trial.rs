@@ -1,8 +1,58 @@
 //! Pure preflight for a possible single ScreenPad trial; this module cannot write hardware.
 
-use super::panel_backlight::PanelBacklightObservation;
+use super::panel_backlight::{PanelBacklightObservation, read_backlight_directory};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Read-only paths and values collected sequentially from a supplied sysfs root.
+#[derive(Debug)]
+pub struct ScreenpadTrialHostObservation {
+    pub product_name: String,
+    pub panel_path: PathBuf,
+    pub main_path: PathBuf,
+    pub panel: PanelBacklightObservation,
+    pub main: PanelBacklightObservation,
+}
+
+/// Check DMI and backlight directories beneath a supplied root without writing.
+///
+/// Directory symlinks are resolved, but the root and attribute files are not
+/// authenticated or confined here. Reads are not atomic; this is not a write gate.
+pub fn observe_trial_host(sys_root: &Path) -> io::Result<ScreenpadTrialHostObservation> {
+    let root = std::fs::canonicalize(sys_root)?;
+    let product_name = std::fs::read_to_string(root.join("class/dmi/id/product_name"))?
+        .trim()
+        .to_owned();
+    if product_name != "ROG Zephyrus Duo 16 GX650RX_GX650RX" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected DMI product",
+        ));
+    }
+    let backlights = root.join("class/backlight");
+    let panel_path = std::fs::canonicalize(backlights.join("asus_screenpad"))?;
+    let main_path = std::fs::canonicalize(backlights.join("amdgpu_bl0"))?;
+    if panel_path != root.join("devices/platform/asus-nb-wmi/backlight/asus_screenpad")
+        || main_path
+            != root.join(
+                "devices/pci0000:00/0000:00:08.1/0000:06:00.0/drm/card0/card0-eDP-1/amdgpu_bl0",
+            )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "backlight sysfs ancestry changed",
+        ));
+    }
+    let panel = read_backlight_directory(&panel_path)?;
+    let main = read_backlight_directory(&main_path)?;
+    Ok(ScreenpadTrialHostObservation {
+        product_name,
+        panel_path,
+        main_path,
+        panel,
+        main,
+    })
+}
 
 /// Read-only evidence supplied by a trusted live inventory or a test fixture.
 ///
@@ -131,6 +181,135 @@ mod tests {
                 device_seat: Some("seat0"),
             }
         }
+    }
+
+    struct FakeSysfs(PathBuf);
+
+    impl FakeSysfs {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "duo-screenpad-read-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("unique private test directory");
+            let root = Self(path);
+            let panel = root.0.join(PANEL.trim_start_matches("/sys/"));
+            let main = root.0.join(MAIN.trim_start_matches("/sys/"));
+            std::fs::create_dir_all(&panel).expect("panel fixture");
+            std::fs::create_dir_all(&main).expect("main fixture");
+            let dmi = root.0.join("class/dmi/id");
+            std::fs::create_dir_all(&dmi).expect("dmi fixture");
+            std::fs::write(
+                dmi.join("product_name"),
+                "ROG Zephyrus Duo 16 GX650RX_GX650RX\n",
+            )
+            .expect("product fixture");
+            for (dir, level, maximum) in [(&panel, 92, 235), (&main, 12, 255)] {
+                std::fs::write(dir.join("brightness"), format!("{level}\n"))
+                    .expect("brightness fixture");
+                std::fs::write(dir.join("actual_brightness"), format!("{level}\n"))
+                    .expect("actual fixture");
+                std::fs::write(dir.join("max_brightness"), format!("{maximum}\n"))
+                    .expect("max fixture");
+                std::fs::write(dir.join("type"), "raw\n").expect("type fixture");
+            }
+            let class = root.0.join("class/backlight");
+            std::fs::create_dir_all(&class).expect("class fixture");
+            std::os::unix::fs::symlink(&panel, class.join("asus_screenpad"))
+                .expect("screenpad class link");
+            std::os::unix::fs::symlink(&main, class.join("amdgpu_bl0")).expect("main class link");
+            root
+        }
+    }
+
+    impl Drop for FakeSysfs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn observes_only_resolved_exact_backlights_and_dmi_without_writing() {
+        let fake = FakeSysfs::new();
+        let host = observe_trial_host(&fake.0).expect("read fake sysfs");
+        assert_eq!(host.product_name, "ROG Zephyrus Duo 16 GX650RX_GX650RX");
+        assert_eq!(
+            host.panel_path,
+            fake.0.join(PANEL.trim_start_matches("/sys/"))
+        );
+        assert_eq!(
+            host.main_path,
+            fake.0.join(MAIN.trim_start_matches("/sys/"))
+        );
+        assert_eq!(
+            (
+                host.panel.brightness,
+                host.panel.actual_brightness,
+                host.panel.max_brightness
+            ),
+            (92, 92, 235)
+        );
+        assert_eq!(
+            (host.main.brightness, host.main.actual_brightness),
+            (12, 12)
+        );
+    }
+
+    #[test]
+    fn refuses_an_absent_or_remapped_backlight() {
+        let fake = FakeSysfs::new();
+        let class = fake.0.join("class/backlight");
+        std::fs::remove_file(class.join("asus_screenpad")).expect("remove fixture link");
+        assert!(observe_trial_host(&fake.0).is_err());
+        std::os::unix::fs::symlink(
+            fake.0.join(MAIN.trim_start_matches("/sys/")),
+            class.join("asus_screenpad"),
+        )
+        .expect("remap fixture link");
+        assert!(observe_trial_host(&fake.0).is_err());
+    }
+
+    #[test]
+    fn rejects_unexpected_product_or_malformed_backlight_readback() {
+        let fake = FakeSysfs::new();
+        std::fs::write(fake.0.join("class/dmi/id/product_name"), "other model\n")
+            .expect("change fake DMI");
+        assert!(observe_trial_host(&fake.0).is_err());
+        std::fs::write(
+            fake.0.join("class/dmi/id/product_name"),
+            "ROG Zephyrus Duo 16 GX650RX_GX650RX\n",
+        )
+        .expect("restore fake DMI");
+        std::fs::write(
+            fake.0
+                .join(PANEL.trim_start_matches("/sys/"))
+                .join("actual_brightness"),
+            "not-a-number\n",
+        )
+        .expect("change fake readback");
+        assert!(observe_trial_host(&fake.0).is_err());
+    }
+
+    #[test]
+    fn refuses_corrupt_or_out_of_range_main_panel_readings() {
+        let fake = FakeSysfs::new();
+        let actual = fake
+            .0
+            .join(MAIN.trim_start_matches("/sys/"))
+            .join("actual_brightness");
+        std::fs::write(&actual, "broken\n").expect("corrupt fake main readback");
+        assert_eq!(
+            observe_trial_host(&fake.0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        std::fs::write(&actual, "256\n").expect("overflow fake main readback");
+        assert_eq!(
+            observe_trial_host(&fake.0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
