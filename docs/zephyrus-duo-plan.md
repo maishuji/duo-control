@@ -771,10 +771,27 @@ mapping before enabling either control. Keep `eDP` primary and available.
    increase/restoration on this exact GX650RX, not all levels or safe GUI
    authorization. Read-only, fixture-backed candidate inventory is implemented;
    the GUI slider still cannot write. systemd 252's active X11 logind session
-   also advertises `SetBrightness(ssu)`; the meaning of its two string arguments,
-   authorization and ScreenPad behavior have **not** been verified here.
-   Evaluate this possible per-device, normal-user path before proposing a new
-   privileged helper; any live setter call needs its own specific approval.
+   also advertises `SetBrightness(ssu)`. The installed systemd 252
+   `org.freedesktop.login1(5)` manual defines the arguments as kernel
+   subsystem (`"backlight"` or `"leds"`), device name under that subsystem,
+   and native `u32` level bounded by that driver's `max_brightness`.
+   [Upstream systemd v252's session handler](https://github.com/systemd/systemd/blob/v252/src/login/logind-session-dbus.c)
+   permits the session owner (or root) only when the session is foreground
+   on a seat and the device's `ID_SEAT`, if set, matches that seat. It does
+   not require becoming the session's device controller or invoke polkit in
+   that handler. This is a **candidate** normal-user route to
+   `SetBrightness("backlight", "asus_screenpad", level)`, not evidence that
+   this Debian-patched systemd build accepts this user's call or controls
+   this panel. The [v252 writer](https://github.com/systemd/systemd/blob/v252/src/login/logind-brightness.c)
+   performs asynchronous sysfs writes and coalesces overlapping requests;
+   a successful D-Bus reply does not establish the observed brightness,
+   panel identity, ownership against another writer, or automatic rollback.
+   Verify fresh session/device identity and requested/actual readback, reject
+   drift and ambiguous results, and avoid rapid slider writes. Do not call
+   the live setter, change policy or enable the GUI slider under the already
+   consumed root-trial approval. Evaluate this backend with fake/disposable
+   tests before proposing a new privileged helper; any live setter call needs
+   its own specific approval.
    Keep physical backlight control distinct from X11 gamma/software dimming,
    which changes the rendered image rather than panel backlight. If native
    control cannot be safely authorized, propose a clearly labelled **Dimming**
