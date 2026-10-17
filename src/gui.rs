@@ -8,7 +8,7 @@ use duo_control::capabilities::observations::{
     display_inventory, keyboard_inventory, observe_host, screenpad_inventory, touchpad_inventory,
 };
 use duo_control::capabilities::{
-    Availability, CapabilityReport, Inventory, Reason, Surface as CapabilitySurface,
+    Availability, CapabilityReport, HostEvidence, Inventory, Reason, Surface as CapabilitySurface,
     SurfaceCapability,
 };
 use duo_control::display::panel_backlight::{
@@ -101,10 +101,11 @@ impl Observation {
     }
 }
 
-fn capability_summary(capability: &SurfaceCapability) -> String {
+fn capability_summary(capability: &SurfaceCapability, host: &HostEvidence) -> String {
     let observation = match &capability.observation {
         Availability::Available => {
-            "Candidate metadata observed; physical identity and behavior unverified".to_owned()
+            "LED candidate observed; current built-in mapping not reverified by this inventory"
+                .to_owned()
         }
         Availability::Unavailable(Reason::NotInvestigated) => "Not investigated".to_owned(),
         Availability::Unavailable(Reason::ModelUnverified) => {
@@ -124,7 +125,18 @@ fn capability_summary(capability: &SurfaceCapability) -> String {
         }
         Availability::Unavailable(Reason::NotValidated) => "Observation not validated".to_owned(),
     };
-    format!("Capability: {observation}. Action: not validated in read-only foundation.")
+    let historical_keyboard = if capability.surface == CapabilitySurface::KeyboardBrightness
+        && host.manufacturer == "ASUSTeK COMPUTER INC."
+        && host.product == "ROG Zephyrus Duo 16 GX650RX_GX650RX"
+        && host.board == "GX650RX"
+    {
+        "\nProject record, one GX650RX unit: owner-confirmed 2 → 1 → 2 keyboard brightness via Duo Control/asusd (2026-10-11); earlier asusctl low/med trial also confirmed. Matching DMI does not prove this is the same unit or current LED. These tests are not a current writer approval, full-range test, or lifecycle acceptance."
+    } else {
+        ""
+    };
+    format!(
+        "Current inventory: {observation}.{historical_keyboard}\nAction: not validated in read-only foundation."
+    )
 }
 
 fn snapshot_summary(surface: CapabilitySurface, inventory: Inventory) -> String {
@@ -143,7 +155,7 @@ fn snapshot_summary(surface: CapabilitySurface, inventory: Inventory) -> String 
         ),
     };
     let report = CapabilityReport::new(host, [(surface, inventory)]);
-    let detail = capability_summary(report.get(surface));
+    let detail = capability_summary(report.get(surface), &report.host);
     match host_error {
         Some(error) => format!("{detail} DMI unavailable: {error}"),
         None => detail,
@@ -173,7 +185,7 @@ fn keyboard_text(result: io::Result<Vec<CandidateEvidence>>) -> String {
         Ok(candidates) => {
             let count = candidates.len();
             let mut lines = vec![format!(
-                "{count} candidate(s); identity unverified{}.",
+                "{count} candidate(s); current built-in mapping not reverified{}.",
                 if count > 1 {
                     "; selection ambiguous"
                 } else {
@@ -732,12 +744,93 @@ mod tests {
                 ),
             ],
         );
-        let keyboard = capability_summary(report.get(CapabilitySurface::KeyboardBrightness));
-        let display = capability_summary(report.get(CapabilitySurface::DisplayLayout));
+        let keyboard = capability_summary(
+            report.get(CapabilitySurface::KeyboardBrightness),
+            &report.host,
+        );
+        let display =
+            capability_summary(report.get(CapabilitySurface::DisplayLayout), &report.host);
         assert!(keyboard.contains("Model not verified"));
         assert!(keyboard.contains("Action: not validated"));
         assert!(display.contains("KScreen unavailable"));
         assert!(display.contains("Action: not validated"));
+    }
+
+    #[test]
+    fn recorded_keyboard_trial_is_reported_without_promising_current_writer_support() {
+        let host = HostEvidence {
+            manufacturer: "ASUSTeK COMPUTER INC.".into(),
+            product: "ROG Zephyrus Duo 16 GX650RX_GX650RX".into(),
+            board: "GX650RX".into(),
+            session: "x11".into(),
+        };
+        let report = CapabilityReport::new(
+            host.clone(),
+            [(
+                CapabilitySurface::KeyboardBrightness,
+                Inventory::Candidates(vec![duo_control::capabilities::Candidate {
+                    identity: "asus::kbd_backlight".into(),
+                    evidence: "LED name only".into(),
+                }]),
+            )],
+        );
+        let message = capability_summary(
+            report.get(CapabilitySurface::KeyboardBrightness),
+            &report.host,
+        );
+        assert!(message.contains("owner-confirmed"));
+        assert!(message.contains("2 → 1 → 2"));
+        assert!(message.contains("asusd"));
+        assert!(message.contains("Matching DMI does not prove this is the same unit"));
+        assert!(message.contains("not a current writer approval"));
+        let no_led = CapabilityReport::new(
+            host.clone(),
+            [(
+                CapabilitySurface::KeyboardBrightness,
+                Inventory::Candidates(vec![]),
+            )],
+        );
+        assert!(
+            capability_summary(
+                no_led.get(CapabilitySurface::KeyboardBrightness),
+                &no_led.host
+            )
+            .contains("owner-confirmed")
+        );
+        let different_model = CapabilityReport::new(
+            HostEvidence {
+                product: "Other Duo".into(),
+                ..host.clone()
+            },
+            [(
+                CapabilitySurface::KeyboardBrightness,
+                Inventory::Candidates(vec![]),
+            )],
+        );
+        assert!(
+            !capability_summary(
+                different_model.get(CapabilitySurface::KeyboardBrightness),
+                &different_model.host
+            )
+            .contains("owner-confirmed")
+        );
+        let different_board = CapabilityReport::new(
+            HostEvidence {
+                board: "Other".into(),
+                ..host
+            },
+            [(
+                CapabilitySurface::KeyboardBrightness,
+                Inventory::Candidates(vec![]),
+            )],
+        );
+        assert!(
+            !capability_summary(
+                different_board.get(CapabilitySurface::KeyboardBrightness),
+                &different_board.host
+            )
+            .contains("owner-confirmed")
+        );
     }
 
     #[test]
@@ -766,7 +859,9 @@ mod tests {
     fn keyboard_fixture_reports_observed_level_without_selecting_ambiguous_candidates() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/led_candidates");
         let text = keyboard_text(inventory_keyboard_led_candidates(&root));
-        assert!(text.contains("2 candidate(s); identity unverified; selection ambiguous"));
+        assert!(text.contains(
+            "2 candidate(s); current built-in mapping not reverified; selection ambiguous"
+        ));
         assert!(text.contains("asus::kbd_backlight"));
         assert!(text.contains("Level: 2 / 3"));
         assert!(text.contains("Trigger: none"));
@@ -836,7 +931,7 @@ mod tests {
         let mut candidates = inventory_keyboard_led_candidates(&root).expect("LED fixture");
         candidates.truncate(1);
         let text = keyboard_text(Ok(candidates));
-        assert!(text.contains("1 candidate(s); identity unverified"));
+        assert!(text.contains("1 candidate(s); current built-in mapping not reverified"));
         assert!(!text.contains("selection ambiguous"));
     }
 

@@ -797,7 +797,11 @@ Implement in small, passing, separately reviewable steps:
    fails. Maintain off-main-thread discovery, stale-refresh rejection, keyboard
    focus, labels, and the ordinary window close behavior. Keep the default build
    read-only and the CLI free of GTK. Continue with richer typed state, precise
-   unavailable reasons and last observed requested/actual values; test
+   unavailable reasons and last observed requested/actual values. For the exact
+   recorded GX650RX DMI, the keyboard section distinguishes the historical
+   owner-confirmed `2 → 1 → 2` `asusd` trial on one unit from today's
+   unverified LED-to-built-in mapping. Matching DMI does not prove the same
+   physical unit; neither observation is a release-writer approval. Test
    fixture-driven states and owner-review the normal KDE/X11 window. No
    NumberPad command is implied by its separately owner-confirmed existing
    user-service behavior.
