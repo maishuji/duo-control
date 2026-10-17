@@ -770,12 +770,14 @@ experimental three-second X11 action in Phase 5B.
 
 Implement in small, passing, separately reviewable steps:
 
-1. **Typed capability contract (planned).** Represent keyboard brightness,
-   lower-screen layout, physical ScreenPad brightness, and NumberPad separately.
-   For each model/surface/session, keep the candidate identity and evidence,
-   whether observation is available, whether a specific action is *validated*,
-   the selected backend and authorization, observed state, and the precise
-   unavailable/ambiguous/error reason. Distinguish owner-confirmed physical
+1. **Typed capability contract (in progress).** A pure, read-only library snapshot
+   now distinguishes four surfaces, candidate evidence, missing/ambiguous/failed
+   discovery, exact recorded product/board versus other models, and unavailable
+   write actions. Fake tests cover these states; no live adapter, backend
+   selection, authorization, or GUI presenter consumes this contract yet.
+   Next, enrich each model/surface/session result with the selected backend
+   and authorization (only when validated), typed observed state and the
+   precise unavailable/ambiguous/error reason. Distinguish owner-confirmed physical
    behavior from a release-ready application writer. An unrecognized model must
    not acquire GX650RX controls from matching names or IDs alone. Fake-test
    GX650RX known/unknown surfaces, a different or absent SKU, two candidate
