@@ -851,9 +851,17 @@ mapping before enabling either control. Keep `eDP` primary and available.
    A feature-gated, pure `screenpad_trial` proposal now refuses changed
    supplied host/session/device identities and native baselines and produces
    only the previously observed 92-to-160, three-second *proposal*. Its fake
-   inputs can be fabricated: it does not acquire live evidence, authorize
-   an operation, send a D-Bus request, time a write, or restore anything.
-   Recheck independent fresh evidence at the eventual write boundary.
+   inputs can be fabricated: it does not authorize an operation, send a
+   D-Bus request, time a write, or restore anything. An additional read-only
+   sysfs inventory now checks DMI name, canonical backlight directories
+   and both driver readbacks under a **caller-supplied root** in fake-root
+   tests; no live-host acceptance is implied. The supplied root and its
+   attribute files are not authenticated or confined against symlinks.
+   Fixture paths cannot satisfy the proposal's literal `/sys` path check;
+   the two layers are not yet a trusted end-to-end adapter. It does **not**
+   acquire or authenticate the caller's logind session, provide an atomic
+   snapshot, or establish that brightness still has those values at write
+   time. Recheck independent fresh evidence at the eventual write boundary.
    Define a small transport contract for an active session, an exact named
    backlight and separate readbacks for `asus_screenpad` and `amdgpu_bl0`.
    Fake-test refusal for wrong model/device/seat/session, changed maximum or
@@ -866,7 +874,18 @@ mapping before enabling either control. Keep `eDP` primary and available.
    connection; determine how it can restore the fresh baseline if logind
    denies the restore or the session loses foreground status before asking
    the owner to run it. Neither the old one-off script nor logind alone is a
-   production restoration service.
+   production restoration service. **Rollback decision before a logind
+   trial:** a system-owned, pre-armed rescue timer could restore only the
+   fixed baseline through a tightly scoped privileged path when logind loses
+   foreground permission. But systemd v252 may coalesce/delay requests: a
+   late 160 write could run *after* the rescue's 92 write. A timer alone is
+   therefore not a proven guarantee. A matching readback does **not** prove
+   queued requests have drained. Prefer a single reviewed transaction owner
+   for both change and restoration unless a cancellation/drain-and-ordering
+   mechanism for logind is demonstrated. Its rescue must detect competing
+   changes rather than blindly overwrite them and report uncertain recovery.
+   Do not install a service, grant permissions or call logind while this
+   design is open.
 5. **Gate each exact-host trial separately.** Request explicit owner approval
    for the target, X11 session, action, value/duration, baseline, visible effect,
    and rollback before changing either panel property. Verify the lower display
