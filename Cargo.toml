@@ -8,6 +8,7 @@ rust-version = "1.89"
 default = []
 experimental-writes = []
 experimental-display-writes = []
+experimental-screenpad-brightness = []
 packaged-helper-paths = []
 packaged-display-writes = ["experimental-display-writes", "packaged-helper-paths"]
 gui = ["dep:libadwaita"]

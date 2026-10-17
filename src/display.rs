@@ -1,4 +1,6 @@
 pub mod panel_backlight;
+#[cfg(feature = "experimental-screenpad-brightness")]
+pub mod screenpad_trial;
 #[cfg(feature = "experimental-display-writes")]
 pub mod watchdog;
 

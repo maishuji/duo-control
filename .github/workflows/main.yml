@@ -20,6 +20,8 @@ jobs:
       run: cargo clippy --all-targets --locked --features experimental-writes -- -D warnings
     - name: Clippy display writes
       run: cargo clippy --all-targets --locked --features experimental-display-writes -- -D warnings
+    - name: Clippy ScreenPad trial preflight
+      run: cargo clippy --all-targets --locked --features experimental-screenpad-brightness -- -D warnings
     - name: Clippy combined writes
       run: cargo clippy --all-targets --locked --features "experimental-writes experimental-display-writes" -- -D warnings
     - name: Clippy packaged read-only helper paths
@@ -53,6 +55,8 @@ jobs:
       run: cargo test --locked --features experimental-writes
     - name: Test display writes
       run: cargo test --locked --features experimental-display-writes
+    - name: Test ScreenPad trial preflight
+      run: cargo test --locked --features experimental-screenpad-brightness
     - name: Test combined writes
       run: cargo test --locked --features "experimental-writes experimental-display-writes"
 
@@ -91,5 +95,7 @@ jobs:
       run: cargo test --locked --features experimental-writes
     - name: Test minimum Rust display writes
       run: cargo test --locked --features experimental-display-writes
+    - name: Test minimum Rust ScreenPad trial preflight
+      run: cargo test --locked --features experimental-screenpad-brightness
     - name: Test minimum Rust combined writes
       run: cargo test --locked --features "experimental-writes experimental-display-writes"

@@ -848,6 +848,12 @@ mapping before enabling either control. Keep `eDP` primary and available.
    result. Test denial, missing output, hotplug, competing changes, and backend
    failure with fakes before any live trial. The first adapter iteration must
    remain outside the default CLI/GUI and not offer a callable hardware command.
+   A feature-gated, pure `screenpad_trial` proposal now refuses changed
+   supplied host/session/device identities and native baselines and produces
+   only the previously observed 92-to-160, three-second *proposal*. Its fake
+   inputs can be fabricated: it does not acquire live evidence, authorize
+   an operation, send a D-Bus request, time a write, or restore anything.
+   Recheck independent fresh evidence at the eventual write boundary.
    Define a small transport contract for an active session, an exact named
    backlight and separate readbacks for `asus_screenpad` and `amdgpu_bl0`.
    Fake-test refusal for wrong model/device/seat/session, changed maximum or
