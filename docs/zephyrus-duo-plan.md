@@ -763,16 +763,22 @@ mapping before enabling either control. Keep `eDP` primary and available.
    values match `amdgpu_bl0`, not `asus_screenpad` (still 92/235). Do not reuse
    this global KDE setter for the lower panel. XRandR reports only
    `Brightness: 1.0` for both X11 outputs; that is software dimming, not
-   physical backlight evidence. The ScreenPad name and platform ancestry make
-   it a strong candidate, **not a validated physical mapping or write/readback
-   path to the lower panel**. Read-only, fixture-backed candidate inventory is
-   implemented; no slider writes are enabled. Confirm which, if any, per-panel
-   interface actually addresses the lower display, its native range, current
-   value, permissions, and readback behavior. Keep a physical backlight change
-   distinct from X11 gamma/software dimming, which changes the rendered image
-   rather than panel backlight. If
-   only dimming is feasible, propose a clearly labelled **Dimming** control
-   with its limitations for owner approval; do not mislabel it **Brightness**.
+   physical backlight evidence. A separately approved, one-shot root-only
+   `asus_screenpad` trial on 2026-10-17 changed requested/actual level
+   `92/92 -> 160/160 -> 92/92` with a detached restoration worker. The owner
+   saw the **lower panel brighten temporarily**, and the main panel remained
+   at `12/12` in post-trial readback. This validates only that native
+   increase/restoration on this exact GX650RX, not all levels or safe GUI
+   authorization. Read-only, fixture-backed candidate inventory is implemented;
+   the GUI slider still cannot write. systemd 252's active X11 logind session
+   also advertises `SetBrightness(ssu)`; the meaning of its two string arguments,
+   authorization and ScreenPad behavior have **not** been verified here.
+   Evaluate this possible per-device, normal-user path before proposing a new
+   privileged helper; any live setter call needs its own specific approval.
+   Keep physical backlight control distinct from X11 gamma/software dimming,
+   which changes the rendered image rather than panel backlight. If native
+   control cannot be safely authorized, propose a clearly labelled **Dimming**
+   alternative for owner approval; do not mislabel it **Brightness**.
    Do not reuse the keyboard LED or `asusd` brightness writer, add a privileged
    helper, or change system policy during discovery. An unavailable or
    ambiguous capability leaves the slider disabled with a reason.
@@ -813,9 +819,13 @@ mapping before enabling either control. Keep `eDP` primary and available.
    Do not shell
    out to the CLI or duplicate restoration logic in widgets. Only advertise
    On/Off based on observed state, not the requested action.
-4. **Define slider semantics after backend evidence.** Use the verified native
-   per-screen range (not an invented percentage); define a safe non-black
-   minimum and a tested restore/readback policy. Debounce or apply on release
+4. **Define slider semantics after backend evidence.** The reported native
+   range is `0..235`, but only `92 -> 160 -> 92` has owner-observed evidence.
+   Establish a safe non-black minimum and a tested restore/readback policy
+   before enabling the slider. Prefer fake-tested logind `SetBrightness` only
+   if the exact session/device permission and physical effect pass a separately
+   approved reversible trial; otherwise design/review a narrow helper, never
+   broaden sysfs permissions or run the GUI as root. Debounce or apply on release
    rather than writing at every pointer movement, show pending versus observed
    values, reflect external changes, and never retry blindly after an uncertain
    result. Test denial, missing output, hotplug, competing changes, and backend
