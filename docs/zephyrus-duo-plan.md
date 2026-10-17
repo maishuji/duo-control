@@ -846,7 +846,21 @@ mapping before enabling either control. Keep `eDP` primary and available.
    rather than writing at every pointer movement, show pending versus observed
    values, reflect external changes, and never retry blindly after an uncertain
    result. Test denial, missing output, hotplug, competing changes, and backend
-   failure with fakes before any live trial.
+   failure with fakes before any live trial. The first adapter iteration must
+   remain outside the default CLI/GUI and not offer a callable hardware command.
+   Define a small transport contract for an active session, an exact named
+   backlight and separate readbacks for `asus_screenpad` and `amdgpu_bl0`.
+   Fake-test refusal for wrong model/device/seat/session, changed maximum or
+   baseline, zero/out-of-bounds/untested values, permission denial, lost D-Bus
+   reply, concurrent writer, unexpected actual level and main-panel changes.
+   A successful transport reply is a **pending request**, not confirmed
+   brightness; require fresh requested *and* actual reads before reporting
+   an observed result. Never silently retry or overwrite external drift.
+   Keep any live trial's independent rollback outside the GUI and its D-Bus
+   connection; determine how it can restore the fresh baseline if logind
+   denies the restore or the session loses foreground status before asking
+   the owner to run it. Neither the old one-off script nor logind alone is a
+   production restoration service.
 5. **Gate each exact-host trial separately.** Request explicit owner approval
    for the target, X11 session, action, value/duration, baseline, visible effect,
    and rollback before changing either panel property. Verify the lower display
