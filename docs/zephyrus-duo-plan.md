@@ -885,7 +885,14 @@ mapping before enabling either control. Keep `eDP` primary and available.
    mechanism for logind is demonstrated. Its rescue must detect competing
    changes rather than blindly overwrite them and report uncertain recovery.
    Do not install a service, grant permissions or call logind while this
-   design is open.
+   design is open. Test-only Rust code under the experimental feature models
+   one fixed `92 -> 160 -> 92` sequence against injected fake I/O. Tests cover
+   stale identity/baseline, applied-but-failed writes, failed readback/wait,
+   matching competing changes, unsettled actual readback, and main-panel
+   changes. It is **not an independent worker**: there is no real backend,
+   process isolation, I/O deadline, lock/compare-and-set, or recovery if the
+   process is killed. Passing these tests establishes model logic only, not
+   safe execution or a three-second hardware guarantee.
 5. **Gate each exact-host trial separately.** Request explicit owner approval
    for the target, X11 session, action, value/duration, baseline, visible effect,
    and rollback before changing either panel property. Verify the lower display
