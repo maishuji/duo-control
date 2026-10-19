@@ -1,5 +1,9 @@
 #[cfg(feature = "experimental-display-writes")]
 use clap::Parser;
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::asusd::AsusdBackend;
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::service::{BacklightService, WriteOutcome};
 use duo_control::backlight::sysfs::{
     CandidateEvidence, LedReadError, TriggerReadError, TriggerState,
     inventory_keyboard_led_candidates,
@@ -73,6 +77,55 @@ impl RefreshTracker {
     }
 }
 
+#[cfg(feature = "experimental-writes")]
+enum KeyboardOutcome {
+    Applied(WriteOutcome),
+    Refused(String),
+    Uncertain(String),
+}
+
+#[cfg(feature = "experimental-writes")]
+fn keyboard_channel_outcome(
+    received: Result<KeyboardOutcome, std::sync::mpsc::TryRecvError>,
+) -> Option<KeyboardOutcome> {
+    match received {
+        Ok(outcome) => Some(outcome),
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(KeyboardOutcome::Uncertain(
+            "worker ended without a result".into(),
+        )),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+    }
+}
+
+#[cfg(feature = "experimental-writes")]
+fn run_keyboard_trial(level: u32) -> KeyboardOutcome {
+    // Recheck from scratch on the worker; the GUI's earlier inventory is never write authority.
+    let host = observe_host(
+        Path::new("/sys/class/dmi/id"),
+        &std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
+    );
+    let candidates = inventory_keyboard_led_candidates(Path::new("/sys/class/leds"));
+    if let Err(reason) = keyboard_trial_target(&candidates, &host, level) {
+        return KeyboardOutcome::Refused(reason.into());
+    }
+    let backend = match AsusdBackend::connect() {
+        Ok(backend) => backend,
+        Err(error) => {
+            return KeyboardOutcome::Refused(format!("asusd compatibility unavailable: {error}"));
+        }
+    };
+    let mut service = match BacklightService::new(backend.max_brightness(), backend) {
+        Ok(service) => service,
+        Err(error) => {
+            return KeyboardOutcome::Refused(format!("invalid asusd brightness range: {error:?}"));
+        }
+    };
+    match service.set(level) {
+        Ok(outcome) => KeyboardOutcome::Applied(outcome),
+        Err(error) => KeyboardOutcome::Uncertain(format!("{error:?}")),
+    }
+}
+
 #[cfg(feature = "experimental-display-writes")]
 enum TrialOutcome {
     Restored,
@@ -81,7 +134,7 @@ enum TrialOutcome {
 }
 
 enum Observation {
-    Keyboard(io::Result<Vec<CandidateEvidence>>, String),
+    Keyboard(io::Result<Vec<CandidateEvidence>>, String, bool),
     Touchpads(io::Result<TouchpadInventory>, String),
     Display(
         io::Result<Vec<DisplayOutput>>,
@@ -94,7 +147,7 @@ enum Observation {
 impl Observation {
     fn surface(&self) -> Surface {
         match self {
-            Self::Keyboard(_, _) => Surface::Keyboard,
+            Self::Keyboard(_, _, _) => Surface::Keyboard,
             Self::Touchpads(_, _) => Surface::Touchpads,
             Self::Display(_, _, _, _) => Surface::Display,
         }
@@ -134,9 +187,14 @@ fn capability_summary(capability: &SurfaceCapability, host: &HostEvidence) -> St
     } else {
         ""
     };
-    format!(
-        "Current inventory: {observation}.{historical_keyboard}\nAction: not validated in read-only foundation."
-    )
+    let action = if cfg!(feature = "experimental-writes")
+        && capability.surface == CapabilitySurface::KeyboardBrightness
+    {
+        "Action: not validated for release; the opt-in experimental keyboard control requires fresh checks and per-attempt confirmation."
+    } else {
+        "Action: not validated in read-only foundation."
+    };
+    format!("Current inventory: {observation}.{historical_keyboard}\n{action}")
 }
 
 fn snapshot_summary(surface: CapabilitySurface, inventory: Inventory) -> String {
@@ -160,6 +218,70 @@ fn snapshot_summary(surface: CapabilitySurface, inventory: Inventory) -> String 
         Some(error) => format!("{detail} DMI unavailable: {error}"),
         None => detail,
     }
+}
+
+#[cfg(feature = "experimental-writes")]
+fn keyboard_action_request(
+    confirmed: bool,
+    pending: bool,
+    refreshing: bool,
+    level: i32,
+) -> Result<u32, &'static str> {
+    if !confirmed {
+        return Err("confirm one keyboard action");
+    }
+    if pending || refreshing {
+        return Err("another action or refresh is pending");
+    }
+    u32::try_from(level)
+        .ok()
+        .filter(|level| *level <= 3)
+        .ok_or("brightness level must be 0 through 3")
+}
+
+#[cfg(feature = "experimental-writes")]
+fn keyboard_trial_target(
+    candidates: &io::Result<Vec<CandidateEvidence>>,
+    host: &io::Result<HostEvidence>,
+    level: u32,
+) -> Result<u32, &'static str> {
+    let host = host
+        .as_ref()
+        .map_err(|_| "GX650RX DMI identity unavailable")?;
+    if host.manufacturer != "ASUSTeK COMPUTER INC."
+        || host.product != "ROG Zephyrus Duo 16 GX650RX_GX650RX"
+        || host.board != "GX650RX"
+    {
+        return Err("not the recorded GX650RX DMI configuration");
+    }
+    let candidates = candidates
+        .as_ref()
+        .map_err(|_| "keyboard inventory unavailable")?;
+    let [candidate] = candidates.as_slice() else {
+        return Err("exactly one keyboard LED candidate is required");
+    };
+    let valid_usb = candidate.usb_interface.as_ref().is_ok_and(|usb| {
+        usb.vendor_id == "0b05"
+            && usb.product_id == "19b6"
+            && usb.interface_class == "03"
+            && usb.interface_subclass == "01"
+            && usb.interface_protocol == "01"
+    });
+    if candidate.name != "asus::kbd_backlight"
+        || !candidate
+            .driver
+            .as_ref()
+            .is_ok_and(|driver| driver == "asus")
+        || !valid_usb
+        || !matches!(candidate.trigger.as_ref(), Ok(TriggerState::Active(name)) if name == "none")
+        || !matches!(candidate.level.as_ref(), Ok(value) if value.max == 3)
+    {
+        return Err("keyboard evidence is not the exact GX650RX writer target");
+    }
+    if level > 3 {
+        return Err("brightness level must be 0 through 3");
+    }
+    Ok(level)
 }
 
 fn level_error(error: &LedReadError) -> String {
@@ -447,6 +569,39 @@ fn main() {
         let (touchpad_section, touchpad) = section("Touchpad metadata");
         let (display_section, display) = section("Display outputs");
         content.append(&keyboard_section);
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_level = gtk::SpinButton::with_range(0.0, 3.0, 1.0);
+        #[cfg(feature = "experimental-writes")]
+        {
+            keyboard_level.set_value(2.0);
+            let level_label = gtk::Label::new(Some("Native keyboard level (0 off, 3 maximum):"));
+            level_label.set_xalign(0.0);
+            keyboard_section.append(&level_label);
+            keyboard_level.update_property(&[gtk::accessible::Property::Label("Native keyboard brightness level (0 to 3)")]);
+            keyboard_section.append(&keyboard_level);
+        }
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_confirmation = gtk::CheckButton::with_label("I authorize one experimental keyboard brightness change on this GX650RX");
+        #[cfg(feature = "experimental-writes")]
+        {
+            keyboard_confirmation.set_sensitive(false);
+            keyboard_section.append(&keyboard_confirmation);
+        }
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_apply = gtk::Button::with_label("Apply selected keyboard level once (experimental)");
+        #[cfg(feature = "experimental-writes")]
+        {
+            keyboard_apply.set_sensitive(false);
+            keyboard_section.append(&keyboard_apply);
+        }
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_action_status = gtk::Label::new(Some("Experimental build only. Closing the window during a request may interrupt it; the hardware outcome may still be uncertain. Inspect status before deciding what to do next."));
+        #[cfg(feature = "experimental-writes")]
+        {
+            keyboard_action_status.set_wrap(true);
+            keyboard_action_status.set_xalign(0.0);
+            keyboard_section.append(&keyboard_action_status);
+        }
         content.append(&touchpad_section);
         content.append(&display_section);
         let (lower_section, lower_status) = section("Lower-screen controls (not yet verified)");
@@ -498,6 +653,8 @@ fn main() {
             .application(app)
             .title(if cfg!(feature = "experimental-display-writes") {
                 "Duo Control — experimental X11 display control"
+            } else if cfg!(feature = "experimental-writes") {
+                "Duo Control — experimental keyboard control"
             } else {
                 "Duo Control — read-only"
             })
@@ -514,6 +671,93 @@ fn main() {
 
         let tracker = Rc::new(RefCell::new(RefreshTracker::default()));
         let action_pending = Rc::new(std::cell::Cell::new(false));
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_eligible = Rc::new(std::cell::Cell::new(false));
+        #[cfg(feature = "experimental-writes")]
+        {
+            let results = Rc::new(RefCell::new(None::<std::sync::mpsc::Receiver<KeyboardOutcome>>));
+            let toggled_button = keyboard_apply.clone();
+            let toggled_pending = action_pending.clone();
+            let toggled_tracker = tracker.clone();
+            let toggled_eligible = keyboard_eligible.clone();
+            keyboard_confirmation.connect_toggled(move |check| {
+                toggled_button.set_sensitive(
+                    check.is_active()
+                        && toggled_eligible.get()
+                        && !toggled_pending.get()
+                        && !toggled_tracker.borrow().busy(),
+                );
+            });
+            let changed_confirmation = keyboard_confirmation.clone();
+            keyboard_level.connect_value_changed(move |_| changed_confirmation.set_active(false));
+            let result_pending = action_pending.clone();
+            let result_button = keyboard_apply.clone();
+            let result_confirmation = keyboard_confirmation.clone();
+            let result_level = keyboard_level.clone();
+            let result_refresh = refresh.clone();
+            let result_status = keyboard_action_status.clone();
+            let result_window = window.downgrade();
+            let receiving_results = results.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                if result_window.upgrade().is_none() {
+                    return glib::ControlFlow::Break;
+                }
+                let outcome = receiving_results
+                    .borrow()
+                    .as_ref()
+                    .and_then(|receiver| keyboard_channel_outcome(receiver.try_recv()));
+                if let Some(result) = outcome {
+                    receiving_results.borrow_mut().take();
+                    result_pending.set(false);
+                    result_button.set_sensitive(false);
+                    result_level.set_sensitive(true);
+                    result_confirmation.set_active(false);
+                    result_confirmation.set_sensitive(true);
+                    result_refresh.set_sensitive(true);
+                    result_status.set_text(&match result {
+                        KeyboardOutcome::Applied(outcome) => format!("Keyboard requested {}, read back {}. Refreshing current status.", outcome.requested, outcome.observed),
+                        KeyboardOutcome::Refused(reason) => format!("No keyboard write started: {reason}"),
+                        KeyboardOutcome::Uncertain(reason) => format!("Keyboard write outcome uncertain: {reason}. Do not retry automatically; inspect status and decide manually."),
+                    });
+                    result_refresh.emit_clicked();
+                }
+                glib::ControlFlow::Continue
+            });
+            let apply_pending = action_pending.clone();
+            let apply_tracker = tracker.clone();
+            let apply_confirmation = keyboard_confirmation.clone();
+            let apply_refresh = refresh.clone();
+            let apply_status = keyboard_action_status.clone();
+            let apply_level = keyboard_level.clone();
+            let apply_eligible = keyboard_eligible.clone();
+            let apply_results = results.clone();
+            keyboard_apply.connect_clicked(move |button| {
+                let level = match keyboard_action_request(
+                    apply_confirmation.is_active() && apply_eligible.get(),
+                    apply_pending.get(),
+                    apply_tracker.borrow().busy(),
+                    apply_level.value_as_int(),
+                ) {
+                    Ok(level) => level,
+                    Err(reason) => {
+                        apply_status.set_text(&format!("No keyboard write started: {reason}"));
+                        return;
+                    }
+                };
+                apply_confirmation.set_active(false);
+                apply_confirmation.set_sensitive(false);
+                apply_level.set_sensitive(false);
+                apply_pending.set(true);
+                button.set_sensitive(false);
+                apply_refresh.set_sensitive(false);
+                apply_status.set_text("Keyboard request in progress. Do not close the window: interruption may leave the result uncertain.");
+                let (sender, receiver) = std::sync::mpsc::channel();
+                *apply_results.borrow_mut() = Some(receiver);
+                std::thread::spawn(move || {
+                    let _ = sender.send(run_keyboard_trial(level));
+                });
+            });
+        }
         #[cfg(feature = "experimental-display-writes")]
         {
             let (action_sender, action_receiver) = std::sync::mpsc::channel::<TrialOutcome>();
@@ -585,6 +829,14 @@ fn main() {
         let window_weak = window.downgrade();
         let receiving_refresh = refresh.clone();
         let loading_keyboard = keyboard.clone();
+        #[cfg(feature = "experimental-writes")]
+        let receiving_keyboard_level = keyboard_level.clone();
+        #[cfg(feature = "experimental-writes")]
+        let receiving_keyboard_confirmation = keyboard_confirmation.clone();
+        #[cfg(feature = "experimental-writes")]
+        let receiving_keyboard_eligible = keyboard_eligible.clone();
+        #[cfg(feature = "experimental-writes")]
+        let receiving_keyboard_apply = keyboard_apply.clone();
         let loading_touchpad = touchpad.clone();
         let loading_display = display.clone();
         let loading_lower = lower_status.clone();
@@ -598,10 +850,40 @@ fn main() {
                 if !tracker.receive(id, observation.surface()) {
                     continue;
                 }
-                receiving_refresh.set_sensitive(!tracker.busy() && !receiving_pending.get());
+                let refresh_complete = !tracker.busy();
+                receiving_refresh.set_sensitive(refresh_complete && !receiving_pending.get());
+                #[cfg(feature = "experimental-writes")]
+                receiving_keyboard_confirmation.set_sensitive(
+                    refresh_complete && !receiving_pending.get() && receiving_keyboard_eligible.get(),
+                );
                 drop(tracker);
                 match observation {
-                    Observation::Keyboard(result, summary) => {
+                    Observation::Keyboard(result, summary, eligible) => {
+                        #[cfg(feature = "experimental-writes")]
+                        {
+                            receiving_keyboard_eligible.set(eligible);
+                            receiving_keyboard_confirmation.set_sensitive(
+                                eligible
+                                    && !receiving_pending.get()
+                                    && !receiving_tracker.borrow().busy(),
+                            );
+                            receiving_keyboard_apply.set_sensitive(
+                                eligible
+                                    && receiving_keyboard_confirmation.is_active()
+                                    && !receiving_pending.get()
+                                    && !receiving_tracker.borrow().busy(),
+                            );
+                        }
+                        #[cfg(not(feature = "experimental-writes"))]
+                        let _ = eligible;
+                        #[cfg(feature = "experimental-writes")]
+                        if !receiving_keyboard_confirmation.is_active()
+                            && let Ok(candidates) = &result
+                            && let [candidate] = candidates.as_slice()
+                            && let Ok(level) = candidate.level.as_ref()
+                        {
+                            receiving_keyboard_level.set_value(f64::from(level.observed.value()));
+                        }
                         keyboard.set_text(&format!("{}\n\n{summary}", keyboard_text(result)));
                     }
                     Observation::Touchpads(result, summary) => {
@@ -626,11 +908,24 @@ fn main() {
             glib::ControlFlow::Continue
         });
 
+        #[cfg(feature = "experimental-writes")]
+        let refreshing_keyboard_eligible = keyboard_eligible.clone();
+        #[cfg(feature = "experimental-writes")]
+        let refreshing_keyboard_apply = keyboard_apply.clone();
+        #[cfg(feature = "experimental-writes")]
+        let refreshing_keyboard_confirmation = keyboard_confirmation.clone();
         refresh.connect_clicked(move |button| {
             let Some(id) = tracker.borrow_mut().begin() else {
                 return;
             };
             button.set_sensitive(false);
+            #[cfg(feature = "experimental-writes")]
+            {
+                refreshing_keyboard_eligible.set(false);
+                refreshing_keyboard_apply.set_sensitive(false);
+                refreshing_keyboard_confirmation.set_active(false);
+                refreshing_keyboard_confirmation.set_sensitive(false);
+            }
             loading_keyboard.set_text("Loading…");
             loading_touchpad.set_text("Loading…");
             loading_display.set_text("Loading…");
@@ -639,11 +934,22 @@ fn main() {
             let keyboard_sender = sender.clone();
             std::thread::spawn(move || {
                 let result = inventory_keyboard_led_candidates(Path::new("/sys/class/leds"));
+                #[cfg(feature = "experimental-writes")]
+                let eligible = keyboard_trial_target(
+                    &result,
+                    &observe_host(
+                        Path::new("/sys/class/dmi/id"),
+                        &std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
+                    ),
+                    0,
+                ).is_ok();
+                #[cfg(not(feature = "experimental-writes"))]
+                let eligible = false;
                 let summary = snapshot_summary(
                     CapabilitySurface::KeyboardBrightness,
                     keyboard_inventory(&result),
                 );
-                let _ = keyboard_sender.send((id, Observation::Keyboard(result, summary)));
+                let _ = keyboard_sender.send((id, Observation::Keyboard(result, summary, eligible)));
             });
             let touchpad_sender = sender.clone();
             std::thread::spawn(move || {
@@ -754,6 +1060,85 @@ mod tests {
         assert!(keyboard.contains("Action: not validated"));
         assert!(display.contains("KScreen unavailable"));
         assert!(display.contains("Action: not validated"));
+    }
+
+    #[cfg(feature = "experimental-writes")]
+    #[test]
+    fn worker_disconnect_is_uncertain_not_a_permanent_pending_action() {
+        let (sender, receiver) = std::sync::mpsc::channel::<KeyboardOutcome>();
+        assert!(keyboard_channel_outcome(receiver.try_recv()).is_none());
+        drop(sender);
+        assert!(matches!(
+            keyboard_channel_outcome(receiver.try_recv()),
+            Some(KeyboardOutcome::Uncertain(_))
+        ));
+    }
+
+    #[cfg(feature = "experimental-writes")]
+    #[test]
+    fn keyboard_gui_requires_one_idle_confirmed_native_request() {
+        assert_eq!(
+            keyboard_action_request(false, false, false, 1),
+            Err("confirm one keyboard action")
+        );
+        assert!(keyboard_action_request(true, true, false, 1).is_err());
+        assert!(keyboard_action_request(true, false, true, 1).is_err());
+        assert!(keyboard_action_request(true, false, false, -1).is_err());
+        assert!(keyboard_action_request(true, false, false, 4).is_err());
+        assert_eq!(keyboard_action_request(true, false, false, 0), Ok(0));
+        assert_eq!(keyboard_action_request(true, false, false, 3), Ok(3));
+    }
+
+    #[cfg(feature = "experimental-writes")]
+    #[test]
+    fn keyboard_gui_refuses_ambiguous_missing_or_changed_host_evidence() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/led_candidates");
+        let host = observe_host(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dmi_gx650rx"),
+            "x11",
+        );
+        let mut candidates = inventory_keyboard_led_candidates(&root).expect("fake LEDs");
+        assert!(
+            keyboard_trial_target(&inventory_keyboard_led_candidates(&root), &host, 1).is_err()
+        );
+        candidates.truncate(1);
+        assert_eq!(
+            keyboard_trial_target(&Ok(candidates), &host, 1),
+            Err("keyboard evidence is not the exact GX650RX writer target")
+        );
+        assert!(keyboard_trial_target(&Ok(Vec::new()), &host, 1).is_err());
+        assert!(keyboard_trial_target(&Err(io::Error::other("denied")), &host, 1).is_err());
+        assert!(
+            keyboard_trial_target(&Ok(Vec::new()), &Err(io::Error::other("no DMI")), 1).is_err()
+        );
+        let mut valid = inventory_keyboard_led_candidates(&root)
+            .expect("fake LEDs")
+            .remove(0);
+        valid.usb_interface = Ok(duo_control::backlight::sysfs::UsbInterfaceEvidence {
+            vendor_id: "0b05".into(),
+            product_id: "19b6".into(),
+            interface_class: "03".into(),
+            interface_subclass: "01".into(),
+            interface_protocol: "01".into(),
+        });
+        let mut valid = Ok(vec![valid]);
+        assert_eq!(keyboard_trial_target(&valid, &host, 1), Ok(1));
+        assert_eq!(
+            keyboard_trial_target(&valid, &host, 4),
+            Err("brightness level must be 0 through 3")
+        );
+        let wrong_host = Ok(HostEvidence {
+            board: "other".into(),
+            ..host.as_ref().expect("fake DMI").clone()
+        });
+        assert!(keyboard_trial_target(&valid, &wrong_host, 1).is_err());
+        let only = valid
+            .as_mut()
+            .expect("fake LEDs")
+            .first_mut()
+            .expect("one LED");
+        only.trigger = Ok(TriggerState::Active("timer".into()));
+        assert!(keyboard_trial_target(&valid, &host, 1).is_err());
     }
 
     #[test]

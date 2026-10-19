@@ -636,9 +636,17 @@ visibly validated on this exact GX650RX only. No package modifies system policy 
 The command implementations exist; Phase 4 is an acceptance and stabilization
 phase, not a request to add another writer.
 
-1. **Keyboard matrix — pending.** With explicit approval for each grouped session,
-   verify native levels `0..=3`, visible `off`/`on`, keyboard hotkeys before and
-   after writes, external `asusctl` changes reflected by status, daemon restart,
+1. **Keyboard matrix — pending.** First request a new, attended GUI trial on the
+   recorded GX650RX: read the baseline and continue only if it is `2/3` with
+   trigger `none`; request `2 → 1` once using `make gui-keyboard`, confirm
+   visible dimming and readback, then restore `2`
+   with a separately confirmed click and verify the baseline. Stop on any
+   refusal, timeout, trigger change, or uncertain outcome; do not auto-retry.
+   Keep eDP, the lower display, RGB, and NumberPad under observation. This
+   is **not approved** merely by building or launching the GUI. With explicit
+   approval for each subsequent grouped session, verify native levels `0..=3`,
+   visible `off`/`on`, keyboard hotkeys before and after writes, external
+   `asusctl` changes reflected by status, daemon restart,
    suspend/resume, and AC/battery transitions. Record and restore starting state.
 2. **Keyboard side effects — pending.** Confirm no trigger takeover, stuck state,
    RGB/effect change, NumberPad change, or display change. Test rather than promise
@@ -805,10 +813,15 @@ Implement in small, passing, separately reviewable steps:
    fixture-driven states and owner-review the normal KDE/X11 window. No
    NumberPad command is implied by its separately owner-confirmed existing
    user-service behavior.
-3. **Individually gated controls (separate work).** Reuse the existing `asusd`
-   keyboard adapter only after its remaining GUI/hardware gates; do not add a
-   competing root writer. Keep KScreen in the user session and offer only the
-   honestly named timed action until extended Off recovery is proven. ScreenPad
+3. **Individually gated controls (separate work).** An opt-in
+   `gui,experimental-writes` build now exposes a per-attempt-confirmed native
+   keyboard level control. It is unavailable in the default GUI, and its worker
+   rechecks the exact GX650RX/LED/USB/trigger evidence before using the same
+   `asusd` adapter as the CLI. It has not been exercised on live hardware from
+   the GUI; a fresh owner-approved, attended trial and the remaining Phase 3/4
+   matrix are required before release. Do not add a competing root writer.
+   Keep KScreen in the user session and offer only the honestly named timed
+   action until extended Off recovery is proven. ScreenPad
    physical brightness needs a separately validated authorization, safe range,
    readback, and independent recovery before a slider; its existing fake-only
    `92 -> 160 -> 92` model is not a worker. If a narrow privileged ScreenPad
