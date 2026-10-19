@@ -782,29 +782,38 @@ Implement in small, passing, separately reviewable steps:
    now distinguishes four surfaces, candidate evidence, missing/ambiguous/failed
    discovery, exact recorded vendor/product/board versus other models, and
    unavailable write actions. Read-only adapters now map the existing LED,
-   input, KScreen, and ScreenPad inventories into candidate snapshots; DMI is read off the GUI
-   thread for presentation only and never authorizes a write. Fake fixtures
-   exercise partial errors and requested/actual values. The GTK window now
-   shows per-surface availability beside its existing observations, using the
-   same off-thread refresh and
-   stale-response guard. Ordinary touchpad/output metadata cannot establish
-   NumberPad or lower-panel identity. A candidate is not a validated physical
-   identity or working setter. Next, enrich each model/surface/session result
+   input, KScreen, and ScreenPad inventories into candidate snapshots; DMI is
+   read off the GUI thread for presentation only and never authorizes a write.
+   Fake fixtures exercise partial errors and requested/actual values. The GTK
+   window now shows per-surface availability beside its existing observations,
+   using the same off-thread refresh and stale-response guard. Ordinary
+   touchpad/output metadata cannot establish NumberPad or lower-panel identity.
+   A candidate is not a validated physical identity or working setter. Next, enrich each model/surface/session result
    with a selected backend and authorization (only when validated), typed
    observed state, and precise unavailable/error reasons. Distinguish
    owner-confirmed physical behavior from a release-ready application writer.
    An unrecognized model must not acquire GX650RX controls from matching names
-   or IDs alone. Fake-test
-   GX650RX known/unknown surfaces, a different or absent SKU, two candidate
-   devices, missing KDE/`asusd`, denial, and changed device/session identity.
+   or IDs alone. Fake-test GX650RX known/unknown surfaces, a different or absent
+   SKU, two candidate devices, missing KDE/`asusd`, denial, and changed
+   device/session identity.
    Do not introduce a plugin system or workspace split without a second real
    backend needing it; reuse the existing library and CLI types where possible.
-2. **Presenter and usability (in progress).** The GUI renders candidate
-   availability and reasons without enabling new write controls. Keep keyboard,
-   display, ScreenPad and NumberPad sections useful even when another surface
-   fails. Maintain off-main-thread discovery, stale-refresh rejection, keyboard
-   focus, labels, and the ordinary window close behavior. Keep the default build
-   read-only and the CLI free of GTK. Continue with richer typed state, precise
+2. **Presenter and usability (in progress).** Owner feedback showed the old
+   single scrolling window overwhelmed the keyboard controls with full KScreen
+   inventory. It also came from the read-only build, which has no keyboard
+   checkbox. The window now opens on a compact Keyboard tab with a prominent
+   build-mode banner; separate Lower screen and NumberPad tabs keep raw LED,
+   touchpad, and KScreen evidence collapsed by default. The default GUI still
+   renders candidate availability and reasons without enabling writes. The
+   reorganized window still needs owner visual and keyboard-focus acceptance
+   on KDE/X11. The Lower screen tab shows a short refreshed connector summary;
+   timed display confirmation stays disabled until the current X11 KScreen
+   layout matches the guarded trial shape. Connector names alone never establish
+   physical panel mapping, which still requires owner confirmation. Keep
+   keyboard, display, ScreenPad and NumberPad sections useful even when another
+   surface fails. Maintain off-main-thread discovery, stale-refresh rejection,
+   keyboard focus, labels, and the ordinary window close behavior. Keep the
+   default build read-only and the CLI free of GTK. Continue with richer typed state, precise
    unavailable reasons and last observed requested/actual values. For the exact
    recorded GX650RX DMI, the keyboard section distinguishes the historical
    owner-confirmed `2 → 1 → 2` `asusd` trial on one unit from today's

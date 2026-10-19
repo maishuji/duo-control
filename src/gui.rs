@@ -134,7 +134,11 @@ enum TrialOutcome {
 }
 
 enum Observation {
-    Keyboard(io::Result<Vec<CandidateEvidence>>, String, bool),
+    Keyboard(
+        io::Result<Vec<CandidateEvidence>>,
+        String,
+        Result<(), String>,
+    ),
     Touchpads(io::Result<TouchpadInventory>, String),
     Display(
         io::Result<Vec<DisplayOutput>>,
@@ -267,16 +271,24 @@ fn keyboard_trial_target(
             && usb.interface_subclass == "01"
             && usb.interface_protocol == "01"
     });
-    if candidate.name != "asus::kbd_backlight"
-        || !candidate
-            .driver
-            .as_ref()
-            .is_ok_and(|driver| driver == "asus")
-        || !valid_usb
-        || !matches!(candidate.trigger.as_ref(), Ok(TriggerState::Active(name)) if name == "none")
-        || !matches!(candidate.level.as_ref(), Ok(value) if value.max == 3)
+    if candidate.name != "asus::kbd_backlight" {
+        return Err("keyboard LED name is not the exact GX650RX candidate");
+    }
+    if !candidate
+        .driver
+        .as_ref()
+        .is_ok_and(|driver| driver == "asus")
     {
-        return Err("keyboard evidence is not the exact GX650RX writer target");
+        return Err("ASUS HID keyboard driver unavailable or unexpected");
+    }
+    if !valid_usb {
+        return Err("ASUS USB keyboard interface unavailable or unexpected");
+    }
+    if !matches!(candidate.trigger.as_ref(), Ok(TriggerState::Active(name)) if name == "none") {
+        return Err("keyboard LED trigger must be readable and none");
+    }
+    if !matches!(candidate.level.as_ref(), Ok(value) if value.max == 3) {
+        return Err("native keyboard brightness range unavailable or unexpected");
     }
     if level > 3 {
         return Err("brightness level must be 0 through 3");
@@ -495,6 +507,51 @@ fn plan_gui_trial(
     Ok(point)
 }
 
+#[cfg(feature = "experimental-display-writes")]
+fn display_trial_eligibility(
+    result: &io::Result<Vec<DisplayOutput>>,
+    session: &str,
+) -> Result<(), String> {
+    let outputs = result.as_ref().map_err(|error| error.to_string())?;
+    plan_gui_trial(outputs, "DisplayPort-0", session)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn lower_output_summary(result: &io::Result<Vec<DisplayOutput>>) -> String {
+    match result {
+        Err(error) => {
+            format!("KScreen layout unavailable: {error}. Cannot identify a lower output.")
+        }
+        Ok(outputs) => {
+            let connected = outputs
+                .iter()
+                .filter(|output| output.connected)
+                .map(|output| {
+                    format!(
+                        "{} ({}{})",
+                        output.name,
+                        if output.enabled {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        if output.primary { ", primary" } else { "" },
+                    )
+                })
+                .collect::<Vec<_>>();
+            if connected.is_empty() {
+                "No connected KScreen outputs observed. Cannot identify a lower output.".into()
+            } else {
+                format!(
+                    "Connected KScreen outputs: {}. Connector names do not identify a physical panel; a timed trial requires owner confirmation of the mapping on this session.",
+                    connected.join(", ")
+                )
+            }
+        }
+    }
+}
+
 fn lower_brightness_text(result: io::Result<Option<PanelBacklightObservation>>) -> String {
     match result {
         Ok(Some(value)) => format!(
@@ -510,6 +567,80 @@ fn lower_brightness_text(result: io::Result<Option<PanelBacklightObservation>>) 
             "Cannot read ScreenPad backlight candidate: {error}; brightness control unavailable."
         ),
     }
+}
+
+fn gui_mode_text(keyboard_writes: bool, display_writes: bool) -> &'static str {
+    match (keyboard_writes, display_writes) {
+        (false, false) => {
+            "READ-ONLY · No write controls in this build. For keyboard controls, close this window and run make gui-keyboard."
+        }
+        (true, false) => {
+            "EXPERIMENTAL KEYBOARD · Select a native level and confirm each attempt. Hardware acceptance remains pending."
+        }
+        (false, true) => {
+            "EXPERIMENTAL DISPLAY · Only the timed X11 action is available; keyboard control requires make gui-keyboard."
+        }
+        (true, true) => {
+            "EXPERIMENTAL CONTROLS · Keyboard and X11 display actions each require separate confirmation."
+        }
+    }
+}
+
+fn keyboard_overview_text(result: &io::Result<Vec<CandidateEvidence>>) -> String {
+    match result {
+        Err(error) => format!("Keyboard inventory unavailable: {error}"),
+        Ok(candidates) => match candidates.as_slice() {
+            [] => "No keyboard LED candidate detected.".into(),
+            [candidate] if candidate.name == "asus::kbd_backlight" => {
+                match candidate.level.as_ref() {
+                    Ok(level) => format!(
+                        "Keyboard LED candidate · {} / {} · current readback",
+                        level.observed.value(),
+                        level.max
+                    ),
+                    Err(error) => format!(
+                        "Keyboard LED candidate · level unavailable: {}",
+                        level_error(error)
+                    ),
+                }
+            }
+            [_] => "Unrecognized keyboard LED candidate; control unavailable.".into(),
+            _ => "Multiple keyboard LED candidates; control unavailable.".into(),
+        },
+    }
+}
+
+fn page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    page.set_margin_top(18);
+    page.set_margin_bottom(24);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    page
+}
+
+fn card(child: &gtk::Box) -> gtk::Frame {
+    child.set_margin_top(16);
+    child.set_margin_bottom(16);
+    child.set_margin_start(16);
+    child.set_margin_end(16);
+    let frame = gtk::Frame::new(None);
+    frame.set_child(Some(child));
+    frame
+}
+
+fn details(title: &str, child: &gtk::Box) -> gtk::Expander {
+    let expander = gtk::Expander::new(Some(title));
+    expander.set_child(Some(&card(child)));
+    expander
+}
+
+fn scroll_page(page: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_child(Some(page));
+    scroll
 }
 
 fn section(title: &str) -> (gtk::Box, gtk::Label) {
@@ -557,18 +688,43 @@ fn main() {
             return;
         }
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        content.set_margin_top(24);
-        content.set_margin_bottom(24);
-        content.set_margin_start(24);
-        content.set_margin_end(24);
-
-        let refresh = gtk::Button::with_label("Refresh observations");
-        content.append(&refresh);
-        let (keyboard_section, keyboard) = section("Keyboard LED candidates");
+        let refresh = gtk::Button::with_label("Refresh");
+        refresh.set_tooltip_text(Some("Refresh hardware observations"));
+        let keyboard_page = page();
+        let keyboard_controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let keyboard_heading = gtk::Label::new(Some("Keyboard backlight"));
+        keyboard_heading.set_xalign(0.0);
+        keyboard_heading.add_css_class("title-3");
+        keyboard_controls.append(&keyboard_heading);
+        let keyboard_overview = gtk::Label::new(Some("Reading keyboard state…"));
+        keyboard_overview.set_xalign(0.0);
+        keyboard_overview.set_wrap(true);
+        keyboard_controls.append(&keyboard_overview);
+        let historical_context = gtk::Label::new(Some("Project record: a 2 → 1 → 2 keyboard trial was confirmed on one GX650RX. That does not establish this session's identity; an experimental write rechecks it."));
+        historical_context.set_xalign(0.0);
+        historical_context.set_wrap(true);
+        historical_context.add_css_class("dim-label");
+        keyboard_controls.append(&historical_context);
+        #[cfg(feature = "experimental-writes")]
+        let keyboard_eligibility_status = gtk::Label::new(Some("Checking whether the experimental control is available…"));
+        #[cfg(feature = "experimental-writes")]
+        {
+            keyboard_eligibility_status.set_xalign(0.0);
+            keyboard_eligibility_status.set_wrap(true);
+            keyboard_eligibility_status.add_css_class("dim-label");
+            keyboard_controls.append(&keyboard_eligibility_status);
+        }
+        #[cfg(not(feature = "experimental-writes"))]
+        {
+            let hint = gtk::Label::new(Some("This build cannot change keyboard brightness. Close it and run make gui-keyboard to open the experimental control."));
+            hint.set_xalign(0.0);
+            hint.set_wrap(true);
+            hint.set_selectable(true);
+            keyboard_controls.append(&hint);
+        }
+        let (keyboard_section, keyboard) = section("Keyboard LED evidence");
         let (touchpad_section, touchpad) = section("Touchpad metadata");
-        let (display_section, display) = section("Display outputs");
-        content.append(&keyboard_section);
+        let (display_section, display) = section("KScreen output inventory");
         #[cfg(feature = "experimental-writes")]
         let keyboard_level = gtk::SpinButton::with_range(0.0, 3.0, 1.0);
         #[cfg(feature = "experimental-writes")]
@@ -576,23 +732,23 @@ fn main() {
             keyboard_level.set_value(2.0);
             let level_label = gtk::Label::new(Some("Native keyboard level (0 off, 3 maximum):"));
             level_label.set_xalign(0.0);
-            keyboard_section.append(&level_label);
+            keyboard_controls.append(&level_label);
             keyboard_level.update_property(&[gtk::accessible::Property::Label("Native keyboard brightness level (0 to 3)")]);
-            keyboard_section.append(&keyboard_level);
+            keyboard_controls.append(&keyboard_level);
         }
         #[cfg(feature = "experimental-writes")]
         let keyboard_confirmation = gtk::CheckButton::with_label("I authorize one experimental keyboard brightness change on this GX650RX");
         #[cfg(feature = "experimental-writes")]
         {
             keyboard_confirmation.set_sensitive(false);
-            keyboard_section.append(&keyboard_confirmation);
+            keyboard_controls.append(&keyboard_confirmation);
         }
         #[cfg(feature = "experimental-writes")]
         let keyboard_apply = gtk::Button::with_label("Apply selected keyboard level once (experimental)");
         #[cfg(feature = "experimental-writes")]
         {
             keyboard_apply.set_sensitive(false);
-            keyboard_section.append(&keyboard_apply);
+            keyboard_controls.append(&keyboard_apply);
         }
         #[cfg(feature = "experimental-writes")]
         let keyboard_action_status = gtk::Label::new(Some("Experimental build only. Closing the window during a request may interrupt it; the hardware outcome may still be uncertain. Inspect status before deciding what to do next."));
@@ -600,11 +756,13 @@ fn main() {
         {
             keyboard_action_status.set_wrap(true);
             keyboard_action_status.set_xalign(0.0);
-            keyboard_section.append(&keyboard_action_status);
+            keyboard_controls.append(&keyboard_action_status);
         }
-        content.append(&touchpad_section);
-        content.append(&display_section);
-        let (lower_section, lower_status) = section("Lower-screen controls (not yet verified)");
+        keyboard_page.append(&card(&keyboard_controls));
+        keyboard_page.append(&details("Device evidence and trial limits", &keyboard_section));
+
+        let lower_page = page();
+        let (lower_section, lower_status) = section("Lower screen");
         let brightness_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
         brightness_scale.set_sensitive(false);
         brightness_scale.update_property(&[gtk::accessible::Property::Label(
@@ -622,25 +780,57 @@ fn main() {
             trial_status.set_xalign(0.0);
             lower_section.append(&trial_status);
         }
+        let lower_outputs = gtk::Label::new(Some("Reading connected KScreen outputs…"));
+        lower_outputs.set_xalign(0.0);
+        lower_outputs.set_wrap(true);
+        lower_outputs.set_selectable(true);
+        lower_section.append(&lower_outputs);
+        #[cfg(feature = "experimental-display-writes")]
+        let display_eligibility_status = gtk::Label::new(Some("Waiting for a matching X11 KScreen layout before confirmation is available…"));
+        #[cfg(feature = "experimental-display-writes")]
+        {
+            display_eligibility_status.set_xalign(0.0);
+            display_eligibility_status.set_wrap(true);
+            lower_section.append(&display_eligibility_status);
+        }
         #[cfg(feature = "experimental-display-writes")]
         let confirmation = gtk::CheckButton::with_label("I confirm DisplayPort-0 is the lower screen on this X11 session; eDP stays on");
         #[cfg(feature = "experimental-display-writes")]
-        lower_section.append(&confirmation);
+        {
+            confirmation.set_sensitive(false);
+            lower_section.append(&confirmation);
+        }
         #[cfg(not(feature = "experimental-display-writes"))]
         {
             let unavailable = gtk::Label::new(Some("Timed off requires an experimental-display-writes build and explicit confirmation."));
             unavailable.set_wrap(true);
             lower_section.append(&unavailable);
         }
-        content.append(&lower_section);
+        lower_page.append(&card(&lower_section));
+        lower_page.append(&details("KScreen output details", &display_section));
 
-        let scroll = gtk::ScrolledWindow::new();
-        scroll.set_vexpand(true);
-        scroll.set_child(Some(&content));
+        let numberpad_page = page();
+        let numberpad_overview = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let numberpad_heading = gtk::Label::new(Some("Touchpad NumberPad"));
+        numberpad_heading.set_xalign(0.0);
+        numberpad_heading.add_css_class("title-3");
+        numberpad_overview.append(&numberpad_heading);
+        let numberpad_hint = gtk::Label::new(Some("Duo Control does not check current NumberPad state or external-service activity, and has no toggle. On one recorded GX650RX, the owner confirmed operation through a separate user service."));
+        numberpad_hint.set_xalign(0.0);
+        numberpad_hint.set_wrap(true);
+        numberpad_overview.append(&numberpad_hint);
+        numberpad_page.append(&card(&numberpad_overview));
+        numberpad_page.append(&details("Touchpad identification details", &touchpad_section));
+
+        let tabs = gtk::Notebook::new();
+        tabs.append_page(&scroll_page(&keyboard_page), Some(&gtk::Label::new(Some("Keyboard"))));
+        tabs.append_page(&scroll_page(&lower_page), Some(&gtk::Label::new(Some("Lower screen"))));
+        tabs.append_page(&scroll_page(&numberpad_page), Some(&gtk::Label::new(Some("NumberPad"))));
 
         let header = adw::HeaderBar::new();
         header.set_show_start_title_buttons(false);
         header.set_show_end_title_buttons(false);
+        header.pack_start(&refresh);
         let close_button = gtk::Button::from_icon_name("window-close-symbolic");
         close_button.set_tooltip_text(Some("Close window"));
         close_button.update_property(&[gtk::accessible::Property::Label("Close window")]);
@@ -648,7 +838,19 @@ fn main() {
 
         let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
         layout.append(&header);
-        layout.append(&scroll);
+        let mode_banner = gtk::Label::new(Some(gui_mode_text(
+            cfg!(feature = "experimental-writes"),
+            cfg!(feature = "experimental-display-writes"),
+        )));
+        mode_banner.set_xalign(0.0);
+        mode_banner.set_wrap(true);
+        mode_banner.set_margin_top(12);
+        mode_banner.set_margin_bottom(12);
+        mode_banner.set_margin_start(24);
+        mode_banner.set_margin_end(24);
+        mode_banner.add_css_class("heading");
+        layout.append(&mode_banner);
+        layout.append(&tabs);
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title(if cfg!(feature = "experimental-display-writes") {
@@ -658,8 +860,8 @@ fn main() {
             } else {
                 "Duo Control — read-only"
             })
-            .default_width(720)
-            .default_height(560)
+            .default_width(800)
+            .default_height(580)
             .content(&layout)
             .build();
         let close_window = window.downgrade();
@@ -673,6 +875,8 @@ fn main() {
         let action_pending = Rc::new(std::cell::Cell::new(false));
         #[cfg(feature = "experimental-writes")]
         let keyboard_eligible = Rc::new(std::cell::Cell::new(false));
+        #[cfg(feature = "experimental-display-writes")]
+        let display_eligible = Rc::new(std::cell::Cell::new(false));
         #[cfg(feature = "experimental-writes")]
         {
             let results = Rc::new(RefCell::new(None::<std::sync::mpsc::Receiver<KeyboardOutcome>>));
@@ -764,7 +968,16 @@ fn main() {
             let pending = action_pending.clone();
             let enabled_button = timed_off.clone();
             let toggled_pending = pending.clone();
-            confirmation.connect_toggled(move |check| enabled_button.set_sensitive(check.is_active() && !toggled_pending.get()));
+            let toggled_tracker = tracker.clone();
+            let toggled_eligible = display_eligible.clone();
+            confirmation.connect_toggled(move |check| {
+                enabled_button.set_sensitive(
+                    check.is_active()
+                        && toggled_eligible.get()
+                        && !toggled_pending.get()
+                        && !toggled_tracker.borrow().busy(),
+                );
+            });
             let receiving_pending = pending.clone();
             let receiving_button = timed_off.clone();
             let receiving_confirmation = confirmation.clone();
@@ -792,11 +1005,12 @@ fn main() {
                 glib::ControlFlow::Continue
             });
             let action_confirmation = confirmation.clone();
+            let action_eligible = display_eligible.clone();
             let action_status = trial_status.clone();
             let action_tracker = tracker.clone();
             let action_refresh = refresh.clone();
             timed_off.connect_clicked(move |button| {
-                if !action_confirmation.is_active() || pending.get() || action_tracker.borrow().busy() {
+                if !action_confirmation.is_active() || !action_eligible.get() || pending.get() || action_tracker.borrow().busy() {
                     return;
                 }
                 action_confirmation.set_active(false);
@@ -829,6 +1043,7 @@ fn main() {
         let window_weak = window.downgrade();
         let receiving_refresh = refresh.clone();
         let loading_keyboard = keyboard.clone();
+        let receiving_keyboard_overview = keyboard_overview.clone();
         #[cfg(feature = "experimental-writes")]
         let receiving_keyboard_level = keyboard_level.clone();
         #[cfg(feature = "experimental-writes")]
@@ -837,9 +1052,20 @@ fn main() {
         let receiving_keyboard_eligible = keyboard_eligible.clone();
         #[cfg(feature = "experimental-writes")]
         let receiving_keyboard_apply = keyboard_apply.clone();
+        #[cfg(feature = "experimental-writes")]
+        let receiving_keyboard_eligibility = keyboard_eligibility_status.clone();
         let loading_touchpad = touchpad.clone();
         let loading_display = display.clone();
         let loading_lower = lower_status.clone();
+        let loading_lower_outputs = lower_outputs.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let receiving_display_eligible = display_eligible.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let receiving_display_eligibility = display_eligibility_status.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let receiving_display_confirmation = confirmation.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let receiving_timed_off = timed_off.clone();
         let receiving_scale = brightness_scale.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
             if window_weak.upgrade().is_none() {
@@ -858,9 +1084,15 @@ fn main() {
                 );
                 drop(tracker);
                 match observation {
-                    Observation::Keyboard(result, summary, eligible) => {
+                    Observation::Keyboard(result, summary, eligibility) => {
+                        receiving_keyboard_overview.set_text(&keyboard_overview_text(&result));
                         #[cfg(feature = "experimental-writes")]
                         {
+                            let eligible = eligibility.is_ok();
+                            receiving_keyboard_eligibility.set_text(&match &eligibility {
+                                Ok(()) => "Keyboard LED preflight matches this GX650RX. The asusd backend rechecks before writing; confirm one experimental action.".to_owned(),
+                                Err(reason) => format!("Keyboard control unavailable: {reason}. No write requested."),
+                            });
                             receiving_keyboard_eligible.set(eligible);
                             receiving_keyboard_confirmation.set_sensitive(
                                 eligible
@@ -875,7 +1107,7 @@ fn main() {
                             );
                         }
                         #[cfg(not(feature = "experimental-writes"))]
-                        let _ = eligible;
+                        let _ = eligibility;
                         #[cfg(feature = "experimental-writes")]
                         if !receiving_keyboard_confirmation.is_active()
                             && let Ok(candidates) = &result
@@ -890,6 +1122,19 @@ fn main() {
                         touchpad.set_text(&format!("{}\n\n{summary}", touchpad_text(result)));
                     }
                     Observation::Display(result, backlight, layout_summary, panel_summary) => {
+                        loading_lower_outputs.set_text(&lower_output_summary(&result));
+                        #[cfg(feature = "experimental-display-writes")]
+                        {
+                            let eligibility = display_trial_eligibility(
+                                &result,
+                                &std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
+                            );
+                            receiving_display_eligible.set(eligibility.is_ok());
+                            receiving_display_eligibility.set_text(&match eligibility {
+                                Ok(()) => "KScreen layout matches the guarded X11 trial shape. Physical panel mapping still requires your confirmation.".to_owned(),
+                                Err(reason) => format!("Timed display confirmation unavailable: {reason}"),
+                            });
+                        }
                         display.set_text(&format!("{}\n\n{layout_summary}", display_text(result)));
                         if let Ok(Some(value)) = &backlight {
                             receiving_scale.set_range(0.0, f64::from(value.max_brightness));
@@ -904,6 +1149,18 @@ fn main() {
                         ));
                     }
                 }
+                #[cfg(feature = "experimental-display-writes")]
+                {
+                    receiving_display_confirmation.set_sensitive(
+                        refresh_complete && !receiving_pending.get() && receiving_display_eligible.get(),
+                    );
+                    receiving_timed_off.set_sensitive(
+                        refresh_complete
+                            && !receiving_pending.get()
+                            && receiving_display_eligible.get()
+                            && receiving_display_confirmation.is_active(),
+                    );
+                }
             }
             glib::ControlFlow::Continue
         });
@@ -914,42 +1171,65 @@ fn main() {
         let refreshing_keyboard_apply = keyboard_apply.clone();
         #[cfg(feature = "experimental-writes")]
         let refreshing_keyboard_confirmation = keyboard_confirmation.clone();
+        #[cfg(feature = "experimental-writes")]
+        let refreshing_keyboard_eligibility = keyboard_eligibility_status.clone();
+        let loading_keyboard_overview = keyboard_overview.clone();
+        let refreshing_lower_outputs = lower_outputs.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let refreshing_display_eligible = display_eligible.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let refreshing_display_eligibility = display_eligibility_status.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let refreshing_display_confirmation = confirmation.clone();
+        #[cfg(feature = "experimental-display-writes")]
+        let refreshing_timed_off = timed_off.clone();
         refresh.connect_clicked(move |button| {
             let Some(id) = tracker.borrow_mut().begin() else {
                 return;
             };
             button.set_sensitive(false);
+            #[cfg(feature = "experimental-display-writes")]
+            {
+                refreshing_display_eligible.set(false);
+                refreshing_display_eligibility.set_text("Checking the current X11 KScreen layout…");
+                refreshing_display_confirmation.set_active(false);
+                refreshing_display_confirmation.set_sensitive(false);
+                refreshing_timed_off.set_sensitive(false);
+            }
             #[cfg(feature = "experimental-writes")]
             {
                 refreshing_keyboard_eligible.set(false);
+                refreshing_keyboard_eligibility.set_text("Checking current keyboard identity and trigger…");
                 refreshing_keyboard_apply.set_sensitive(false);
                 refreshing_keyboard_confirmation.set_active(false);
                 refreshing_keyboard_confirmation.set_sensitive(false);
             }
+            loading_keyboard_overview.set_text("Refreshing keyboard state…");
             loading_keyboard.set_text("Loading…");
             loading_touchpad.set_text("Loading…");
             loading_display.set_text("Loading…");
             loading_lower.set_text("Loading…");
+            refreshing_lower_outputs.set_text("Reading connected KScreen outputs…");
 
             let keyboard_sender = sender.clone();
             std::thread::spawn(move || {
                 let result = inventory_keyboard_led_candidates(Path::new("/sys/class/leds"));
                 #[cfg(feature = "experimental-writes")]
-                let eligible = keyboard_trial_target(
+                let eligibility = keyboard_trial_target(
                     &result,
                     &observe_host(
                         Path::new("/sys/class/dmi/id"),
                         &std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
                     ),
                     0,
-                ).is_ok();
+                ).map(|_| ()).map_err(str::to_owned);
                 #[cfg(not(feature = "experimental-writes"))]
-                let eligible = false;
+                let eligibility = Err("read-only build".to_owned());
                 let summary = snapshot_summary(
                     CapabilitySurface::KeyboardBrightness,
                     keyboard_inventory(&result),
                 );
-                let _ = keyboard_sender.send((id, Observation::Keyboard(result, summary, eligible)));
+                let _ = keyboard_sender.send((id, Observation::Keyboard(result, summary, eligibility)));
             });
             let touchpad_sender = sender.clone();
             std::thread::spawn(move || {
@@ -1104,7 +1384,7 @@ mod tests {
         candidates.truncate(1);
         assert_eq!(
             keyboard_trial_target(&Ok(candidates), &host, 1),
-            Err("keyboard evidence is not the exact GX650RX writer target")
+            Err("ASUS USB keyboard interface unavailable or unexpected")
         );
         assert!(keyboard_trial_target(&Ok(Vec::new()), &host, 1).is_err());
         assert!(keyboard_trial_target(&Err(io::Error::other("denied")), &host, 1).is_err());
@@ -1138,7 +1418,10 @@ mod tests {
             .first_mut()
             .expect("one LED");
         only.trigger = Ok(TriggerState::Active("timer".into()));
-        assert!(keyboard_trial_target(&valid, &host, 1).is_err());
+        assert_eq!(
+            keyboard_trial_target(&valid, &host, 1),
+            Err("keyboard LED trigger must be readable and none")
+        );
     }
 
     #[test]
@@ -1230,6 +1513,69 @@ mod tests {
     #[test]
     fn absent_screenpad_does_not_claim_zero_brightness() {
         assert!(lower_brightness_text(Ok(None)).contains("No ScreenPad backlight candidate"));
+    }
+
+    #[test]
+    fn mode_banner_identifies_the_build_and_keyboard_entry_point() {
+        let read_only = gui_mode_text(false, false);
+        assert!(read_only.contains("READ-ONLY"));
+        assert!(read_only.contains("make gui-keyboard"));
+        assert!(gui_mode_text(true, false).contains("EXPERIMENTAL KEYBOARD"));
+        assert!(gui_mode_text(false, true).contains("EXPERIMENTAL DISPLAY"));
+        assert!(gui_mode_text(true, true).contains("EXPERIMENTAL CONTROLS"));
+    }
+
+    #[test]
+    fn lower_output_summary_keeps_missing_layout_observable() {
+        assert!(
+            lower_output_summary(&Err(io::Error::other("KScreen unavailable")))
+                .contains("KScreen unavailable")
+        );
+        assert!(lower_output_summary(&Ok(vec![])).contains("No connected"));
+    }
+
+    #[cfg(feature = "experimental-display-writes")]
+    #[test]
+    fn display_confirmation_requires_fresh_eligible_layout() {
+        let mut primary = sample_display("eDP", 3840, 2400, 0);
+        primary.primary = true;
+        let lower = sample_display("DisplayPort-0", 3840, 1100, 2400);
+        assert!(
+            display_trial_eligibility(&Ok(vec![primary.clone(), lower.clone()]), "x11").is_ok()
+        );
+        assert!(display_trial_eligibility(&Ok(vec![primary, lower]), "wayland").is_err());
+        assert!(display_trial_eligibility(&Ok(vec![]), "x11").is_err());
+        assert!(
+            display_trial_eligibility(&Err(io::Error::other("KScreen unavailable")), "x11")
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "experimental-display-writes")]
+    #[test]
+    fn lower_output_summary_never_maps_panel_from_connector_name_alone() {
+        let mut primary = sample_display("eDP", 3840, 2400, 0);
+        primary.primary = true;
+        let lower = sample_display("DisplayPort-0", 3840, 1100, 2400);
+        let summary = lower_output_summary(&Ok(vec![primary, lower]));
+        assert!(summary.contains("eDP"));
+        assert!(summary.contains("DisplayPort-0"));
+        assert!(summary.contains("owner confirmation"));
+    }
+
+    #[test]
+    fn keyboard_overview_is_brief_and_never_guesses_a_target() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/led_candidates");
+        let inventory = inventory_keyboard_led_candidates(&root);
+        assert!(keyboard_overview_text(&inventory).contains("Multiple keyboard LED candidates"));
+        let mut candidates = inventory.expect("fake LEDs");
+        candidates.truncate(1);
+        let overview = keyboard_overview_text(&Ok(candidates));
+        assert!(overview.contains("2 / 3"));
+        assert!(overview.contains("candidate"));
+        assert!(!overview.contains("DisplayPort"));
+        assert!(keyboard_overview_text(&Ok(vec![])).contains("No keyboard LED candidate"));
+        assert!(keyboard_overview_text(&Err(io::Error::other("denied"))).contains("denied"));
     }
 
     #[test]

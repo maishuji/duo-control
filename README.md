@@ -112,6 +112,8 @@ A non-default, read-only native GUI prototype can be built and launched on Debia
 make gui
 ```
 
+The window opens on a compact **Keyboard** tab. **Lower screen** and **NumberPad** have separate tabs; detailed LED, touchpad, and KScreen inventories are collapsed until requested. The banner identifies the build: `READ-ONLY` means there is no keyboard-level selector or confirmation checkbox, so close it and run `make gui-keyboard` for the separately gated experimental control. Merely seeing a prior successful trial in the device evidence does not enable a write.
+
 The default GUI reads the same library inventories as the CLI, shows a read-only native ScreenPad backlight candidate value on a disabled slider, and has no active write controls.
 
 `make gui-keyboard` builds a **separate experimental** GUI with native keyboard levels `0..=3`; Apply is disabled until a current exact-host inventory passes, and each attempt needs a fresh confirmation. It rechecks identity and trigger before one `asusd` request, reads back the result, and never retries an uncertain request automatically. Merely launching this build performs no write. **Do not press Apply without a separately agreed, attended, bounded hardware trial and a restoration plan.** The earlier CLI trial does not approve GUI writes or establish production release readiness.
