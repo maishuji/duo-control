@@ -837,8 +837,13 @@ Implement in small, passing, separately reviewable steps:
    presentation, denial, and method timeout. The same read-only `ListUnitsByPatterns` request via `busctl --user`
    on 2026-10-20 returned one loaded active/running external driver instance;
    this verifies host method availability, not the GUI rendering. GUI CI
-   explicitly installs `dbus-daemon` for private-bus tests. Live GTK appearance
-   and focus still require owner review.
+   explicitly installs `dbus-daemon` for private-bus tests. The owner supplied
+   a screenshot showing the new status rendered. The optional
+   [X11/AT-SPI runtime smoke test](gui-smoke-tests.md) now exercises real GTK
+   Refresh transitions, pending-query coalescing, named evidence expansion and
+   normal Close with fake service/display helpers. It checks advertised
+   focusability, not proven Tab order or screen-reader speech; those remain
+   separate. Explicit accessible labels fix generic expander names.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker

@@ -684,6 +684,7 @@ fn card(child: &gtk::Box) -> gtk::Frame {
 
 fn details(title: &str, child: &gtk::Box) -> gtk::Expander {
     let expander = gtk::Expander::new(Some(title));
+    expander.update_property(&[gtk::accessible::Property::Label(title)]);
     expander.set_child(Some(&card(child)));
     expander
 }

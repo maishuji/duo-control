@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 GUI_CARGO ?= $(HOME)/.cargo/bin/cargo
-.PHONY: help clean build lint fmt keyboard-status gui gui-keyboard gui-timed
+.PHONY: help clean build lint fmt keyboard-status gui gui-keyboard gui-timed gui-smoke
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -24,6 +24,9 @@ keyboard-status: ## Show read-only keyboard backlight status
 
 gui: ## Launch the read-only GTK desktop prototype
 	$(GUI_CARGO) run --locked --features gui --bin duo-control-gui
+
+gui-smoke: ## Test read-only NumberPad UI on X11 using private D-Bus/AT-SPI fixtures
+	python3 tests/gui_numberpad_smoke.py --cargo "$(GUI_CARGO)"
 
 gui-keyboard: ## Opt-in keyboard GUI (live writes require per-action confirmation and approval)
 	$(GUI_CARGO) run --locked --features gui,experimental-writes --bin duo-control-gui
