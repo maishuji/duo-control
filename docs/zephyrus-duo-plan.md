@@ -79,10 +79,11 @@ hardware surfaces into one assumed backend.
   validates contiguous advertised levels, bounds D-Bus calls, disables cached
   properties, and checks pre/post trigger and brightness observations. Fake and
   disposable-bus tests cover denial, mismatch, service loss, timeouts, and other
-  failures. One separately approved trial containing two level-1 decreases and
-  restorations was visibly confirmed on the exact GX650RX; other levels and
-  lifecycle/coexistence remain unvalidated, and the trigger check/set sequence
-  remains non-atomic.
+  failures. One separately approved CLI trial containing two level-1 decreases
+  and restorations was visibly confirmed on the exact GX650RX; the owner later
+  reported visible `0..=3` behavior through the experimental GUI. Readback
+  details for the GUI report and lifecycle/coexistence remain unvalidated, and
+  the trigger check/set sequence remains non-atomic.
 - [`src/display.rs`](../src/display.rs): read-only KScreen JSON parsing and
   connected/enabled/primary output, priority, current mode ID and dimensions,
   position, scale, rotation, replication source, and preferred-mode policy
@@ -636,18 +637,19 @@ visibly validated on this exact GX650RX only. No package modifies system policy 
 The command implementations exist; Phase 4 is an acceptance and stabilization
 phase, not a request to add another writer.
 
-1. **Keyboard matrix — pending.** First request a new, attended GUI trial on the
-   recorded GX650RX: read the baseline and continue only if it is `2/3` with
-   trigger `none`; request `2 → 1` once using `make gui-keyboard`, confirm
-   visible dimming and readback, then restore `2`
-   with a separately confirmed click and verify the baseline. Stop on any
-   refusal, timeout, trigger change, or uncertain outcome; do not auto-retry.
-   Keep eDP, the lower display, RGB, and NumberPad under observation. This
-   is **not approved** merely by building or launching the GUI. With explicit
-   approval for each subsequent grouped session, verify native levels `0..=3`,
-   visible `off`/`on`, keyboard hotkeys before and after writes, external
-   `asusctl` changes reflected by status, daemon restart,
-   suspend/resume, and AC/battery transitions. Record and restore starting state.
+1. **Keyboard matrix — partial owner-observed GUI validation.** The owner
+   approved a bounded attended `2 → 1 → 2` GUI trial after visual review of
+   the redesigned window. The owner subsequently reported that the experimental
+   keyboard GUI works and visibly applies native levels `0..=3`: `0` turns the
+   light off, `3` is brightest, and `1 < 2 < 3`. This validates the reported
+   GUI brightness ordering and off state on the recorded GX650RX, not a
+   particular transition sequence or final restoration: the report did not
+   include readback logs, final level/trigger, or side-effect observations.
+   Do not infer that other actions were approved by the earlier bounded trial.
+   Keep the write feature experimental; stop on refusal, timeout, trigger
+   change, or uncertainty rather than retrying. Separately gated work still
+   includes keyboard hotkeys before/after writes, external `asusctl` changes
+   reflected by status, daemon restart, suspend/resume, and AC/battery transitions.
 2. **Keyboard side effects — pending.** Confirm no trigger takeover, stuck state,
    RGB/effect change, NumberPad change, or display change. Test rather than promise
    firmware persistence. Signal-interruption behavior also remains open.
@@ -805,8 +807,9 @@ Implement in small, passing, separately reviewable steps:
    build-mode banner; separate Lower screen and NumberPad tabs keep raw LED,
    touchpad, and KScreen evidence collapsed by default. The default GUI still
    renders candidate availability and reasons without enabling writes. The
-   reorganized window still needs owner visual and keyboard-focus acceptance
-   on KDE/X11. The Lower screen tab shows a short refreshed connector summary;
+   owner reports the redesigned keyboard GUI works well on the recorded host;
+   itemized keyboard-focus and accessibility acceptance remain open on KDE/X11.
+   The Lower screen tab shows a short refreshed connector summary;
    timed display confirmation stays disabled until the current X11 KScreen
    layout matches the guarded trial shape. Connector names alone never establish
    physical panel mapping, which still requires owner confirmation. Keep
@@ -826,9 +829,10 @@ Implement in small, passing, separately reviewable steps:
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker
    rechecks the exact GX650RX/LED/USB/trigger evidence before using the same
-   `asusd` adapter as the CLI. It has not been exercised on live hardware from
-   the GUI; a fresh owner-approved, attended trial and the remaining Phase 3/4
-   matrix are required before release. Do not add a competing root writer.
+   `asusd` adapter as the CLI. The owner has now confirmed visible `0..=3` GUI
+   brightness behavior on the recorded GX650RX, including off at `0`;
+   readback details and the remaining Phase 3/4 matrix are required before
+   release. Do not add a competing root writer.
    Keep KScreen in the user session and offer only the honestly named timed
    action until extended Off recovery is proven. ScreenPad
    physical brightness needs a separately validated authorization, safe range,
