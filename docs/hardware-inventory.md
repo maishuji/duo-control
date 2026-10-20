@@ -305,6 +305,63 @@ Status is **Owner-confirmed; limited** for this exact NumberPad configuration, n
 
 The subsequent Rust `touchpads` inventory reads sysfs names/HID metadata only. Its per-candidate `numberpad: "unverified"` value describes what automatic discovery can establish; it does not contradict this separately recorded owner observation or infer current enabled state.
 
+### NumberPad read-only preflight (2026-10-20)
+
+After the owner authorized a manual key-map and recovery check in a blank,
+unsaved local text field, the agent performed only service/configuration/source
+and X11 property queries. No pad activation, event capture, injected keys,
+service restart, or settings write was performed.
+
+- `systemctl --user show asus_numberpad_driver@<owner>.service` reports
+  `ActiveState=active`, `SubState=running`, `Result=success`, and `NRestarts=0`
+  for the current service lifetime, with `Restart=on-failure`. Its command still
+  selects the installed `gx551` layout; only the persistent display-session
+  drop-in is loaded, with `DISPLAY=:0`. Running does not establish usable input.
+- Static inspection of `/usr/share/asus-numberpad-driver/layouts/gx551.py`
+  shows this five-row, four-column layout (repeated cells are intentional in the
+  file, not proof of exact physical alignment):
+
+  ```text
+  Num_Lock  /  *  -
+  7         8  9  +
+  4         5  6  +
+  1         2  3  Enter
+  0         0  .  Enter
+  ```
+
+- Stored `numberpad_dev` settings are `activation_time=1`,
+  `enabled_touchpad_pointer=3`, `key_repetitions=0`, `multitouch=0`,
+  `sys_numlock_enables_numpad=1`, and `touchpad_disables_numpad=1`.
+  These are configuration values, not an observation of current activation.
+- `xinput list-props 'ASUE140F:00 04F3:31F7 Touchpad'` reports
+  `Device Enabled=1` and `libinput Tapping Enabled=1`; its reported tapping
+  default is `0`. This is a current property baseline, not a pointer-behavior
+  test. `xinput list --name-only` also lists a NumberPad-named device, which
+  does not prove key output or physical mapping.
+- In the installed `numberpad.py`, `activate_numpad()` lines 1336–1363 calls
+  `set_touchpad_prop_tap_to_click(0)` for pointer mode `3`;
+  `deactivate_numpad()` lines 1366–1380 sets it to `1`, not a saved starting
+  value. That matches today's tapping baseline only. Source inspection does
+  not prove every desktop setter or hardware write succeeds. Do not change the
+  user's tapping preference for this test.
+
+SHA-256 fingerprints for the inspected installed source (not executed or
+imported by this check):
+
+```text
+numberpad.py  c0c368decc84af0e2209a45baaab9295b5c20d2f2eff23ca3fa8a3fc1557237f
+gx551.py      d02606aed78bb16dd9f00967db0f79bb86e1508237b9f56cf9011b74b0b5dd63
+```
+
+After this preflight and the authorized manual-check instructions, the owner
+reported that the NumberPad “works perfectly.” Record this as a successful
+owner-reported manual check on this GX650RX through the existing external
+driver, extending the earlier activation/usability confirmation. The report
+was overall rather than an itemized key-by-key, decimal/Enter, and pointer
+restoration record; do not invent individual measurements. No input-event
+capture was performed. Future-session persistence, suspend/resume, and a
+Duo Control NumberPad writer are not validated by this result.
+
 ### Read-only investigation checkpoint
 
 On 2026-10-10, the descriptor fingerprint was rechecked and matched the recorded snapshot. The currently selected source/metadata path has reached the following evidence gates; generic continuation requests do not authorize crossing them.
