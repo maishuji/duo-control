@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Duo Control: two screens</title>
+  <desc>Original two-screen laptop icon for the read-only Duo Control application.</desc>
+  <rect x="12" y="8" width="104" height="66" rx="7" fill="#263747"/>
+  <rect x="20" y="16" width="88" height="50" rx="2" fill="#80c7df"/>
+  <rect x="12" y="79" width="104" height="29" rx="4" fill="#263747"/>
+  <rect x="20" y="85" width="88" height="17" rx="2" fill="#80c7df"/>
+  <path d="M12 113h104l7 7H5z" fill="#526575"/>
+</svg>

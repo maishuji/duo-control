@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 GUI_CARGO ?= $(HOME)/.cargo/bin/cargo
-.PHONY: help clean build lint fmt keyboard-status gui gui-keyboard gui-timed gui-smoke
+.PHONY: help clean build lint fmt keyboard-status gui gui-keyboard gui-timed gui-smoke gui-deb
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -27,6 +27,9 @@ gui: ## Launch the read-only GTK desktop prototype
 
 gui-smoke: ## Test read-only NumberPad UI on X11 using private D-Bus/AT-SPI fixtures
 	python3 tests/gui_numberpad_smoke.py --cargo "$(GUI_CARGO)"
+
+gui-deb: ## Build the separate read-only GUI Debian package (native Debian amd64)
+	CARGO_BIN="$(GUI_CARGO)" python3 packaging/build-gui-deb.py
 
 gui-keyboard: ## Opt-in keyboard GUI (live writes require per-action confirmation and approval)
 	$(GUI_CARGO) run --locked --features gui,experimental-writes --bin duo-control-gui

@@ -12,7 +12,7 @@ on the exact GX650RX under X11. A separately authorized three-second X11 trial h
 self-hosted worker on the exact GX650RX: the owner saw the lower panel turn off
 and return, the watchdog reported successful restoration, and immediate KScreen
 readback matched the pre-test layout. This remains narrow evidence, not general
-model, session, or release support. The Debian 12 read-only `.deb` passed temporary install, read-only invocation, and removal on the target. An opt-in writer-enabled `.deb` has been built, inspected, simulated, unpacked and version-upgraded/removed in a private fake-root, then temporarily installed on the target; installed help and read-only inventory passed and removal was confirmed. The installed writer-enabled package has now passed one separately authorized three-second X11 disable/restore trial on the exact target. A clean Debian 12 container also passed install/upgrade/purge; full clean-VM validation, broader hardware acceptance, and release readiness remain open. An opt-in read-only GTK4/libadwaita GUI prototype now builds and displays observations; it is not an accepted or packaged GUI. No release package has been implemented. The former `lsblk` practice lookup has been retired.
+model, session, or release support. The Debian 12 read-only `.deb` passed temporary install, read-only invocation, and removal on the target. An opt-in writer-enabled `.deb` has been built, inspected, simulated, unpacked and version-upgraded/removed in a private fake-root, then temporarily installed on the target; installed help and read-only inventory passed and removal was confirmed. The installed writer-enabled package has now passed one separately authorized three-second X11 disable/restore trial on the exact target. A clean Debian 12 container also passed install/upgrade/purge; full clean-VM validation, broader hardware acceptance, and release readiness remain open. An opt-in GTK4/libadwaita GUI now has a separate read-only Debian development package; native build, disposable-root lifecycle and clean-container dependency/install/purge checks passed. Installed GUI/VM acceptance and production release remain open. The former `lsblk` practice lookup has been retired.
 
 ## 1. Product direction and initial scope
 
@@ -162,9 +162,10 @@ accessibility remain separate validations. No webview, browser UI, or root-run
 GUI is used.
 
 The `gui` feature and `required-features`-gated `duo-control-gui` binary isolate
-the desktop dependencies from the default CLI and tests. GUI Debian packaging
-is a later, separate release gate; the CLI-only Debian artifact must continue
-to build without GTK development or runtime libraries.
+the desktop dependencies from the default CLI and tests. A separate read-only
+GUI development package is implemented; installed desktop/VM acceptance remains
+a release gate. The unchanged CLI-only Debian artifact must continue to build
+without GTK development or runtime libraries.
 
 ### Secondary-display control recommendation
 
@@ -872,10 +873,16 @@ Implement in small, passing, separately reviewable steps:
    update the [matrix](support-matrix.md), and request separate bounded owner
    acceptance before activating a writer. Unknown is not equivalent to
    unsupported; do not import GX650RX geometry or connector names as defaults.
-5. **Distribution and accessibility gates.** An optional GUI package must not
-   make the CLI depend on GTK. Test Debian 12 GUI dependencies, desktop entry,
-   missing hardware/service, upgrade/removal, and preservation of admin policy
-   in a clean VM. Include an operation-specific privileged package only after
+5. **Distribution and accessibility gates.** The separate
+   [read-only GUI development package](gui-debian-package.md) now includes a
+   desktop entry/icon, computed runtime dependencies and a compiler-enforced
+   writer/trial exclusion marker. Native amd64 build, disposable-root
+   unpack/metadata-only upgrade/remove/purge, and clean Debian 12 container
+   install/remove/reinstall/purge passed. It does not require the CLI or change
+   host service/policy settings; production packaging remains gated. Still
+   test installed desktop/session behavior, missing hardware/service, a newer
+   binary upgrade and administrator-policy preservation in a clean VM.
+   Include an operation-specific privileged package only after
    its own security and install/remove approval. Wayland and Orca acceptance
    remain deferred as already decided; keyboard/focus/contrast still need
    ordinary GUI checks now.
@@ -1078,7 +1085,12 @@ install/upgrade/remove behavior and explicit owner approval. The writer-enabled
 package also passed private fake-root unpack/upgrade/removal and a temporary target
 install/help/inventory/removal. Its installed binary passed one owner-observed
 three-second X11 disable/restore trial on the exact GX650RX. Full clean-VM and
-policy-file/missing-hardware acceptance remain open.
+policy-file/missing-hardware acceptance remain open. The separate read-only
+GUI package's build, strict artifact checks, disposable-root lifecycle and
+clean-container dependency/install/remove/purge checks are recorded in the
+[GUI package guide](gui-debian-package.md). It adds no default CLI GTK dependency
+and no privileged component; installed desktop/VM and newer-binary upgrade
+acceptance remain open.
 
 Exit: Debian CI/package evidence, license notices, security review, hardware
 matrix, and a documented recovery path. A VM validates packaging, not physical
