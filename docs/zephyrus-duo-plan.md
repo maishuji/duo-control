@@ -844,6 +844,11 @@ Implement in small, passing, separately reviewable steps:
    normal Close with fake service/display helpers. It checks advertised
    focusability, not proven Tab order or screen-reader speech; those remain
    separate. Explicit accessible labels fix generic expander names.
+   A [source review of the installed NumberPad control interface](numberpad-control-interface.md)
+   found a watched `enabled` configuration request path, but no verified
+   per-request acknowledgment, transport-failure propagation or external-write
+   serialization. Do not expose a NumberPad toggle by editing that file or
+   restarting the service; the existing driver remains its sole owner.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker
