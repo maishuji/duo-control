@@ -24,6 +24,7 @@ use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
 use duo_control::display::{DisplayRestorePoint, plan_display_disable};
 use duo_control::input::{TouchpadInventory, inventory_touchpads};
+use duo_control::numberpad_service::{self, ServiceObservation};
 use libadwaita::{self as adw, glib, gtk, prelude::*};
 use std::cell::RefCell;
 use std::io;
@@ -74,6 +75,31 @@ impl RefreshTracker {
 
     fn busy(&self) -> bool {
         self.pending != 0
+    }
+}
+
+#[derive(Default)]
+struct ServiceRefreshTracker {
+    generation: u64,
+    pending: Option<u64>,
+}
+
+impl ServiceRefreshTracker {
+    fn begin(&mut self) -> Option<u64> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some(self.generation);
+        self.pending
+    }
+
+    fn receive(&mut self, generation: u64) -> bool {
+        if self.pending != Some(generation) {
+            return false;
+        }
+        self.pending = None;
+        true
     }
 }
 
@@ -140,6 +166,7 @@ enum Observation {
         Result<(), String>,
     ),
     Touchpads(io::Result<TouchpadInventory>, String),
+    NumberPadService(io::Result<Vec<ServiceObservation>>),
     Display(
         io::Result<Vec<DisplayOutput>>,
         io::Result<Option<PanelBacklightObservation>>,
@@ -149,11 +176,12 @@ enum Observation {
 }
 
 impl Observation {
-    fn surface(&self) -> Surface {
+    fn surface(&self) -> Option<Surface> {
         match self {
-            Self::Keyboard(_, _, _) => Surface::Keyboard,
-            Self::Touchpads(_, _) => Surface::Touchpads,
-            Self::Display(_, _, _, _) => Surface::Display,
+            Self::Keyboard(_, _, _) => Some(Surface::Keyboard),
+            Self::Touchpads(_, _) => Some(Surface::Touchpads),
+            Self::NumberPadService(_) => None,
+            Self::Display(_, _, _, _) => Some(Surface::Display),
         }
     }
 }
@@ -358,6 +386,31 @@ fn keyboard_text(result: io::Result<Vec<CandidateEvidence>>) -> String {
             lines.join("\n")
         }
     }
+}
+
+fn numberpad_service_text(result: &io::Result<Vec<ServiceObservation>>) -> String {
+    let detail = match result {
+        Err(error) => format!("External NumberPad service status unavailable: {error}"),
+        Ok(services) if services.is_empty() => "No loaded NumberPad service instance observed in this user's systemd manager. It may be stopped, unloaded, or absent; this does not prove the driver is uninstalled.".into(),
+        Ok(services) => {
+            let mut lines = vec![if services.len() > 1 {
+                "Multiple loaded NumberPad service instances; no owner selected.".to_owned()
+            } else {
+                "External NumberPad service".to_owned()
+            }];
+            for service in services {
+                let state = match (service.active_state.as_str(), service.sub_state.as_str()) {
+                    ("active", "running") => "Running".to_owned(),
+                    ("inactive", _) => "Stopped".to_owned(),
+                    ("failed", _) => "Failed".to_owned(),
+                    (active, sub) => format!("{active}/{sub}"),
+                };
+                lines.push(format!("{}: {state} ({}/{})", service.unit, service.active_state, service.sub_state));
+            }
+            lines.join("\n")
+        }
+    };
+    format!("{detail}\nService health only: pad activation and key output are not observed.")
 }
 
 fn touchpad_text(result: io::Result<TouchpadInventory>) -> String {
@@ -815,10 +868,15 @@ fn main() {
         numberpad_heading.set_xalign(0.0);
         numberpad_heading.add_css_class("title-3");
         numberpad_overview.append(&numberpad_heading);
-        let numberpad_hint = gtk::Label::new(Some("Duo Control does not check current NumberPad state or external-service activity, and has no toggle. On one recorded GX650RX, the owner confirmed operation through a separate user service."));
+        let numberpad_hint = gtk::Label::new(Some("The existing external driver owns NumberPad behavior; Duo Control has no toggle. On one recorded GX650RX, the owner confirmed manual operation. Service health below does not establish pad activation or key output."));
         numberpad_hint.set_xalign(0.0);
         numberpad_hint.set_wrap(true);
         numberpad_overview.append(&numberpad_hint);
+        let numberpad_service_status = gtk::Label::new(Some("Reading external NumberPad service status…"));
+        numberpad_service_status.set_xalign(0.0);
+        numberpad_service_status.set_wrap(true);
+        numberpad_service_status.set_selectable(true);
+        numberpad_overview.append(&numberpad_service_status);
         numberpad_page.append(&card(&numberpad_overview));
         numberpad_page.append(&details("Touchpad identification details", &touchpad_section));
 
@@ -872,6 +930,7 @@ fn main() {
         });
 
         let tracker = Rc::new(RefCell::new(RefreshTracker::default()));
+        let service_tracker = Rc::new(RefCell::new(ServiceRefreshTracker::default()));
         let action_pending = Rc::new(std::cell::Cell::new(false));
         #[cfg(feature = "experimental-writes")]
         let keyboard_eligible = Rc::new(std::cell::Cell::new(false));
@@ -1039,6 +1098,7 @@ fn main() {
         }
         let (sender, receiver) = std::sync::mpsc::channel::<(u64, Observation)>();
         let receiving_tracker = tracker.clone();
+        let receiving_service_tracker = service_tracker.clone();
         let receiving_pending = action_pending.clone();
         let window_weak = window.downgrade();
         let receiving_refresh = refresh.clone();
@@ -1055,6 +1115,7 @@ fn main() {
         #[cfg(feature = "experimental-writes")]
         let receiving_keyboard_eligibility = keyboard_eligibility_status.clone();
         let loading_touchpad = touchpad.clone();
+        let receiving_numberpad_service = numberpad_service_status.clone();
         let loading_display = display.clone();
         let loading_lower = lower_status.clone();
         let loading_lower_outputs = lower_outputs.clone();
@@ -1072,8 +1133,16 @@ fn main() {
                 return glib::ControlFlow::Break;
             }
             while let Ok((id, observation)) = receiver.try_recv() {
+                let Some(surface) = observation.surface() else {
+                    if let Observation::NumberPadService(result) = observation
+                        && receiving_service_tracker.borrow_mut().receive(id)
+                    {
+                        receiving_numberpad_service.set_text(&numberpad_service_text(&result));
+                    }
+                    continue;
+                };
                 let mut tracker = receiving_tracker.borrow_mut();
-                if !tracker.receive(id, observation.surface()) {
+                if !tracker.receive(id, surface) {
                     continue;
                 }
                 let refresh_complete = !tracker.busy();
@@ -1121,6 +1190,7 @@ fn main() {
                     Observation::Touchpads(result, summary) => {
                         touchpad.set_text(&format!("{}\n\n{summary}", touchpad_text(result)));
                     }
+                    Observation::NumberPadService(_) => {}
                     Observation::Display(result, backlight, layout_summary, panel_summary) => {
                         loading_lower_outputs.set_text(&lower_output_summary(&result));
                         #[cfg(feature = "experimental-display-writes")]
@@ -1175,6 +1245,7 @@ fn main() {
         let refreshing_keyboard_eligibility = keyboard_eligibility_status.clone();
         let loading_keyboard_overview = keyboard_overview.clone();
         let refreshing_lower_outputs = lower_outputs.clone();
+        let loading_numberpad_service = numberpad_service_status.clone();
         #[cfg(feature = "experimental-display-writes")]
         let refreshing_display_eligible = display_eligible.clone();
         #[cfg(feature = "experimental-display-writes")]
@@ -1238,6 +1309,16 @@ fn main() {
                     snapshot_summary(CapabilitySurface::NumberPad, touchpad_inventory(&result));
                 let _ = touchpad_sender.send((id, Observation::Touchpads(result, summary)));
             });
+            if let Some(service_id) = service_tracker.borrow_mut().begin() {
+                loading_numberpad_service.set_text("Reading external NumberPad service status…");
+                let service_sender = sender.clone();
+                std::thread::spawn(move || {
+                    let result = numberpad_service::observe();
+                    let _ = service_sender.send((service_id, Observation::NumberPadService(result)));
+                });
+            } else {
+                loading_numberpad_service.set_text("Previous NumberPad service query is still in progress; no additional query started. Other observations refresh independently.");
+            }
             let display_sender = sender.clone();
             std::thread::spawn(move || {
                 let outputs = inventory_displays();
@@ -1516,6 +1597,51 @@ mod tests {
     }
 
     #[test]
+    fn numberpad_service_errors_and_absence_do_not_claim_pad_state() {
+        let unavailable = numberpad_service_text(&Err(io::Error::other("session bus denied")));
+        assert!(unavailable.contains("unavailable"));
+        assert!(unavailable.contains("session bus denied"));
+        let absent = numberpad_service_text(&Ok(vec![]));
+        assert!(absent.contains("No loaded"));
+        assert!(absent.contains("not prove the driver is uninstalled"));
+    }
+
+    #[test]
+    fn numberpad_service_health_is_not_pad_activation() {
+        for (active, sub, expected) in [
+            ("active", "running", "Running"),
+            ("inactive", "dead", "Stopped"),
+            ("failed", "failed", "Failed"),
+            ("activating", "start", "activating/start"),
+            ("active", "exited", "active/exited"),
+        ] {
+            let text = numberpad_service_text(&Ok(vec![ServiceObservation {
+                unit: "asus_numberpad_driver@test.service".into(),
+                active_state: active.into(),
+                sub_state: sub.into(),
+            }]));
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("asus_numberpad_driver@test.service"));
+            assert!(text.contains("activation and key output are not observed"));
+        }
+    }
+
+    #[test]
+    fn numberpad_service_multiple_instances_do_not_select_an_owner() {
+        let text = numberpad_service_text(&Ok(["a", "b"]
+            .map(|instance| ServiceObservation {
+                unit: format!("asus_numberpad_driver@{instance}.service"),
+                active_state: "active".into(),
+                sub_state: "running".into(),
+            })
+            .to_vec()));
+        assert!(text.contains("Multiple"));
+        assert!(text.contains("no owner selected"));
+        assert!(text.contains("@a.service"));
+        assert!(text.contains("@b.service"));
+    }
+
+    #[test]
     fn mode_banner_identifies_the_build_and_keyboard_entry_point() {
         let read_only = gui_mode_text(false, false);
         assert!(read_only.contains("READ-ONLY"));
@@ -1664,6 +1790,33 @@ mod tests {
         let text = keyboard_text(Ok(candidates));
         assert!(text.contains("1 candidate(s); current built-in mapping not reverified"));
         assert!(!text.contains("selection ambiguous"));
+    }
+
+    #[test]
+    fn stalled_service_does_not_block_core_refresh_or_accumulate_queries() {
+        let mut core = RefreshTracker::default();
+        let mut service = ServiceRefreshTracker::default();
+        let request = service.begin().expect("first service query");
+        for _ in 0..3 {
+            let id = core.begin().expect("core refresh stays available");
+            for surface in [Surface::Keyboard, Surface::Touchpads, Surface::Display] {
+                assert!(core.receive(id, surface));
+            }
+            assert!(
+                !core.busy(),
+                "pending service must not block other surfaces"
+            );
+            assert!(
+                service.begin().is_none(),
+                "coalesce pending service queries"
+            );
+        }
+        assert!(!service.receive(request.wrapping_sub(1)));
+        assert!(service.receive(request));
+        assert!(!service.receive(request));
+        let next = service.begin().expect("query again after completion");
+        assert!(!service.receive(request));
+        assert!(service.receive(next));
     }
 
     #[test]

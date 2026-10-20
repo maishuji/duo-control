@@ -106,7 +106,7 @@ The command neither selects a device nor reports NumberPad enabled state. Its `n
 
 ## Development / Testing
 
-A non-default, read-only native GUI prototype can be built and launched on Debian 12 with GTK4 and libadwaita development libraries installed (verified on the target with GTK 4.8.3/libadwaita 1.2.2). The Makefile uses the user's rustup Cargo because Debian's `/usr/bin/cargo` is too old; override `GUI_CARGO` if rustup Cargo is elsewhere:
+A non-default, read-only native GUI prototype can be built and launched on Debian 12 with GTK4 and libadwaita development libraries installed (verified on the target with GTK 4.8.3/libadwaita 1.2.2). GUI library tests additionally require `dbus-daemon` to launch private disposable test buses; they do not query the host service manager. The Makefile uses the user's rustup Cargo because Debian's `/usr/bin/cargo` is too old; override `GUI_CARGO` if rustup Cargo is elsewhere:
 
 ```sh
 make gui
@@ -115,6 +115,8 @@ make gui
 The window opens on a compact **Keyboard** tab. **Lower screen** and **NumberPad** have separate tabs; detailed LED, touchpad, and KScreen inventories are collapsed until requested. The banner identifies the build: `READ-ONLY` means there is no keyboard-level selector or confirmation checkbox, so close it and run `make gui-keyboard` for the separately gated experimental control. Merely seeing a prior successful trial in the device evidence does not enable a write.
 
 The default GUI reads the same library inventories as the CLI, shows a read-only native ScreenPad backlight candidate value on a disabled slider, and has no active write controls.
+
+The **NumberPad** tab also queries loaded `asus_numberpad_driver@*.service` instances in the current user's systemd manager through the session bus. It shows Running, Stopped, Failed, other reported states, or an unavailable reason, independently of touchpad metadata. No loaded instance does not prove the driver is uninstalled. Service health is **not** NumberPad activation or working key output; Duo Control neither starts the service nor toggles the pad. Refresh updates the snapshot; it is not continuous monitoring. A pending service query is coalesced rather than restarted, and does not block other observations or their controls.
 
 `make gui-keyboard` builds a **separate experimental** GUI with native keyboard levels `0..=3`; Apply is disabled until a current exact-host inventory passes, and each attempt needs a fresh confirmation. It rechecks identity and trigger before one `asusd` request, reads back the result, and never retries an uncertain request automatically. Merely launching this build performs no write. **Do not press Apply without a separately agreed, attended, bounded hardware trial and a restoration plan.** The owner reports that this experimental GUI now applies all levels `0..=3` visibly on the recorded GX650RX (`0` off; `1 < 2 < 3`). The exact operation sequence, final level, readback logs, and effects on other surfaces were not supplied with that report. Neither this report nor the earlier CLI trial establishes production release readiness.
 

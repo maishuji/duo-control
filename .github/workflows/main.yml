@@ -65,10 +65,10 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    - name: Install GTK and libadwaita development libraries
+    - name: Install GUI development and private-bus test dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev
+        sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev dbus-daemon
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
       with:

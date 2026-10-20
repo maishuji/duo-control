@@ -824,7 +824,21 @@ Implement in small, passing, separately reviewable steps:
    physical unit; neither observation is a release-writer approval. Test
    fixture-driven states and owner-review the normal KDE/X11 window. No
    NumberPad command is implied by its separately owner-confirmed existing
-   user-service behavior.
+   user-service behavior. The NumberPad tab now independently refreshes loaded
+   external user-service states via session-bus `ListUnitsByPatterns`, alongside
+   the existing touchpad inventory. It distinguishes absence, query failure,
+   running/stopped/failed/transitional states and multiple instances without
+   selecting an owner or inferring activation/key output. The method timeout is
+   two seconds; connection setup is not covered by an overall deadline. Its
+   independent request tracker coalesces pending queries and rejects stale or
+   duplicate responses; a stalled connection does not block other refreshes or
+   accumulate new workers. No service start/stop/restart, input capture, or pad
+   toggle is added. Fake and private-bus tests cover filtering, state
+   presentation, denial, and method timeout. The same read-only `ListUnitsByPatterns` request via `busctl --user`
+   on 2026-10-20 returned one loaded active/running external driver instance;
+   this verifies host method availability, not the GUI rendering. GUI CI
+   explicitly installs `dbus-daemon` for private-bus tests. Live GTK appearance
+   and focus still require owner review.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker
