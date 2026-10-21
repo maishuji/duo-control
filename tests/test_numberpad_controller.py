@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 from threading import Barrier, Event, Lock, Thread
 import unittest
 
+from integrations.numberpad import controller as controller_core
 from integrations.numberpad.controller import (
     Controller, Outcome, Snapshot, State, TappingObservation,
 )
@@ -806,6 +807,268 @@ class ControllerTests(unittest.TestCase):
             self.assert_result(result, Outcome.CONFLICT, desired)
         self.assertEqual(backend.calls, calls)
         self.assertEqual(controller.snapshot(), results[0].snapshot)
+
+
+class DeviceOnlyBackend:
+    """In-memory device requests without any tapping API."""
+
+    def __init__(self):
+        self.calls = []
+        self.device_requested = None
+
+    def set_device_enabled(self, enabled):
+        self.calls.append(("device", enabled))
+        self.device_requested = enabled
+
+
+class PreservePolicyTests(unittest.TestCase):
+    def controller(self, backend=None, state=State.DISABLED):
+        if backend is None:
+            backend = FakeBackend()
+        return Controller(
+            backend, initial_state=state,
+            tapping_policy=controller_core.TappingPolicy.PRESERVE,
+        ), backend
+
+    def request(self, controller, enabled):
+        return controller.set_enabled(enabled, controller.snapshot().generation)
+
+    def assert_result(self, result, outcome, state, generation, *, error=False):
+        self.assertIs(result.outcome, outcome)
+        self.assertEqual(result.snapshot, Snapshot(
+            state, False, generation, result.snapshot.error if error else None,
+        ))
+        self.assertEqual(result.snapshot.error is not None, error)
+        self.assertTrue(result.reason)
+
+    def test_policy_is_explicit_read_only_and_defaults_to_managed(self):
+        policy = controller_core.TappingPolicy
+        backend = FakeBackend()
+        default = Controller(backend, State.DISABLED)
+        managed = Controller(backend, State.DISABLED, tapping_policy=policy.MANAGED)
+        preserve, _ = self.controller(backend)
+        self.assertIs(default.tapping_policy, policy.MANAGED)
+        self.assertIs(managed.tapping_policy, policy.MANAGED)
+        self.assertIs(preserve.tapping_policy, policy.PRESERVE)
+        self.assertIs(policy(policy.PRESERVE.value), policy.PRESERVE)
+        for controller in (default, managed, preserve):
+            before = controller.snapshot()
+            for replacement in (policy.MANAGED, policy.PRESERVE, "preserve", None):
+                with self.subTest(replacement=replacement), self.assertRaises(AttributeError):
+                    controller.tapping_policy = replacement
+            with self.assertRaises(AttributeError):
+                del controller.tapping_policy
+            self.assertEqual(controller.snapshot(), before)
+        self.assertIs(preserve.tapping_policy, policy.PRESERVE)
+        self.assertEqual(backend.calls, [])
+
+    def test_policy_type_is_validated_without_backend_io(self):
+        backend = FakeBackend()
+        for value in (None, True, False, 0, 1, "preserve", "managed", State.DISABLED):
+            with self.subTest(value=value), self.assertRaisesRegex(TypeError, "tapping_policy"):
+                Controller(backend, tapping_policy=value)
+        self.assertEqual(backend.calls, [])
+
+    def test_preserve_accepts_device_only_backend_and_protocol_is_separate(self):
+        self.assertIn(controller_core.DeviceBackend, controller_core.Backend.__mro__)
+        controller, backend = self.controller(DeviceOnlyBackend())
+        for generation, enabled in ((2, True), (4, False), (6, True), (8, False)):
+            result = self.request(controller, enabled)
+            self.assert_result(result, Outcome.APPLIED_UNVERIFIED,
+                               State.ENABLED if enabled else State.DISABLED, generation)
+            self.assertIn("unverified", result.reason.lower())
+            self.assertIs(backend.device_requested, enabled)
+        self.assertEqual(backend.calls, [
+            ("device", True), ("device", False), ("device", True), ("device", False),
+        ])
+
+    def test_true_and_false_preferences_are_untouched_through_repeated_cycles(self):
+        for tapping in (True, False):
+            with self.subTest(tapping=tapping):
+                controller, backend = self.controller(FakeBackend(tapping))
+                for generation, enabled in ((2, True), (4, False), (6, True), (8, False)):
+                    result = self.request(controller, enabled)
+                    self.assert_result(result, Outcome.APPLIED_UNVERIFIED,
+                                       State.ENABLED if enabled else State.DISABLED, generation)
+                    self.assertIs(backend.tapping, tapping)
+                self.assertEqual(backend.calls, [
+                    ("device", True), ("device", False), ("device", True), ("device", False),
+                ])
+
+    def test_external_preference_changes_between_and_during_device_calls_survive(self):
+        for tapping in (True, False):
+            for during_call in (False, True):
+                with self.subTest(tapping=tapping, during_call=during_call):
+                    controller, backend = self.controller(FakeBackend(tapping))
+                    self.request(controller, True)
+                    if during_call:
+                        original_set = backend.set_device_enabled
+
+                        def externally_changed(enabled):
+                            original_set(enabled)
+                            backend.tapping = not tapping
+
+                        backend.set_device_enabled = externally_changed
+                    else:
+                        backend.tapping = not tapping
+                    result = self.request(controller, False)
+                    self.assert_result(result, Outcome.APPLIED_UNVERIFIED, State.DISABLED, 4)
+                    self.assertIs(backend.tapping, not tapping)
+                    self.assertEqual(backend.calls, [("device", True), ("device", False)])
+
+    def test_device_failures_before_and_after_effect_require_reconciliation(self):
+        for tapping in (True, False):
+            for enabled in (True, False):
+                for applied in (False, True):
+                    with self.subTest(tapping=tapping, enabled=enabled, applied=applied):
+                        initial = State.DISABLED if enabled else State.ENABLED
+                        controller, backend = self.controller(FakeBackend(tapping), initial)
+                        failures = backend.failures if applied else backend.before_failures
+                        failures[("device", 1)] = OSError("device transport failed")
+                        result = self.request(controller, enabled)
+                        self.assert_result(result, Outcome.UNCERTAIN, State.UNKNOWN, 2, error=True)
+                        self.assertIn("device transport failed", result.snapshot.error)
+                        self.assertIn("device request", result.snapshot.error)
+                        self.assertEqual(controller.snapshot(), result.snapshot)
+                        self.assertIs(backend.device_requested, enabled if applied else None)
+                        self.assertIs(backend.tapping, tapping)
+                        for desired in (enabled, not enabled):
+                            refused = self.request(controller, desired)
+                            self.assert_result(refused, Outcome.REFUSED, State.UNKNOWN, 2, error=True)
+                            self.assertEqual(refused.snapshot, result.snapshot)
+                        backend.tapping = not tapping
+                        reconciled = controller.reconcile_from_trusted_driver(initial, 2)
+                        self.assert_result(reconciled, Outcome.APPLIED_UNVERIFIED, initial, 3)
+                        self.assertEqual(backend.calls, [("device", enabled)])
+                        retried = self.request(controller, enabled)
+                        self.assert_result(retried, Outcome.APPLIED_UNVERIFIED,
+                                           State.ENABLED if enabled else State.DISABLED, 5)
+                        self.assertIs(backend.tapping, not tapping)
+                        self.assertEqual(backend.calls, [("device", enabled), ("device", enabled)])
+
+    def test_interrupts_before_and_after_device_effect_publish_unknown_and_propagate(self):
+        class UnprintableInterrupt(KeyboardInterrupt):
+            def __str__(self):
+                raise RuntimeError("cannot format interrupt")
+
+        for enabled in (True, False):
+            for applied in (False, True):
+                with self.subTest(enabled=enabled, applied=applied):
+                    initial = State.DISABLED if enabled else State.ENABLED
+                    controller, backend = self.controller(state=initial)
+                    interrupt = UnprintableInterrupt()
+                    failures = backend.failures if applied else backend.before_failures
+                    failures[("device", 1)] = interrupt
+                    with self.assertRaises(UnprintableInterrupt) as caught:
+                        self.request(controller, enabled)
+                    self.assertIs(caught.exception, interrupt)
+                    snapshot = controller.snapshot()
+                    self.assertEqual(snapshot, Snapshot(State.UNKNOWN, False, 2, snapshot.error))
+                    self.assertIn("UnprintableInterrupt", snapshot.error)
+                    self.assertIs(backend.device_requested, enabled if applied else None)
+                    reconciled = controller.reconcile_from_trusted_driver(initial, 2)
+                    self.assert_result(reconciled, Outcome.APPLIED_UNVERIFIED, initial, 3)
+                    self.assertEqual(backend.calls, [("device", enabled)])
+                    self.assertTrue(backend.tapping)
+
+    def test_unknown_noops_stale_and_reconciliation_never_call_backend(self):
+        controller, backend = self.controller(DeviceOnlyBackend(), State.UNKNOWN)
+        initial = controller.snapshot()
+        self.assertEqual(initial, Snapshot(State.UNKNOWN, False, 0, None))
+        with self.assertRaises(FrozenInstanceError):
+            initial.state = State.ENABLED
+        for enabled in (True, False):
+            result = self.request(controller, enabled)
+            self.assert_result(result, Outcome.REFUSED, State.UNKNOWN, 0)
+        refused = controller.reconcile_from_trusted_driver(State.UNKNOWN, 0)
+        self.assert_result(refused, Outcome.REFUSED, State.UNKNOWN, 0)
+        for generation, state, enabled in ((1, State.DISABLED, False), (2, State.ENABLED, True)):
+            result = controller.reconcile_from_trusted_driver(state, generation - 1)
+            self.assert_result(result, Outcome.APPLIED_UNVERIFIED, state, generation)
+            self.assert_result(self.request(controller, enabled), Outcome.UNCHANGED, state, generation)
+            for desired in (True, False):
+                stale = controller.set_enabled(desired, generation - 1)
+                self.assert_result(stale, Outcome.CONFLICT, state, generation)
+            stale = controller.reconcile_from_trusted_driver(state, generation - 1)
+            self.assert_result(stale, Outcome.CONFLICT, state, generation)
+            refused = controller.reconcile_from_trusted_driver(State.UNKNOWN, generation)
+            self.assert_result(refused, Outcome.REFUSED, state, generation)
+            self.assertEqual(controller.snapshot(), result.snapshot)
+        self.assertEqual(backend.calls, [])
+
+    def test_invalid_requests_never_call_device_or_tapping(self):
+        controller, backend = self.controller()
+        for desired in (None, 0, 1, "false"):
+            with self.subTest(desired=desired), self.assertRaises(TypeError):
+                controller.set_enabled(desired, 0)
+        for generation in (None, True, 1.0, "0", -1):
+            with self.subTest(generation=generation):
+                error = ValueError if generation == -1 else TypeError
+                with self.assertRaises(error):
+                    controller.set_enabled(True, generation)
+                with self.assertRaises(error):
+                    controller.reconcile_from_trusted_driver(State.ENABLED, generation)
+        with self.assertRaises(TypeError):
+            controller.reconcile_from_trusted_driver(True, 0)
+        self.assertEqual(controller.snapshot(), Snapshot(State.DISABLED, False, 0, None))
+        self.assertEqual(backend.calls, [])
+
+    def test_device_io_does_not_block_snapshot_busy_or_generation_checks(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                initial = State.DISABLED if enabled else State.ENABLED
+                controller, backend = self.controller(EventBackend(), initial)
+                results, errors, observed = [], [], []
+                probe_done = Event()
+
+                def execute():
+                    try:
+                        results.append(controller.set_enabled(enabled, 0))
+                    except BaseException as error:
+                        errors.append(error)
+
+                def probe():
+                    try:
+                        observed.append(controller.snapshot())
+                        observed.extend([
+                            controller.set_enabled(enabled, 1),
+                            controller.set_enabled(not enabled, 0),
+                            controller.reconcile_from_trusted_driver(initial, 1),
+                        ])
+                    except BaseException as error:
+                        errors.append(error)
+                    finally:
+                        probe_done.set()
+
+                worker = Thread(target=execute, daemon=True)
+                probe_thread = None
+                worker.start()
+                try:
+                    self.assertTrue(backend.entered.wait(2))
+                    probe_thread = Thread(target=probe, daemon=True)
+                    probe_thread.start()
+                    self.assertTrue(probe_done.wait(1), "snapshot/request blocked on device I/O")
+                    self.assertFalse(errors)
+                    busy = Snapshot(initial, True, 1, None)
+                    self.assertEqual(observed[0], busy)
+                    for rejected in observed[1:]:
+                        self.assertIs(rejected.outcome, Outcome.BUSY)
+                        self.assertEqual(rejected.snapshot, busy)
+                    self.assertEqual(backend.calls, [])
+                finally:
+                    backend.release.set()
+                    worker.join(2)
+                    if probe_thread is not None:
+                        probe_thread.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertFalse(errors)
+                self.assertEqual(len(results), 1)
+                desired = State.ENABLED if enabled else State.DISABLED
+                self.assert_result(results[0], Outcome.APPLIED_UNVERIFIED, desired, 2)
+                stale = controller.set_enabled(enabled, 1)
+                self.assert_result(stale, Outcome.CONFLICT, desired, 2)
+                self.assertEqual(backend.calls, [("device", enabled)])
+                self.assertTrue(backend.tapping)
 
 
 if __name__ == "__main__":

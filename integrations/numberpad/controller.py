@@ -11,7 +11,7 @@ Successful calls report driver bookkeeping, never physical device readback.
 from dataclasses import dataclass
 from enum import Enum
 from threading import Lock
-from typing import Protocol
+from typing import Protocol, cast
 
 
 class State(Enum):
@@ -20,6 +20,13 @@ class State(Enum):
     DISABLED = "Disabled"
     ENABLED = "Enabled"
     UNKNOWN = "Unknown"
+
+
+class TappingPolicy(Enum):
+    """Lifetime policy for whether the controller manages tapping preferences."""
+
+    MANAGED = "managed"
+    PRESERVE = "preserve"
 
 
 class Outcome(Enum):
@@ -73,8 +80,20 @@ class TappingObservation:
             raise ValueError("TappingObservation.revision must be nonnegative")
 
 
-class Backend(Protocol):
-    """Injected driver operations; no concrete backend is provided.
+class DeviceBackend(Protocol):
+    """Device-only contract sufficient for the preserve tapping policy.
+
+    Failures must propagate even when a request may have applied. No method may
+    emit NumLock or numeric input. Success does not establish physical state.
+    """
+
+    def set_device_enabled(self, enabled: bool) -> None:
+        """Request a device state; success is not physical readback."""
+        ...
+
+
+class Backend(DeviceBackend, Protocol):
+    """Managed-policy driver operations; no concrete backend is provided.
 
     Capture/read are non-mutating, coherent observations. ALL preference writers,
     including external and same-value writes, must be revisioned and serialized
@@ -109,10 +128,6 @@ class Backend(Protocol):
         """
         ...
 
-    def set_device_enabled(self, enabled: bool) -> None:
-        """Request a device state; success is not physical readback."""
-        ...
-
 
 class Controller:
     """Serialize explicit desired-state requests without competing with a driver.
@@ -121,18 +136,29 @@ class Controller:
     configuration or device presence. Initial Enabled grants no tapping ownership.
     Every operation admission and completion advances generation; reconciliation
     advances it once. Busy/conflict/unknown refusals and no-ops do not advance it.
-    No-op detection is subordinate to busy and generation checks.
+    No-op detection is subordinate to busy and generation checks. The tapping
+    policy is fixed at construction: MANAGED requires a full Backend; PRESERVE
+    requires only DeviceBackend and never observes or writes tapping preferences.
     """
 
     def __init__(
-        self, backend: Backend, initial_state: State = State.UNKNOWN
+        self, backend: DeviceBackend, initial_state: State = State.UNKNOWN,
+        *, tapping_policy: TappingPolicy = TappingPolicy.MANAGED,
     ) -> None:
         if not isinstance(initial_state, State):
             raise TypeError("initial_state must be a State")
+        if not isinstance(tapping_policy, TappingPolicy):
+            raise TypeError("tapping_policy must be a TappingPolicy")
+        self._tapping_policy = tapping_policy
         self._backend = backend
         self._lock = Lock()
         self._snapshot = Snapshot(initial_state, False, 0, None)
         self._tapping_owner: TappingObservation | None = None
+
+    @property
+    def tapping_policy(self) -> TappingPolicy:
+        """Return the construction-time policy; changing it is not supported."""
+        return self._tapping_policy
 
     def snapshot(self) -> Snapshot:
         """Return immutable driver state without waiting for backend I/O."""
@@ -174,13 +200,18 @@ class Controller:
         phase = "capture tapping"
         preference_note = ""
         try:
-            if enabled:
-                original = self._checked_tapping(self._backend.capture_tapping())
+            if self._tapping_policy is TappingPolicy.PRESERVE:
+                phase = "enable device request" if enabled else "disable device request"
+                mutation_attempted = True
+                self._backend.set_device_enabled(enabled)
+            elif enabled:
+                backend = cast(Backend, self._backend)
+                original = self._checked_tapping(backend.capture_tapping())
                 self._tapping_owner = None
                 if original.enabled:
                     phase = "disable tapping"
                     mutation_attempted = True
-                    written = self._backend.compare_and_write_tapping(original, False)
+                    written = backend.compare_and_write_tapping(original, False)
                     if written is None:
                         return self._complete(
                             before.state, Outcome.REFUSED,
@@ -193,12 +224,13 @@ class Controller:
                 mutation_attempted = True
                 self._backend.set_device_enabled(True)
             else:
+                backend = cast(Backend, self._backend)
                 # Only an acknowledged disable-tapping write grants ownership.
                 # Captured False and initially Enabled never grant a token.
                 owner = self._tapping_owner
                 if owner is not None:
                     phase = "preflight tapping ownership"
-                    if self._checked_tapping(self._backend.read_tapping()) != owner:
+                    if self._checked_tapping(backend.read_tapping()) != owner:
                         # Relinquish immediately, even if the device call fails.
                         self._tapping_owner = None
                         owner = None
@@ -208,12 +240,12 @@ class Controller:
                 self._backend.set_device_enabled(False)
                 if owner is not None:
                     phase = "recheck tapping ownership"
-                    if self._checked_tapping(self._backend.read_tapping()) == owner:
+                    if self._checked_tapping(backend.read_tapping()) == owner:
                         phase = "restore tapping"
                         # A failed/unacknowledged restore must not resurrect this
                         # token through enabled reconciliation and retry later.
                         self._tapping_owner = None
-                        written = self._backend.compare_and_write_tapping(owner, True)
+                        written = backend.compare_and_write_tapping(owner, True)
                         if written is None:
                             preference_note = "; external tapping preference preserved"
                         else:
@@ -316,7 +348,8 @@ class Controller:
         return written
 
     def _verify_tapping(self, expected: TappingObservation) -> None:
-        if self._checked_tapping(self._backend.read_tapping()) != expected:
+        backend = cast(Backend, self._backend)
+        if self._checked_tapping(backend.read_tapping()) != expected:
             self._tapping_owner = None
             raise ValueError("Tapping preference value/revision readback mismatch")
 

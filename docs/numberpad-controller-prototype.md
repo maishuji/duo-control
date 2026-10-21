@@ -64,7 +64,35 @@ rejection remain responsive during stalled calls, but the executing caller can
 still block indefinitely: this core does not impose I/O deadlines, cancellation
 or thread termination.
 
-## Tapping preference ownership
+## Tapping policy
+
+The controller now accepts a lifetime policy, selected explicitly at construction:
+
+```python
+Controller(device_backend, tapping_policy=TappingPolicy.PRESERVE)
+```
+
+`PRESERVE` requires only `DeviceBackend.set_device_enabled(bool)` and makes **zero
+tapping observations or writes**, on success, failure, reconciliation and no-op
+paths. It never fabricates revision tokens. This is the preferred integration
+profile when the desktop backend cannot establish atomic preference ownership.
+The existing default `MANAGED` policy retains the strict contract below; it is
+not silently weakened. The public `tapping_policy` property is read-only.
+
+The injected device operation must itself preserve tapping and avoid synthetic
+NumLock/input. The controller cannot enforce that on an arbitrary backend.
+Preserving a preference is not proof of identical pointer usability: with tapping
+left enabled, the existing driver's numeric input may coincide with desktop taps.
+A real driver profile must handle that interaction explicitly and be accepted
+separately. No live driver is changed by selecting this policy in a fake test.
+
+On 2026-10-21, preserve-policy regressions failed before the behavior was added;
+all 55 controller tests then passed, including the 45 unchanged managed-policy
+tests. The full pure Python suite passed 129 tests. Coverage includes a
+minimal device-only backend, both existing tapping values, external changes,
+failed/interrupted requests and responsive snapshots while device I/O is held.
+
+## Managed tapping preference ownership
 
 The injected `Backend` exposes:
 
@@ -194,10 +222,11 @@ Python suite, including installed-package harness tests, passed 112 tests.
 This proves behavior with conforming in-memory backends, not a deployable driver
 adapter. Before connecting a live GUI control:
 
-1. Establish an implementable preference-ownership mechanism for the exact
-   desktop backend, or choose a separately reviewed control mode that never
-   changes tapping. Do not pretend the current `xinput`/watched-file route meets
-   the atomic revision contract.
+1. Integrate the explicit `PRESERVE` mode through every driver transition source,
+   or establish an implementable preference-ownership mechanism for `MANAGED`.
+   `PRESERVE` exists in the controller but is not yet wired into the driver. Do
+   not pretend the current `xinput`/watched-file route meets the atomic revision
+   contract, or that preserving tapping guarantees identical pointer behavior.
 2. Route gestures, config reloads and API requests through one owning driver
    transition boundary; propagate transport failures and define input/key cleanup.
 3. Integrate and review a real versioned request/result endpoint with instance
