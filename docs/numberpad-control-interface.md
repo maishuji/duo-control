@@ -70,6 +70,11 @@ endpoint. Its atomic preference contract is an integration requirement, not a
 capability established for the installed driver. No configuration or driver
 source was changed by these tests.
 
+The [driver integration workbench](numberpad-driver-integration.md) now verifies
+exact upstream source/license provenance and prepares a private transport-error
+candidate. Only three extracted definitions are tested against fakes; the
+candidate is not a complete integration or a deployment artifact.
+
 This remains a concrete blocker for **Duo Control-managed NumberPad activation**, not
 an unsupported-device claim. The owner-confirmed external-driver usability and
 read-only GUI service integration remain valid. Other work, such as optional
