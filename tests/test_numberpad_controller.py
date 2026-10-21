@@ -169,6 +169,28 @@ class ControllerTests(unittest.TestCase):
         self.assert_result(self.request(controller, True), Outcome.UNCHANGED, State.ENABLED)
         self.assertEqual(backend.calls, calls)
 
+    def test_device_refusal_after_managed_tapping_write_still_requires_reconciliation(self):
+        controller, backend = self.controller()
+        backend.before_failures[("device", 1)] = controller_core.DeviceRequestRefused("active contact")
+        result = self.request(controller, True)
+        self.assert_result(result, Outcome.UNCERTAIN, State.UNKNOWN, error=True)
+        self.assertEqual(result.snapshot.generation, 2)
+        self.assertFalse(backend.tapping)
+        self.assertIsNone(backend.device_requested)
+        self.assertEqual(backend.calls, [("capture",), ("write", False), ("read",), ("device", True)])
+
+    def test_device_refusal_is_not_special_in_any_managed_device_path(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                controller, backend = self.controller(
+                    tapping=False, state=State.DISABLED if enabled else State.ENABLED,
+                )
+                backend.before_failures[("device", 1)] = controller_core.DeviceRequestRefused("profile")
+                result = self.request(controller, enabled)
+                self.assert_result(result, Outcome.UNCERTAIN, State.UNKNOWN, error=True)
+                self.assertEqual(result.snapshot.generation, 2)
+                self.assertIsNone(backend.device_requested)
+
     def test_already_disabled_tapping_is_never_written_or_spuriously_enabled(self):
         controller, backend = self.controller(tapping=False)
         self.assert_result(self.request(controller, True), Outcome.APPLIED_UNVERIFIED, State.ENABLED)
@@ -915,6 +937,44 @@ class PreservePolicyTests(unittest.TestCase):
                     self.assert_result(result, Outcome.APPLIED_UNVERIFIED, State.DISABLED, 4)
                     self.assertIs(backend.tapping, not tapping)
                     self.assertEqual(backend.calls, [("device", True), ("device", False)])
+
+    def test_explicit_no_mutation_refusal_retains_known_state_and_allows_fresh_request(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                initial = State.DISABLED if enabled else State.ENABLED
+                controller, backend = self.controller(state=initial)
+                backend.before_failures[("device", 1)] = controller_core.DeviceRequestRefused("active contact")
+                result = self.request(controller, enabled)
+                self.assert_result(result, Outcome.REFUSED, initial, 2, error=True)
+                self.assertIn("active contact", result.reason)
+                self.assertEqual(controller.snapshot(), result.snapshot)
+                self.assertIsNone(backend.device_requested)
+                self.assertTrue(backend.tapping)
+                self.assertEqual(backend.calls, [("device", enabled)])
+                self.assert_result(controller.set_enabled(enabled, 0), Outcome.CONFLICT, initial, 2, error=True)
+                result = self.request(controller, enabled)
+                self.assert_result(result, Outcome.APPLIED_UNVERIFIED,
+                                   State.ENABLED if enabled else State.DISABLED, 4)
+                self.assertEqual(backend.calls, [("device", enabled), ("device", enabled)])
+
+    def test_unprintable_no_mutation_refusal_keeps_diagnostics_and_completion_safe(self):
+        class UnprintableRefusal(controller_core.DeviceRequestRefused):
+            def __str__(self):
+                raise KeyboardInterrupt("diagnostic formatting interrupted")
+
+        controller, backend = self.controller()
+        refusal = UnprintableRefusal()
+        cause = OSError("read-only admission check")
+        refusal.__cause__ = cause
+        backend.before_failures[("device", 1)] = refusal
+        result = self.request(controller, True)
+        self.assert_result(result, Outcome.REFUSED, State.DISABLED, 2, error=True)
+        detail = result.snapshot.error
+        assert detail is not None
+        self.assertIn("UnprintableRefusal", detail)
+        self.assertIn("exception message unavailable", detail)
+        self.assertIs(refusal.__cause__, cause)
+        self.assert_result(self.request(controller, True), Outcome.APPLIED_UNVERIFIED, State.ENABLED, 4)
 
     def test_device_failures_before_and_after_effect_require_reconciliation(self):
         for tapping in (True, False):

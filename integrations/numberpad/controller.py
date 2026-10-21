@@ -80,11 +80,27 @@ class TappingObservation:
             raise ValueError("TappingObservation.revision must be nonnegative")
 
 
+class DeviceRequestRefused(RuntimeError):
+    """A device request was refused without attempting ANY mutation.
+
+    Backend guarantee: no transport, input release, bookkeeping, preference or
+    other mutation was attempted, and no preexisting unresolved uncertainty is
+    hidden by this refusal. Use ordinary errors if either guarantee is absent.
+    Only the PRESERVE device call recognizes this contract. MANAGED stays
+    conservative because earlier preference/device work may already have applied.
+    """
+
+
 class DeviceBackend(Protocol):
     """Device-only contract sufficient for the preserve tapping policy.
 
-    Failures must propagate even when a request may have applied. No method may
-    emit NumLock or numeric input. Success does not establish physical state.
+    Failures must propagate even when a request may have applied. An explicit
+    DeviceRequestRefused guarantees no mutation attempt or preexisting unresolved
+    uncertainty; PRESERVE retains known state only for that exception. All other
+    request errors remain conservative. No method may synthesize NumLock or key
+    presses. An owning driver may acknowledge releases of its already-owned keys
+    before disabling; it must not release foreign keys. Success does not establish
+    physical state.
     """
 
     def set_device_enabled(self, enabled: bool) -> None:
@@ -169,8 +185,11 @@ class Controller:
         """Request a desired state; never retry or roll back a failed mutation.
 
         Preflight read failures retain state. A conditional activation conflict
-        guarantees no mutation and is refused. Other failures after a mutating
-        call is attempted make state Unknown and require trusted reconciliation.
+        guarantees no mutation and is refused. ONLY the PRESERVE device call also
+        accepts DeviceRequestRefused as a no-mutation refusal retaining prior
+        state. Admitted refusals still advance admission/completion generation.
+        Other failures after a mutating call is attempted make state Unknown and
+        require trusted reconciliation, including device refusals in MANAGED.
         Backend interrupts also publish this conservative state, then propagate.
         The executing caller waits for the backend; this is not a completion or
         cancellation deadline. Competing requests are rejected, not queued.
@@ -203,7 +222,14 @@ class Controller:
             if self._tapping_policy is TappingPolicy.PRESERVE:
                 phase = "enable device request" if enabled else "disable device request"
                 mutation_attempted = True
-                self._backend.set_device_enabled(enabled)
+                try:
+                    self._backend.set_device_enabled(enabled)
+                except DeviceRequestRefused as error:
+                    detail = self._error_detail(phase, error)
+                    return self._complete(
+                        before.state, Outcome.REFUSED,
+                        f"Device request refused without mutation: {detail}", detail,
+                    )
             elif enabled:
                 backend = cast(Backend, self._backend)
                 original = self._checked_tapping(backend.capture_tapping())

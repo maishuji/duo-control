@@ -126,6 +126,70 @@ before the corrected candidate was prepared. The installed and upstream checkout
 sources remained unchanged. Candidate syntax and extracted-function tests do not
 establish whole-driver behavior, kernel transport deadlines or hardware effects.
 
+## Conservative transition adapter
+
+`integrations.numberpad.driver_adapter.DriverAdapter` now implements the
+controller's device-only preserve contract with **explicit driver-owned hooks**.
+It neither imports the installed driver nor binds its legacy functions.
+Construction creates no device writer, worker or new mutation lock.
+
+The owner supplies its existing single `threading.RLock` and all five hooks:
+
+| Hook | Required responsibility |
+| --- | --- |
+| `observe()` | Return coherent `DriverObservation` memory: mode, sole-owner/profile/input readiness, NumLock knowledge, contacts and key accounting. No I/O or mutation. |
+| `enable_transport()` | Run only the split device enable sequence, propagating every failure. No tapping, pointer setup, global NumLock, input presses, configuration or mode bookkeeping. |
+| `disable_transport()` | Run only the split device disable sequence, under the same restrictions. |
+| `release_owned_keys()` | Release/flush only already-owned keys/buttons, retaining unresolved ledger entries on failure. Never press keys or release foreign keys. |
+| `commit_enabled(bool)` | Publish only in-memory bookkeeping, after transport success. No watched-configuration write. |
+
+Every hook runs under the injected lock. Before activation the adapter requires a
+known driver mode, established ownership/preserve-profile/input lifecycle,
+no active contacts or key conflicts, and system NumLock **known on**; it does
+not turn NumLock on. Disable releases and verifies the owned ledger before the
+transport call. Completion rechecks profile/input readiness and requested mode.
+Success remains bookkeeping, not hardware readback.
+
+The source integration must make **every** producer participate in that same
+lock, lifecycle gates and coordinated controller/dispatcher bookkeeping. Readiness
+fields are strict callback obligations, not evidence that the existing driver
+meets them. Do not set them to `True` as a workaround. Contacts and keys refer to
+the driver's controlled input/accounting; no global key recorder is introduced.
+
+### Refusal versus uncertainty
+
+For `PRESERVE`, `DeviceRequestRefused` now explicitly guarantees that no mutation
+was attempted **and** no existing uncertainty is hidden. Valid-known-state
+readiness, contact and NumLock admission refusals retain the controller's prior
+state, return `refused`, and advance admission/completion generation normally.
+
+Unknown/malformed mode evidence, invalid or unknown counts and inconsistent
+bookkeeping remain conservative errors, not harmless refusals. Readiness blockers
+cannot mask those conditions. Observation exceptions and reentrancy also remain
+conservative. `MANAGED` never uses the typed device refusal to excuse possible
+prior preference writes.
+
+The adapter latches uncertainty **before** release or transport. Any subsequent
+failure—including commit/readback validation, interrupts and a misplaced typed
+refusal from a mutating hook—keeps that terminal gate. There is no automatic
+retry, rollback or stale-state recovery. Controller reconciliation alone cannot
+reopen a faulted adapter; the owning driver must resolve device/input uncertainty
+and retire the lifetime. Adapter preflight is a non-reserving diagnostic, not a
+bypass around admission or generation checks.
+
+`close()` gates adapter changes after acquiring the shared lock; it is **not a
+bounded wait, cancellation, key release or device shutdown**. Close dispatcher
+admission first, then quiesce/join producers outside the lock they need to exit.
+An in-flight transport may still require owner recovery before releasing its
+resources. The ordinary GUI must never wait on this hardware lock.
+
+On 2026-10-22, 59 controller and 39 adapter tests passed; all 228 pure Python tests
+passed. Independent fake-only review and repeated suites checked hook ordering,
+no preference/NumLock calls, shared-lock exclusion, release accounting, close,
+post-mutation faults and controller reconciliation. A regression first reproduced
+unknown driver evidence being misclassified as harmless; validation ordering was
+fixed before commit. None of these checks executed a whole driver or real I/O.
+
 ## Remaining in-driver integration boundary
 
 The static audit found that a GUI-side writer or API-only lock would not fix the

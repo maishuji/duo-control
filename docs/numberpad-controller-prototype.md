@@ -137,6 +137,11 @@ it. Preference readback checks the setting value/revision, not the physical pad.
 - A preflight read failure retains the previous driver state.
 - Activation conditional conflict retains the previous state and makes no
   device request, relying on the backend's no-mutation conflict guarantee.
+- An explicit `DeviceRequestRefused` from the `PRESERVE` device call guarantees
+  zero mutation attempts and no hidden existing uncertainty. It retains known
+  state and returns refused, with normal admission/completion generation advances.
+  Unknown/malformed evidence is not eligible. `MANAGED` remains conservative if
+  earlier preference work may have applied; see the [driver adapter contract](numberpad-driver-integration.md#refusal-versus-uncertainty).
 - Other failures after a mutating call is attempted conservatively publish
   `Unknown`/`uncertain`, whether the exception occurred before or after applying
   the write. There is no automatic retry, rollback or alternate writer.
@@ -149,10 +154,14 @@ it. Preference readback checks the setting value/revision, not the physical pad.
   unacknowledged preference mutation. A lost token is not reconstructed from a
   Boolean or saved setting.
 
-No backend method may emit global NumLock or numeric input. The core does not
+No backend method may synthesize global NumLock or key presses. An owning
+preserve-profile driver may acknowledge releases of its already-owned keys before
+disabling, never releases of foreign keys. The core itself does not
 implement held-key release, gestures, config persistence, shutdown cleanup or
-transport failure propagation in the installed driver. Those responsibilities
-must be integrated explicitly, not inferred from these fake tests.
+transport failure propagation in the installed driver. A [strict unwired driver
+adapter](numberpad-driver-integration.md#conservative-transition-adapter) now
+checks the supplied hook ordering and accounting; the real source responsibilities
+must still be integrated explicitly, not inferred from fake tests.
 
 ## Bounded in-driver command runtime
 
