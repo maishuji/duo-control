@@ -126,6 +126,59 @@ implement held-key release, gestures, config persistence, shutdown cleanup or
 transport failure propagation in the installed driver. Those responsibilities
 must be integrated explicitly, not inferred from these fake tests.
 
+## Draft wire contract: private-bus test only
+
+The optional test uses Python GI and `dbus-run-session`, with no screen required:
+
+```sh
+make numberpad-contract-smoke
+```
+
+The Make target uses `/usr/bin/python3` so Debian/Ubuntu's system GI package is
+visible. It never installs dependencies locally. Missing infrastructure returns
+`77`. GUI CI explicitly provides `python3-gi` and runs this fake-only check.
+
+`tests/numberpad_control_bus_smoke.py` supervises an owned private bus/process
+group with a 30-second bound. Direct internal invocation against an inherited
+session bus is refused. The fixture exports only the test name
+`io.github.duo_control.NumberPadContractTest`, never the installed driver's name.
+Client calls prohibit service auto-start and have a two-second method timeout.
+The test imports only the repository's in-memory backend; no installed-driver
+source is imported or copied.
+
+The draft interface is `io.github.duo_control.NumberPad1`, at
+`/io/github/duo_control/NumberPad`:
+
+| Method | Input | Output |
+| --- | --- | --- |
+| `GetSnapshot` | None | `(ussbts)` snapshot: version, instance ID, state, busy, generation, error. |
+| `SetEnabled` | `(bst)`: desired Boolean, expected instance ID, expected generation. | Two strings (outcome, reason), followed by the same snapshot struct. |
+
+Version is currently `1`; generation uses unsigned 64-bit wire encoding. A
+production endpoint must define overflow behavior before exporting unbounded
+Python generations. A fresh instance ID must accompany controller replacement:
+generation alone cannot identify stale clients after a restart. The fixture
+simulates replacement at generation zero and verifies old-instance rejection
+without backend calls. It does not test an actual driver/process restart.
+
+The real private-bus test also rejects an invalid argument signature and blind
+`Toggle`, round-trips unknown/refused, applied-unverified, no-op, stale, busy and
+uncertain results, and verifies that queries respond during held fake device
+I/O. A failed mutation is never silently retried. Seven pure supervisor tests
+cover private-bus guards, schema, dependency absence and owned cleanup on normal
+exit, timeout and interruption.
+
+This is an executable **draft test fixture**, not a deployed or production-ready
+endpoint. Its worker dispatch is for bounded tests, not a reviewed admission,
+rate-limiting, authentication or lifecycle implementation. Method timeouts do
+not cancel accepted operations. No service files, bus activation entries or
+client controls are installed. There is still no live API or adapter.
+
+On 2026-10-21, the private-bus test passed, including five additional independent
+repetitions. All 119 pure Python tests passed, and the CI YAML parsed locally.
+A D-Bus inotify resource warning was observed without failed assertions; no host
+limit was changed. The CI configuration was updated, but remote CI was not run.
+
 ## Evidence and next integration gate
 
 On 2026-10-21, the initial 27-test core passed, but independent fake-only review
@@ -147,10 +200,11 @@ adapter. Before connecting a live GUI control:
    the atomic revision contract.
 2. Route gestures, config reloads and API requests through one owning driver
    transition boundary; propagate transport failures and define input/key cleanup.
-3. Define a versioned request/result endpoint with instance identity as well as
-   generation, so a stale client cannot reuse generation zero after a restart.
-   Bound transport calls and distinguish a timeout from a cancelled operation.
-   No such endpoint is implemented or advertised by this prototype.
+3. Integrate and review a real versioned request/result endpoint with instance
+   identity as well as generation. The private-bus draft tests the wire shape,
+   not production dispatch, lifecycle or driver/process restart. Bound transport
+   calls and distinguish a timeout from a cancelled operation. No live endpoint
+   is implemented or advertised by this prototype.
 4. Cover lifecycle, persistence, crash/lost-acknowledgment and shutdown behavior
    with fakes/private buses before a bounded hardware acceptance trial.
 5. Review upstream licensing/provenance before distributing derived driver code;

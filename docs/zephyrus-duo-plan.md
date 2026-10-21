@@ -855,8 +855,10 @@ Implement in small, passing, separately reviewable steps:
    conservative uncertainty and revision-token tapping restoration. Its atomic
    preference backend is a strict unimplemented adapter requirement, not proof
    that the installed driver supports it. Gesture/config/lifecycle serialization,
-   acknowledged transport and a versioned endpoint remain integration gates;
-   no live writer or GUI toggle is added.
+   acknowledged transport and a production versioned endpoint remain integration
+   gates. A draft private-bus contract test now covers instance/generation
+   conflicts, typed results, responsive queries and uncertain outcomes with an
+   in-memory backend; it installs no service and adds no live writer or GUI toggle.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker
