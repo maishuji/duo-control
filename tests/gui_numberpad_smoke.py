@@ -163,7 +163,8 @@ def isolated_run(binary):
         helper.chmod(0o755)
         env = dict(os.environ, GTK_A11Y="atspi", GDK_BACKEND="x11",
                    ADW_DISABLE_PORTAL="1", GTK_USE_PORTAL="0", GIO_USE_VFS="local",
-                   GSETTINGS_BACKEND="memory", PATH=directory + os.pathsep + os.environ.get("PATH", ""))
+                   GSETTINGS_BACKEND="memory", PATH=directory + os.pathsep + os.environ.get("PATH", ""),
+                   DUO_GUI_SMOKE_KSCREEN_FIXTURE=str(helper))
         with open(Path(directory) / "gui.log", "w+") as log:
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
             try:
@@ -342,17 +343,8 @@ def cleanup_group(child):
     child.wait(timeout=3)
 
 
-def main():
-    if not __debug__:
-        raise SystemExit("Run without Python optimization so test assertions stay enabled")
-    if len(sys.argv) == 3 and sys.argv[1] == "--isolated-run":
-        return isolated_run(sys.argv[2])
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cargo", default="cargo", help="Cargo executable used for the gui-only build")
-    args = parser.parse_args()
-    if not os.environ.get("DISPLAY"):
-        raise SystemExit("An existing X11 DISPLAY is required")
-    binary = built_executable(args.cargo)
+def run_private(binary):
+    """Supervise a known executable on an owned private session bus."""
     env = dict(os.environ)
     env[MARKER] = env.get("DBUS_SESSION_BUS_ADDRESS", "")
     child = subprocess.Popen(["dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
@@ -372,6 +364,19 @@ def main():
             cleanup_group(child)
         finally:
             signal.signal(signal.SIGTERM, previous)
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Run without Python optimization so test assertions stay enabled")
+    if len(sys.argv) == 3 and sys.argv[1] == "--isolated-run":
+        return isolated_run(sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cargo", default="cargo", help="Cargo executable used for the gui-only build")
+    args = parser.parse_args()
+    if not os.environ.get("DISPLAY"):
+        raise SystemExit("An existing X11 DISPLAY is required")
+    return run_private(built_executable(args.cargo))
 
 
 if __name__ == "__main__":

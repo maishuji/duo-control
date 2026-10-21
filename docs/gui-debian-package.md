@@ -90,11 +90,43 @@ and collected output are bounded. Exit `77` means safe isolation was unavailable
 not success. An unrelated configuration sentinel and the original artifact must
 remain unchanged.
 
-The GUI CI job runs the pure Python tests and checks the read-only packaging
-feature with Rust 1.89. It does not publish a GUI artifact, perform a system
-installation, or establish desktop/hardware acceptance. The existing
-[GUI runtime smoke test](gui-smoke-tests.md) remains a separate, un-packaged
-read-only GTK test using private service/display fixtures.
+### Installed runtime in disposable Debian/Xvfb
+
+With Docker already available to an ordinary host user and the package built at
+`.private/debian-validation/duo-control-gui.deb`, run:
+
+```sh
+make gui-installed-smoke
+```
+
+This opt-in test downloads a pinned official Debian image and Debian packages
+inside a disposable container. It never installs host tools or mounts host
+hardware, display/session sockets, the home directory, or the Docker socket.
+Only the validated package snapshot and three test scripts are mounted read-only.
+It uses resource limits, `no-new-privileges`, a reduced capability set, and a
+`policy-rc.d` refusal before installation to prevent package-started services.
+The test changes the container's KScreen helper to a fail-closed fixture wrapper;
+the host helper and the package binary are not replaced.
+
+The installed GUI runs as UID 1000 under authenticated Xvfb with private
+session/accessibility buses and fake service/display data. It reuses the
+[Refresh/evidence/Close checks](gui-smoke-tests.md), then discovers the actual
+installed desktop entry with Gio, launches its installed executable and closes
+that owned process through its accessible Close action. Installed payload hashes
+must match the preflight archive. An immutable package snapshot prevents an
+artifact replacement between inspection and installation.
+
+The supervisor bounds runtime and output and cleans up only its exact,
+label-verified container. A newly pulled image is removed only if untagged,
+previously absent and unreferenced; preexisting images are preserved. No broad
+prune or forced image deletion is used. Exit `77` means infrastructure unavailable
+or an inconclusive timing check, not a pass. Docker must be trusted: container
+isolation is not a virtual machine or a defense against a compromised daemon.
+
+The GUI CI job runs the pure Python tests (including supervisor regressions) and
+checks the read-only packaging feature with Rust 1.89. It does not invoke Docker,
+publish a GUI artifact or install the package. The source-build
+[GUI runtime smoke test](gui-smoke-tests.md) remains separately available.
 
 ## Acceptance recorded on 2026-10-21
 
@@ -122,8 +154,29 @@ debian@sha256:2c037a04925515fdd6ea85ea14a682d0e79931f5e9f5d07b6dbfc6ba12f9e858
 The owned container and newly acquired image/tag were removed after testing;
 no package was installed on the host. Network was used for the official image
 and Debian repository downloads. This proves container dependency/configuration
-and removal behavior, not a full VM, a newer-binary upgrade, installed GUI
-runtime/usability, hardware behavior or production release readiness.
+and removal behavior, not a full VM, a newer-binary upgrade, hardware behavior
+or production release readiness.
+
+The installed-runtime harness subsequently passed against that same artifact
+(SHA-256 `d55aeecbc61159e93bd588b7eb84f575b4c51e6f09dde8e7677ede27b76598a7`)
+and binary (SHA-256
+`81ad61e7c829c778c1754e6edd147dbb4b934c1700ca7883a9b22653ad9c590c`).
+Refresh transitions, pending-query coalescing, evidence expansion/collapse and
+normal Close passed under Xvfb. Gio discovered the installed desktop entry,
+launched `/usr/bin/duo-control-gui`, and accessible Close exited that owned PID
+normally. The repeated acceptance verified all five installed payload hashes;
+cleanup removed only the owned container and newly pulled unreferenced image.
+
+An earlier rerun failed with GTK `cannot open display`; a diagnostic run exposed
+a missing root-owned `/tmp/.X11-unix` prerequisite. The harness now provisions
+that directory before dropping privileges, checks authenticated X11 readiness,
+and retains Xvfb stderr and non-secret connection diagnostics. The exact cause
+of the earlier intermittent failure was not established; readiness failures
+remain failures, never automatic GUI retries. The final run passed with empty
+Xvfb stderr. D-Bus reported inotify resource warnings and AT-SPI reported a cache
+warning, but all assertions completed. No host resource limit or setting was
+changed. This is installed **container/Xvfb** evidence, not KDE session/menu,
+full VM, Wayland, Orca, or physical-device acceptance.
 
 Remaining distribution gates are full clean-VM desktop/session integration,
 missing hardware/service behavior after installation, administrator-policy

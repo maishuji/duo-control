@@ -68,6 +68,16 @@ reply check before the production method timeout, the test reports
 `INCONCLUSIVE` and exits `77`, rather than claiming a coalescing regression
 or a fully passing smoke test.
 
+## Installed-package variant
+
+`make gui-installed-smoke` reuses these checks against the validated, installed
+read-only GUI inside disposable Debian 12 with Xvfb, without an existing host
+X11 session. It also verifies Gio desktop-entry discovery, launch of the installed
+executable, and accessible Close. See the [package test guide](gui-debian-package.md#installed-runtime-in-disposable-debianxvfb)
+for the fixed artifact path, Docker/network prerequisites, isolation and cleanup.
+The ordinary `make gui-smoke` still builds a fresh `gui`-only Cargo artifact;
+there is no public option to substitute an arbitrary executable.
+
 ## Recorded evidence and limits
 
 On 2026-10-20, the test ran against the target Debian 12 KDE/X11 desktop

@@ -879,9 +879,12 @@ Implement in small, passing, separately reviewable steps:
    writer/trial exclusion marker. Native amd64 build, disposable-root
    unpack/metadata-only upgrade/remove/purge, and clean Debian 12 container
    install/remove/reinstall/purge passed. It does not require the CLI or change
-   host service/policy settings; production packaging remains gated. Still
-   test installed desktop/session behavior, missing hardware/service, a newer
-   binary upgrade and administrator-policy preservation in a clean VM.
+   host service/policy settings; production packaging remains gated. Installed
+   read-only GUI Refresh/evidence/Close and Gio desktop-entry launch now pass in
+   disposable Debian/Xvfb with private service/display fixtures. This is not a
+   full KDE desktop or VM. Still test full installed desktop/session behavior,
+   missing hardware/service, a newer binary upgrade and administrator-policy
+   preservation in a clean VM.
    Include an operation-specific privileged package only after
    its own security and install/remove approval. Wayland and Orca acceptance
    remain deferred as already decided; keyboard/focus/contrast still need
@@ -1089,8 +1092,9 @@ policy-file/missing-hardware acceptance remain open. The separate read-only
 GUI package's build, strict artifact checks, disposable-root lifecycle and
 clean-container dependency/install/remove/purge checks are recorded in the
 [GUI package guide](gui-debian-package.md). It adds no default CLI GTK dependency
-and no privileged component; installed desktop/VM and newer-binary upgrade
-acceptance remain open.
+and no privileged component. Installed GUI runtime and Gio desktop-entry launch
+also pass in disposable Debian/Xvfb with private fixtures; full desktop/VM and
+newer-binary upgrade acceptance remain open.
 
 Exit: Debian CI/package evidence, license notices, security review, hardware
 matrix, and a documented recovery path. A VM validates packaging, not physical
