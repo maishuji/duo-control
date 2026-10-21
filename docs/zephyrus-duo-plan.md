@@ -849,7 +849,14 @@ Implement in small, passing, separately reviewable steps:
    found a watched `enabled` configuration request path, but no verified
    per-request acknowledgment, transport-failure propagation or external-write
    serialization. Do not expose a NumberPad toggle by editing that file or
-   restarting the service; the existing driver remains its sole owner.
+   restarting the service; the existing driver remains its sole owner. The
+   [unwired controller prototype](numberpad-controller-prototype.md) now tests
+   explicit desired-state requests, generation conflicts, nonblocking snapshots,
+   conservative uncertainty and revision-token tapping restoration. Its atomic
+   preference backend is a strict unimplemented adapter requirement, not proof
+   that the installed driver supports it. Gesture/config/lifecycle serialization,
+   acknowledged transport and a versioned endpoint remain integration gates;
+   no live writer or GUI toggle is added.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker

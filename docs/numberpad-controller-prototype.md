@@ -1,0 +1,161 @@
+# NumberPad controller prototype
+
+This is an **unwired, fake-tested integration core**, intended to run inside the
+existing external driver, not a second device writer. It does not add a GUI
+switch, D-Bus service, concrete backend, permissions, installation step or package
+payload. Importing `integrations.numberpad.controller` performs no device I/O.
+
+The [installed-driver review](numberpad-control-interface.md) explains the live
+control-interface gate. Owner-confirmed long-touch activation and key/pointer
+usability remain accepted; these tests do not repeat or replace that evidence.
+
+## Run the fake-only tests
+
+From the repository root, with Python 3.10 or newer:
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_numberpad_controller.py' -v
+```
+
+The module uses only the Python standard library. All backend implementations in
+these tests are in-memory fakes. No installed driver is imported, configuration
+written, input emitted, service restarted, or hardware touched. The existing
+Python discovery command in GUI CI includes these tests without requiring a
+screen or GI bindings.
+
+## Request and observation contract
+
+`Controller(backend)` starts at `Unknown`. A known initial state must come from
+trusted in-memory bookkeeping in the sole owning driver, never a saved flag,
+service status, device presence or inferred physical state.
+
+| Operation | Meaning |
+| --- | --- |
+| `snapshot()` | Return an immutable `Snapshot(state, busy, generation, error)` without waiting for backend I/O. |
+| `set_enabled(bool, expected_generation)` | Request an explicit desired state. Reject competing or stale requests rather than queueing or blindly toggling. |
+| `reconcile_from_trusted_driver(state, expected_generation)` | Accept a known bookkeeping state only after the owning driver has resolved an uncertain operation and preference handling. Performs no backend I/O. |
+
+`Disabled`, `Enabled` and `Unknown` describe **driver-reported bookkeeping**, not
+physical readback. A successful device request returns `applied-unverified`,
+never hardware-confirmed success.
+
+Admission publishes `busy=True` and advances the generation; completion clears
+busy and advances it again. Reconciliation advances it once. Busy, stale,
+unknown-state refusals and known-state no-ops do not advance it. Busy takes
+precedence over stale generation and no-op checks. A known-state no-op performs
+zero backend calls.
+
+Results include the outcome, reason and snapshot at that request's decision
+point. A competing caller can subsequently change the state; this is not a
+lease. The generation is scoped to one controller lifetime, not a persistent
+request ID or cross-restart token.
+
+| Outcome | Meaning |
+| --- | --- |
+| `unchanged` | Desired known state already reported; no I/O. |
+| `applied-unverified` | Request completed or trusted bookkeeping was reconciled; physical state remains unverified. |
+| `refused` | Unknown state, preflight failure or an activation preference conflict prevented the request. |
+| `busy` | Another operation is admitted; no new I/O. |
+| `conflict` | Expected generation is stale; no new I/O. |
+| `uncertain` | A mutation was attempted and failed; it may have applied. State becomes `Unknown`. |
+
+Backend I/O occurs outside the snapshot lock. Queries and competing-request
+rejection remain responsive during stalled calls, but the executing caller can
+still block indefinitely: this core does not impose I/O deadlines, cancellation
+or thread termination.
+
+## Tapping preference ownership
+
+The injected `Backend` exposes:
+
+```python
+capture_tapping() -> TappingObservation
+read_tapping() -> TappingObservation
+compare_and_write_tapping(expected, enabled) -> TappingObservation | None
+set_device_enabled(enabled) -> None
+```
+
+A `TappingObservation` contains a Boolean preference and a nonnegative integer
+revision. **Every preference write, including external and same-value writes,
+must advance a non-reused revision.** Observations must be coherent and the
+comparison/write atomic with respect to all those writers. A successful write
+returns the requested value and a newer revision. `None` guarantees comparison
+conflict without mutation. An exception may follow an applied mutation and does
+not grant an acknowledged ownership token.
+
+These are strict **adapter obligations**, not established capabilities of the
+installed driver or desktop settings API. Boolean-only comparison, separate
+read/write calls, or a revision incremented later by an asynchronous watcher do
+not satisfy the contract. If an adapter cannot provide the guarantee, it must
+not claim support or fall back to a non-atomic preference write.
+
+On activation, tapping is disabled only if the captured preference is enabled.
+Only the acknowledged conditional write grants restoration ownership. On
+deactivation, the device request precedes restoration; restoration requires the
+same value **and revision** and another atomic conditional write. External
+changes relinquish ownership even when the Boolean returns to its earlier
+value (the ABA case). A user writing the same value also relinquishes ownership.
+Already-disabled tapping and initially enabled driver state never invent a
+restore token.
+
+Observed ownership loss is permanent for that capture, including after a failed
+deactivation and enabled reconciliation. The restore token is discarded before
+a restore attempt, so an unacknowledged restore cannot be automatically retried.
+A restoration conflict preserves the external preference rather than overwriting
+it. Preference readback checks the setting value/revision, not the physical pad.
+
+## Failure and recovery boundaries
+
+- A preflight read failure retains the previous driver state.
+- Activation conditional conflict retains the previous state and makes no
+  device request, relying on the backend's no-mutation conflict guarantee.
+- Other failures after a mutating call is attempted conservatively publish
+  `Unknown`/`uncertain`, whether the exception occurred before or after applying
+  the write. There is no automatic retry, rollback or alternate writer.
+- Backend exceptions cannot leave busy set merely because their message is
+  unprintable. Backend interrupts publish conservative state and then propagate
+  the original interrupt object.
+- Trusted reconciliation performs no discovery or hardware confirmation. Enabled
+  reconciliation retains only an acknowledged, not-relinquished token; disabled
+  reconciliation discards ownership. The owning driver must first resolve any
+  unacknowledged preference mutation. A lost token is not reconstructed from a
+  Boolean or saved setting.
+
+No backend method may emit global NumLock or numeric input. The core does not
+implement held-key release, gestures, config persistence, shutdown cleanup or
+transport failure propagation in the installed driver. Those responsibilities
+must be integrated explicitly, not inferred from these fake tests.
+
+## Evidence and next integration gate
+
+On 2026-10-21, the initial 27-test core passed, but independent fake-only review
+reproduced three defects: Boolean ownership missed external ABA, observed
+ownership loss could survive a failed disable, and exception message conversion
+could strand busy. Regression tests failed before the fixes. The strengthened
+revision/conditional-write contract and defensive error reporting passed
+**45 controller tests**, including before/after-write failures, preflight
+interrupts, simultaneous admission and nine stalled backend phases. The review
+also repeated the full controller suite 25 times successfully. The combined
+Python suite, including installed-package harness tests, passed 112 tests.
+
+This proves behavior with conforming in-memory backends, not a deployable driver
+adapter. Before connecting a live GUI control:
+
+1. Establish an implementable preference-ownership mechanism for the exact
+   desktop backend, or choose a separately reviewed control mode that never
+   changes tapping. Do not pretend the current `xinput`/watched-file route meets
+   the atomic revision contract.
+2. Route gestures, config reloads and API requests through one owning driver
+   transition boundary; propagate transport failures and define input/key cleanup.
+3. Define a versioned request/result endpoint with instance identity as well as
+   generation, so a stale client cannot reuse generation zero after a restart.
+   Bound transport calls and distinguish a timeout from a cancelled operation.
+   No such endpoint is implemented or advertised by this prototype.
+4. Cover lifecycle, persistence, crash/lost-acknowledgment and shutdown behavior
+   with fakes/private buses before a bounded hardware acceptance trial.
+5. Review upstream licensing/provenance before distributing derived driver code;
+   this change copies no installed-driver source and supplies no installer.
+
+See the [control-interface review](numberpad-control-interface.md),
+[desktop ownership decision](architecture/decisions/0003-duo-desktop-capabilities.md)
+and [roadmap](zephyrus-duo-plan.md#phase-5a--build-a-capability-driven-duo-desktop-foundation).

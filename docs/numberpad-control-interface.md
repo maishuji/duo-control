@@ -63,7 +63,14 @@ A future integration must first establish, preferably in the existing driver:
 5. Fake/disposable-environment tests and a separately bounded live acceptance
    path. Ordinary successful use does not prove these failure contracts.
 
-This is a concrete blocker for **Duo Control-managed NumberPad activation**, not
+A [fake-only controller prototype](numberpad-controller-prototype.md) now covers
+serialized desired-state requests, generations, conservative uncertain outcomes
+and revision-token tapping ownership. It provides no concrete backend or live
+endpoint. Its atomic preference contract is an integration requirement, not a
+capability established for the installed driver. No configuration or driver
+source was changed by these tests.
+
+This remains a concrete blocker for **Duo Control-managed NumberPad activation**, not
 an unsupported-device claim. The owner-confirmed external-driver usability and
 read-only GUI service integration remain valid. Other work, such as optional
 read-only GUI packaging, can proceed independently.
