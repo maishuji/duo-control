@@ -852,13 +852,19 @@ Implement in small, passing, separately reviewable steps:
    restarting the service; the existing driver remains its sole owner. The
    [unwired controller prototype](numberpad-controller-prototype.md) now tests
    explicit desired-state requests, generation conflicts, nonblocking snapshots,
-   conservative uncertainty and revision-token tapping restoration. Its atomic
-   preference backend is a strict unimplemented adapter requirement, not proof
-   that the installed driver supports it. Gesture/config/lifecycle serialization,
-   acknowledged transport and a production versioned endpoint remain integration
-   gates. A draft private-bus contract test now covers instance/generation
-   conflicts, typed results, responsive queries and uncertain outcomes with an
-   in-memory backend; it installs no service and adds no live writer or GUI toggle.
+   conservative uncertainty and revision-token tapping restoration. Managed
+   preference ownership remains a strict unimplemented desktop-backend contract;
+   an explicit preserve policy now avoids preference I/O altogether. A shared
+   one-worker dispatcher and strict in-driver hook adapter are implemented and
+   fake-tested, including no-mutation refusal versus existing uncertainty.
+   The [integration workbench](numberpad-driver-integration.md) verifies exact
+   GPL source provenance and privately prepares/tests a three-function transport
+   candidate without running the driver. Whole-driver adoption remains gated:
+   mode-3 pointer behavior cannot silently be replaced, gestures currently occur
+   while contacts are down, and config/input-lifetime/shutdown paths must join
+   the same ownership boundary. See the [precise compatibility gate](numberpad-driver-integration.md#compatibility-gate-found-before-whole-driver-adoption).
+   Private-bus tests use the real bounded dispatcher with fake backend data;
+   there is no live endpoint, installed driver change or GUI toggle.
 3. **Individually gated controls (separate work).** An opt-in
    `gui,experimental-writes` build now exposes a per-attempt-confirmed native
    keyboard level control. It is unavailable in the default GUI, and its worker

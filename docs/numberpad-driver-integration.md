@@ -217,3 +217,35 @@ input. Conversely, grabbing the touchpad changes pointer behavior. Choosing and
 accepting that interaction is a real behavior gate; a green fake suite must not
 silently replace the owner's already-working driver profile. The transport
 candidate is intentionally not offered as an installer or live GUI backend.
+
+### Compatibility gate found before whole-driver adoption
+
+A second read-only audit of the exact pinned source on 2026-10-22 confirmed two
+specific conflicts; it changed no files or settings and verified the source hash
+before and after inspection:
+
+1. **Pointer semantics:** activation at lines 1339–1342 and deactivation at
+   1369–1374 either manage a grab or change tapping. Mode-3 tap suppression cannot
+   simply be removed while claiming identical numeric-touch behavior. The
+   alternatives are non-grabbing coexistence (numeric touches may also click),
+   exclusive numeric input (pointer input suppressed while enabled), or retaining
+   preference writes under a separately established ownership contract. Exclusive
+   numeric input is the recommended explicit opt-in if avoiding desktop clicks
+   is required, not a silent replacement for the owner's working mode 3. It
+   needs grab-ownership/failure/cleanup handling in addition to transport hooks.
+2. **Gesture timing:** lines 2221–2224, 2258–2272 and 2298–2300 submit transitions
+   while a physical touch/slide is still active. Clearing slot/key bookkeeping
+   at 1411 and 1158–1178 does not mean fingers are up. Reporting zero contacts
+   after that reset would falsify the adapter's admission evidence. A coherent
+   redesign records one gesture-local explicit desired-state intent/generation
+   and submits it once after an authoritative all-contacts-up frame and resolved
+   key releases. Busy/stale/refused outcomes discard the intent; there is no
+   automatic retry or dispatcher backlog.
+
+Saved-mode reload (1513, 1559–1560), uinput replacement (226–237, 417–421),
+swallowed release failures (1768–1790) and cleanup ordering (2521–2543) still
+require corresponding source rewrites. A complete profile cannot be claimed by
+binding today's legacy functions to the new hooks or setting readiness flags.
+The next whole-driver implementation must name its pointer behavior and gesture
+change explicitly; its acceptance is a new profile trial, not a repetition of
+already-confirmed basic NumberPad use.
