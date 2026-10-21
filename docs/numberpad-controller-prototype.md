@@ -86,7 +86,7 @@ left enabled, the existing driver's numeric input may coincide with desktop taps
 A real driver profile must handle that interaction explicitly and be accepted
 separately. No live driver is changed by selecting this policy in a fake test.
 
-On 2026-10-21, preserve-policy regressions failed before the behavior was added;
+On 2026-10-22, preserve-policy regressions failed before the behavior was added;
 all 55 controller tests then passed, including the 45 unchanged managed-policy
 tests. The full pure Python suite passed 129 tests. Coverage includes a
 minimal device-only backend, both existing tapping values, external changes,
@@ -154,6 +154,44 @@ implement held-key release, gestures, config persistence, shutdown cleanup or
 transport failure propagation in the installed driver. Those responsibilities
 must be integrated explicitly, not inferred from these fake tests.
 
+## Bounded in-driver command runtime
+
+`integrations.numberpad.dispatcher.Dispatcher(controller)` now provides the shared
+runtime used by the private-bus fixture. It takes exclusive command/bookkeeping
+ownership of an idle controller: other code must not keep calling that controller
+directly. Its construction-time tapping policy is not changed.
+
+- One lifetime instance UUID, one worker and one reserved command slot; **no
+  backlog and no thread per request**.
+- `submit(enabled, instance, generation, callback)` rejects wrong instances,
+  stale requests, invalid wire ranges and closing admission without backend I/O.
+  Busy takes precedence over stale generation. A reservation is visible to
+  `query()` before the worker can enter the controller.
+- Immediate decisions invoke the callback inline and return the same result.
+  Accepted requests return `None` and deliver their result on the sole worker.
+  Callback invocation is attempted exactly once, outside the snapshot lock.
+  Callback errors cannot kill the worker or strand admission; only a saturating
+  counter is retained, not recipient/error objects.
+- The slot stays reserved through callback delivery. The result contains the
+  **controller-completion snapshot**, which may report `busy=False` while a
+  dispatcher query still reports delivery-busy at that same generation. Delivery
+  finishing clears busy without another generation increment. Clients must not
+  treat receipt as a readiness lease or retry a mutation automatically.
+- `close(timeout)` closes admission and waits boundedly. `False` means the worker
+  is still running, **not cancelled**; already accepted work and its delivery
+  still complete. A disconnected or timed-out client does not reopen the slot.
+  Callbacks must return promptly; queries remain responsive even when one does
+  not. A stuck backend still requires owner-side recovery before resource teardown.
+- Admission reserves room for both generation increments before unsigned-64-bit
+  overflow. Trusted driver reconciliation reserves one increment. It remains an
+  owner-only method, not part of the remote interface.
+
+On 2026-10-22, all 24 dispatcher tests passed; the full dispatcher suite also
+passed 25 repeated runs. The private-bus fixture passed using this implementation,
+including five additional independent repetitions. This establishes bounded
+command dispatch with fakes, not service authorization, real driver producer
+serialization or hardware transport deadlines.
+
 ## Draft wire contract: private-bus test only
 
 The optional test uses Python GI and `dbus-run-session`, with no screen required:
@@ -182,9 +220,9 @@ The draft interface is `io.github.duo_control.NumberPad1`, at
 | `GetSnapshot` | None | `(ussbts)` snapshot: version, instance ID, state, busy, generation, error. |
 | `SetEnabled` | `(bst)`: desired Boolean, expected instance ID, expected generation. | Two strings (outcome, reason), followed by the same snapshot struct. |
 
-Version is currently `1`; generation uses unsigned 64-bit wire encoding. A
-production endpoint must define overflow behavior before exporting unbounded
-Python generations. A fresh instance ID must accompany controller replacement:
+Version is currently `1`; generation uses unsigned 64-bit wire encoding. The
+shared dispatcher refuses admission/reconciliation before overflow. A fresh
+instance ID must accompany controller replacement:
 generation alone cannot identify stale clients after a restart. The fixture
 simulates replacement at generation zero and verifies old-instance rejection
 without backend calls. It does not test an actual driver/process restart.
@@ -197,8 +235,9 @@ cover private-bus guards, schema, dependency absence and owned cleanup on normal
 exit, timeout and interruption.
 
 This is an executable **draft test fixture**, not a deployed or production-ready
-endpoint. Its worker dispatch is for bounded tests, not a reviewed admission,
-rate-limiting, authentication or lifecycle implementation. Method timeouts do
+endpoint. It now exercises the shared single-worker dispatcher, but bus
+rate-limiting, authentication and driver lifecycle integration are not production
+implementations. Method timeouts do
 not cancel accepted operations. No service files, bus activation entries or
 client controls are installed. There is still no live API or adapter.
 

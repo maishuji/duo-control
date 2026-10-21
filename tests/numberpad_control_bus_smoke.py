@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 from threading import Event, Thread
-import uuid
+
 
 import gui_numberpad_smoke as supervisor
 
@@ -52,7 +52,8 @@ def private_run():
 
     # Import only repository fakes; never import the installed driver.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from integrations.numberpad.controller import Controller, Outcome, Result, State
+    from integrations.numberpad.controller import Controller, State
+    from integrations.numberpad.dispatcher import Dispatcher
     from test_numberpad_controller import FakeBackend
 
     flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
@@ -64,39 +65,28 @@ def private_run():
     entered = Event()
     release = Event()
     backend = FakeBackend()
-    controller = Controller(backend)
-    instance = uuid.uuid4().hex
-    workers = []
+    dispatcher = Dispatcher(Controller(backend))
+    held_thread = None
     service_errors = []
 
-    def snapshot(value):
-        return (1, instance, value.state.value, value.busy, value.generation, value.error or "")
+    def snapshot(value, owner):
+        return (1, owner.instance, value.state.value, value.busy, value.generation, value.error or "")
 
-    def response(invocation, result):
+    def response(invocation, result, owner):
         invocation.return_value(GLib.Variant("(ss" + SNAPSHOT + ")", (
-            result.outcome.value, result.reason, snapshot(result.snapshot),
+            result.outcome.value, result.reason, snapshot(result.snapshot, owner),
         )))
 
-    def request(invocation, enabled, generation):
-        try:
-            response(invocation, controller.set_enabled(enabled, generation))
-        except BaseException as error:
-            service_errors.append(type(error).__name__)
-            invocation.return_dbus_error(INTERFACE + ".TestFailure", "fixture worker failed")
-
     def dispatch(connection, sender, path, interface, method, parameters, invocation):
+        owner = dispatcher
         if method == "GetSnapshot":
-            invocation.return_value(GLib.Variant("(" + SNAPSHOT + ")", (snapshot(controller.snapshot()),)))
+            invocation.return_value(GLib.Variant("(" + SNAPSHOT + ")", (snapshot(owner.query(), owner),)))
         elif method == "SetEnabled":
             enabled, expected_instance, generation = parameters.unpack()
-            if expected_instance != instance:
-                response(invocation, Result(Outcome.CONFLICT, "Driver instance changed; refresh required", controller.snapshot()))
-            else:
-                # Test-only workers permit queries during a deliberately held I/O
-                # call. This fixture is NOT a deployable/rate-limited API adapter.
-                worker = Thread(target=request, args=(invocation, enabled, generation), daemon=True)
-                workers.append(worker)
-                worker.start()
+            # Both inline rejections and worker completions use the shared bounded
+            # runtime. Capture its lifetime identity with the invocation.
+            owner.submit(enabled, expected_instance, generation,
+                         lambda result: response(invocation, result, owner))
         else:
             invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
@@ -124,7 +114,7 @@ def private_run():
 
     def get():
         value, = call("GetSnapshot", reply="(" + SNAPSHOT + ")")
-        assert value[0] == 1 and value[1] == instance
+        assert value[0] == 1 and value[1] == dispatcher.instance
         return value
 
     def set_enabled(enabled, observed=None):
@@ -134,7 +124,7 @@ def private_run():
 
     def check(result, outcome, state):
         assert result[0] == outcome and result[1], result
-        assert result[2][0:3] == (1, instance, state), result
+        assert result[2][0:3] == (1, dispatcher.instance, state), result
         assert not result[2][3], result
 
     try:
@@ -159,7 +149,7 @@ def private_run():
                 assert Gio.DBusError.get_remote_error(error) == expected_error, error
         assert backend.calls == []
         print("PASS: invalid signature and blind Toggle are rejected without backend I/O", flush=True)
-        controller.reconcile_from_trusted_driver(State.DISABLED, 0)
+        dispatcher.reconcile_from_trusted_driver(State.DISABLED, 0)
         before = get()
         check(set_enabled(True, before), "applied-unverified", "Enabled")
         calls = backend.calls.copy()
@@ -172,9 +162,9 @@ def private_run():
         # object starts at generation zero, but a client of the old instance must
         # be refused even if its generation happens to match.
         previous = get()
-        instance = uuid.uuid4().hex
+        assert dispatcher.close(2), "old fixture runtime did not stop"
         backend = FakeBackend()
-        controller = Controller(backend, State.DISABLED)
+        dispatcher = Dispatcher(Controller(backend, State.DISABLED))
         stale_restart = (1, previous[1], "Disabled", False, 0, "")
         check(set_enabled(True, stale_restart), "conflict", "Disabled")
         assert backend.calls == [] and get()[4] == 0
@@ -199,7 +189,7 @@ def private_run():
                 held_errors.append(type(error).__name__)
 
         held_thread = Thread(target=held_client, daemon=True)
-        workers.append(held_thread)
+
         held_thread.start()
         assert entered.wait(1), "fake operation never entered"
         current = get()
@@ -222,11 +212,13 @@ def private_run():
         assert backend.calls == calls
         print("PASS: uncertain result is explicit over D-Bus and is never automatically retried", flush=True)
         assert not service_errors, service_errors
+        assert dispatcher.callback_failures == 0, "fixture response callback failed"
         return 0
     finally:
         release.set()
-        for worker in workers:
-            worker.join(6)
+        if held_thread is not None:
+            held_thread.join(6)
+        stopped = dispatcher.close(6)
         loop.quit()
         if server_thread.ident is not None:
             server_thread.join(3)
@@ -234,6 +226,8 @@ def private_run():
             service.unregister_object(registration)
         client.close_sync(None)
         service.close_sync(None)
+        assert stopped, "owned fixture runtime is still running"
+        assert held_thread is None or not held_thread.is_alive(), "held fixture client leaked"
 
 
 def main():
