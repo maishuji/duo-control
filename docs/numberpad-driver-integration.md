@@ -229,6 +229,59 @@ setting writes, mismatched readbacks, failed transport, typed admission refusal
 and lock exclusion. These are fake-only tests. The active driver was not changed,
 and whole-driver/API/GUI integration remains separate work.
 
+## X11 tapping setting hooks
+
+`integrations.numberpad.x11_tapping.X11TappingAdapter` now supplies concrete
+setting hooks for mode-3 adoption inside the sole owning driver. Construction
+requires an explicit numeric XInput device ID, exact expected device-header name
+and driver-owned lifetime ID. It performs no discovery or I/O. Bind its
+`set_tapping_enabled` and `read_tapping_enabled` methods to `Mode3DriverHooks`;
+there is no executable entrypoint, service installation or GUI-side writer.
+
+The adapter pins `/usr/bin/xinput`, uses argument vectors rather than a shell,
+and has no `PATH`, desktop-daemon or other-backend fallback. The setter checks a
+single explicit integer-property command's exit status. The separate reader
+verifies the expected header and parses exactly **`libinput Tapping Enabled`**,
+not `libinput Tapping Enabled Default`. Missing, duplicated, malformed or
+non-Boolean current values fail closed. The mode-3 adapter performs the setting
+readback before proceeding; setter exit success alone is insufficient.
+
+The default runner bounds both pipes to 64 KiB combined and command completion
+to two seconds, with owned process-group cleanup and a one-second bounded reap
+wait on failure. OS process creation and uninterruptible kernel work are not
+hard-real-time bounded. A timeout, interrupt, output overflow or failed command
+may follow an applied setting write: errors propagate without retry/rollback.
+Diagnostic annotation is best-effort, including on Python versions without
+`BaseException.add_note`, and cannot replace the primary failure or skip reaping.
+
+XInput IDs can be reused. An expected header and opaque lifetime token are
+consistency inputs, **not hardware identity or a server-side lease**. Before
+every operation the owning driver must validate its device/model/hotplug lifetime
+under the shared lock and retire stale bindings. These hooks do not prove model
+support, Wayland behavior, global preference persistence or immunity to external
+setting changes after readback. They do not implement `MANAGED` atomic preference
+ownership or the preserve-only adapter's no-write contract.
+
+On 2026-10-23, 26 pure X11 tests and six integration tests passed. The latter wire
+the real X11 adapter, mode-3 adapter, controller and dispatcher together with a
+synthetic command runner. They verify both initial preference values, actual
+versus opposite `Default`, OFF/readback/enable and disable/ON/readback ordering,
+setter failure after simulated application, mismatched readback, no premature
+re-enable on failed disable and mutation-free admission refusals. No test calls
+a live setter. All 283 pure Python tests passed. The only live XInput command
+used while implementing this step was read-only `--help`.
+
+Run these checks without a display or XInput installation:
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_numberpad_x11_tapping.py'
+python3 -B -m unittest discover -s tests -p 'test_numberpad_mode3_x11.py'
+```
+
+Python 3.11 and 3.13 were exercised. Python 3.10's missing annotation API was
+simulated, not validated with an installed 3.10 interpreter. Actual X11 setting
+writes, full driver adoption and hardware behavior remain untested by this step.
+
 ## Remaining in-driver integration boundary
 
 The static audit found that a GUI-side writer or API-only lock would not fix the
