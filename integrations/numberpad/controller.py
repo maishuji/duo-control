@@ -23,10 +23,11 @@ class State(Enum):
 
 
 class TappingPolicy(Enum):
-    """Lifetime policy for whether the controller manages tapping preferences."""
+    """Explicit lifetime policy for controller-managed or delegated tapping."""
 
     MANAGED = "managed"
     PRESERVE = "preserve"
+    DRIVER_MODE3 = "driver-mode3"
 
 
 class Outcome(Enum):
@@ -86,19 +87,24 @@ class DeviceRequestRefused(RuntimeError):
     Backend guarantee: no transport, input release, bookkeeping, preference or
     other mutation was attempted, and no preexisting unresolved uncertainty is
     hidden by this refusal. Use ordinary errors if either guarantee is absent.
-    Only the PRESERVE device call recognizes this contract. MANAGED stays
-    conservative because earlier preference/device work may already have applied.
+    PRESERVE and DRIVER_MODE3 delegated device calls recognize this contract.
+    MANAGED stays conservative because earlier preference/device work may apply.
     """
 
 
 class DeviceBackend(Protocol):
-    """Device-only contract sufficient for the preserve tapping policy.
+    """Full delegated transition contract for PRESERVE and DRIVER_MODE3.
+
+    PRESERVE never observes or writes tapping. DRIVER_MODE3 deliberately forces
+    tapping OFF before enable transport and ON after disable transport, even if
+    initially False; it provides no initial/external preference restoration or CAS
+    ownership guarantee. The driver owns the entire serialized workflow.
 
     Failures must propagate even when a request may have applied. An explicit
     DeviceRequestRefused guarantees no mutation attempt or preexisting unresolved
-    uncertainty; PRESERVE retains known state only for that exception. All other
-    request errors remain conservative. No method may synthesize NumLock or key
-    presses. An owning driver may acknowledge releases of its already-owned keys
+    uncertainty; delegated policies retain known state only for that exception.
+    All other request errors remain conservative. No method may synthesize NumLock
+    or key presses. An owning driver may acknowledge releases of its already-owned keys
     before disabling; it must not release foreign keys. Success does not establish
     physical state.
     """
@@ -153,8 +159,10 @@ class Controller:
     Every operation admission and completion advances generation; reconciliation
     advances it once. Busy/conflict/unknown refusals and no-ops do not advance it.
     No-op detection is subordinate to busy and generation checks. The tapping
-    policy is fixed at construction: MANAGED requires a full Backend; PRESERVE
-    requires only DeviceBackend and never observes or writes tapping preferences.
+    policy is fixed at construction: MANAGED requires a full Backend. PRESERVE
+    and DRIVER_MODE3 require only DeviceBackend; the controller performs no tapping
+    I/O or CAS in either case. The delegated driver must implement the selected
+    policy: no tapping writes for PRESERVE, forced OFF-on / ON-off for MODE3.
     """
 
     def __init__(
@@ -185,9 +193,9 @@ class Controller:
         """Request a desired state; never retry or roll back a failed mutation.
 
         Preflight read failures retain state. A conditional activation conflict
-        guarantees no mutation and is refused. ONLY the PRESERVE device call also
-        accepts DeviceRequestRefused as a no-mutation refusal retaining prior
-        state. Admitted refusals still advance admission/completion generation.
+        guarantees no mutation and is refused. PRESERVE and DRIVER_MODE3 device
+        calls also accept DeviceRequestRefused as a no-mutation refusal retaining
+        prior state. Admitted refusals still advance admission/completion generation.
         Other failures after a mutating call is attempted make state Unknown and
         require trusted reconciliation, including device refusals in MANAGED.
         Backend interrupts also publish this conservative state, then propagate.
@@ -219,7 +227,7 @@ class Controller:
         phase = "capture tapping"
         preference_note = ""
         try:
-            if self._tapping_policy is TappingPolicy.PRESERVE:
+            if self._tapping_policy in (TappingPolicy.PRESERVE, TappingPolicy.DRIVER_MODE3):
                 phase = "enable device request" if enabled else "disable device request"
                 mutation_attempted = True
                 try:

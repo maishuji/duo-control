@@ -69,14 +69,37 @@ or thread termination.
 The controller now accepts a lifetime policy, selected explicitly at construction:
 
 ```python
-Controller(device_backend, tapping_policy=TappingPolicy.PRESERVE)
+Controller(mode3_driver_adapter, tapping_policy=TappingPolicy.DRIVER_MODE3)
 ```
+
+On 2026-10-23 the owner selected the existing mode-3 interaction as the target:
+**tap-to-click OFF before NumberPad enable, ON after successful disable**, with no
+new exclusive pointer grab. `DRIVER_MODE3` delegates the entire serialized
+workflow to `Mode3DriverAdapter`. It does not capture an initial preference,
+fabricate revision tokens or promise preservation of external settings. Exit
+forces tapping ON even if it was initially OFF, matching the selected driver's
+normal mode-3 outcome.
+
+`Mode3DriverHooks` supplies explicit setting write/readback operations in addition
+to the split transport/input/bookkeeping hooks. Enable checks a strict False
+readback before transport; disable releases owned keys, completes transport and
+only then writes/checks True. This intentionally avoids the legacy driver's
+premature tap re-enable before a failed disable. Every operation uses the same
+injected driver lock. A setting/transport/readback failure is uncertain and never
+triggers automatic retry, rollback or on-error tapping re-enable. No-op requests
+still perform zero I/O; they are not a preference-repair operation.
+
+Mode-3 tests passed before any live integration: 65 controller and 56 driver-adapter
+tests, including both initial tapping values, failure ordering, strict readback,
+shared-lock exclusion and distinct profile readiness. This is unwired behavior,
+not a claim that the installed driver or all of its producers use it.
 
 `PRESERVE` requires only `DeviceBackend.set_device_enabled(bool)` and makes **zero
 tapping observations or writes**, on success, failure, reconciliation and no-op
-paths. It never fabricates revision tokens. This is the preferred integration
-profile when the desktop backend cannot establish atomic preference ownership.
-The existing default `MANAGED` policy retains the strict contract below; it is
+paths. It never fabricates revision tokens. It remains an alternative policy,
+but is **not the owner's selected GX650RX interaction** because leaving tapping
+unchanged may permit numeric touches to click. The existing default `MANAGED`
+policy retains the strict contract below; it is
 not silently weakened. The public `tapping_policy` property is read-only.
 
 The injected device operation must itself preserve tapping and avoid synthetic
@@ -137,7 +160,8 @@ it. Preference readback checks the setting value/revision, not the physical pad.
 - A preflight read failure retains the previous driver state.
 - Activation conditional conflict retains the previous state and makes no
   device request, relying on the backend's no-mutation conflict guarantee.
-- An explicit `DeviceRequestRefused` from the `PRESERVE` device call guarantees
+- An explicit `DeviceRequestRefused` from a delegated `PRESERVE` or `DRIVER_MODE3`
+  device call guarantees
   zero mutation attempts and no hidden existing uncertainty. It retains known
   state and returns refused, with normal admission/completion generation advances.
   Unknown/malformed evidence is not eligible. `MANAGED` remains conservative if
@@ -270,11 +294,12 @@ Python suite, including installed-package harness tests, passed 112 tests.
 This proves behavior with conforming in-memory backends, not a deployable driver
 adapter. Before connecting a live GUI control:
 
-1. Integrate the explicit `PRESERVE` mode through every driver transition source,
-   or establish an implementable preference-ownership mechanism for `MANAGED`.
-   `PRESERVE` exists in the controller but is not yet wired into the driver. Do
-   not pretend the current `xinput`/watched-file route meets the atomic revision
-   contract, or that preserving tapping guarantees identical pointer behavior.
+1. Integrate the owner-selected `DRIVER_MODE3` workflow through every driver
+   transition source. Its explicit OFF-on / ON-off policy does not require the
+   unrelated `MANAGED` atomic preference-restoration contract. Keep transport,
+   tapping acknowledgments and readiness honest; no source adoption is implied
+   by having implemented hooks. Do not silently substitute `PRESERVE` or an
+   exclusive pointer profile.
 2. Route gestures, config reloads and API requests through one owning driver
    transition boundary; propagate transport failures and define input/key cleanup.
 3. Integrate and review a real versioned request/result endpoint with instance

@@ -852,15 +852,18 @@ Implement in small, passing, separately reviewable steps:
    restarting the service; the existing driver remains its sole owner. The
    [unwired controller prototype](numberpad-controller-prototype.md) now tests
    explicit desired-state requests, generation conflicts, nonblocking snapshots,
-   conservative uncertainty and revision-token tapping restoration. Managed
-   preference ownership remains a strict unimplemented desktop-backend contract;
-   an explicit preserve policy now avoids preference I/O altogether. A shared
+   conservative uncertainty and revision-token tapping restoration. The owner
+   selected existing mode-3 behavior: tap-to-click OFF before NumberPad enable,
+   ON after disable, without a new exclusive pointer grab. `DRIVER_MODE3` and
+   its strict setting/readback adapter now implement that workflow with fakes;
+   it does not require the separate `MANAGED` saved-preference revision contract.
+   `PRESERVE` remains an alternative, not this host's target. A shared
    one-worker dispatcher and strict in-driver hook adapter are implemented and
    fake-tested, including no-mutation refusal versus existing uncertainty.
    The [integration workbench](numberpad-driver-integration.md) verifies exact
    GPL source provenance and privately prepares/tests a three-function transport
    candidate without running the driver. Whole-driver adoption remains gated:
-   mode-3 pointer behavior cannot silently be replaced, gestures currently occur
+   mode-3 pointer behavior must be retained, gestures currently occur
    while contacts are down, and config/input-lifetime/shutdown paths must join
    the same ownership boundary. See the [precise compatibility gate](numberpad-driver-integration.md#compatibility-gate-found-before-whole-driver-adoption).
    Private-bus tests use the real bounded dispatcher with fake backend data;

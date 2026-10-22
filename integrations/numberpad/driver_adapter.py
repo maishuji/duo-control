@@ -1,4 +1,4 @@
-"""Unwired preserve-profile transition boundary for adoption INSIDE the driver.
+"""Unwired explicit-policy transition boundaries for adoption INSIDE the driver.
 
 This module neither imports the external driver nor supplies transport/input or
 preference writers. The current three-function candidate is NOT sufficient to
@@ -16,9 +16,10 @@ Required owner-side integration (obligations, not capabilities inferred here):
   closing/fault gates under the same lock. Do not join producers while holding
   the lock they need to exit. No hook may wait for a thread needing this lock.
 * Establish an explicitly accepted, controlled pointer/numeric input profile
-  BEFORE admission. All paths must preserve tapping and other user preferences,
-  never synthesize global NumLock, and never persist mode as a transition side
-  effect. Observations use driver-owned memory, not saved config or I/O probes.
+  BEFORE admission. PRESERVE paths must preserve tapping; MODE3 paths explicitly
+  force tapping OFF-on / ON-off through the supplied setting hooks. Neither
+  profile may add pointer grabs, other preference writes, global NumLock synthesis
+  or mode persistence as a transition side effect. Observations use driver-owned memory, not saved config or I/O probes.
   Known-on system NumLock is required for activation; it is never turned on here.
   Its observation is driver knowledge, not a lease on external desktop state.
 * Supply working owned-key release/flush and stable input lifetime bookkeeping.
@@ -32,10 +33,13 @@ readiness, with unknown values refusing admission. Readiness assertions cannot
 prove that arbitrary callbacks or unmodified legacy producers obey the contract;
 source integration and independent acceptance remain mandatory.
 
-Use only with Controller(..., tapping_policy=TappingPolicy.PRESERVE). This
-adapter deliberately has no managed-preference methods. Mutation-free admission
-failures with valid, consistent known-mode evidence use DeviceRequestRefused
-(also an AdapterRefused), retaining known state in PRESERVE. Unknown/malformed
+Use DriverAdapter only with Controller(..., tapping_policy=TappingPolicy.PRESERVE)
+and Mode3DriverAdapter only with TappingPolicy.DRIVER_MODE3. Neither adapter has
+managed-preference/CAS methods. MODE3 deliberately forces tapping ON at successful
+exit even when initially False; it does not promise initial/external preference
+preservation. Mutation-free admission failures with valid, consistent known-mode
+evidence use DeviceRequestRefused (also an AdapterRefused), retaining known state
+in either delegated policy. Unknown/malformed
 observations, inconsistent bookkeeping, observation errors, reentrancy and
 preexisting uncertainty remain conservative; no hook may supply its own
 harmless-refusal classification.
@@ -58,6 +62,7 @@ from _thread import RLock
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import cast
 
 from .controller import DeviceRequestRefused, State
 
@@ -87,6 +92,9 @@ class DriverObservation:
         injected lock, honor closing/fault gates, and use coordinated bookkeeping.
     preserve_profile_ready: ALL paths have split out preference/config/NumLock
         writes, and the controlled pointer/numeric interaction is accepted.
+    mode3_profile_ready: ALL paths adopt the explicit OFF-on / ON-off tapping
+        policy, with no competing tapping writer, new pointer grabs, config or
+        NumLock side effects. Not evidence of preserve-profile readiness.
     input_ready: stable controlled uinput/keymap lifetime with complete owned-key
         release/flush accounting, no replacement/teardown or untracked releases.
     system_numlock: latest trusted driver observation; None means not known.
@@ -110,6 +118,7 @@ class DriverObservation:
     active_contacts: int | None = None
     owned_keys_down: int | None = None
     conflicting_keys_down: int | None = None
+    mode3_profile_ready: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -157,18 +166,42 @@ class DriverHooks:
                 raise TypeError(f"{name} must be an explicit callable")
 
 
-class DriverAdapter:
-    """Serialize preflight, input release, transport, and memory-only completion.
+@dataclass(frozen=True)
+class Mode3DriverHooks(DriverHooks):
+    """Split MODE3 setting hooks in addition to the ordinary driver hooks.
 
-    Implements DeviceBackend for PRESERVE only. No preference or NumLock writer
-    exists here. Success is driver bookkeeping, not confirmed hardware state.
-    Inject the owner's standard threading.RLock (not a new API-only lock).
-    Construction performs no hook calls and creates no worker or mutation lock.
+    set_tapping_enabled(bool) must perform the explicit setting write and return
+    None only on acknowledgment. read_tapping_enabled() must actually read the
+    setting and return a strict bool, not echo a cached/requested value. Both run
+    under the same injected lock as transport, releases, observations and commit.
+    There is no revision/token requirement or initial/external preference capture.
+    Errors must propagate without retry, rollback or on-error tapping re-enable.
+    All producers still need owner-side adoption; these hooks prove no installed
+    compatibility. Neither hook may change pointer grabs, NumLock or config.
     """
 
+    set_tapping_enabled: Callable[[bool], None]
+    read_tapping_enabled: Callable[[], bool]
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name, hook in (
+            ("set_tapping_enabled", self.set_tapping_enabled),
+            ("read_tapping_enabled", self.read_tapping_enabled),
+        ):
+            if not callable(hook):
+                raise TypeError(f"{name} must be an explicit callable")
+
+
+class _DriverAdapter:
+    """Shared serialized admission, release and checked-completion lifecycle."""
+
+    _hooks_type: type[DriverHooks] = DriverHooks
+    _profile_field = "preserve_profile_ready"
+
     def __init__(self, hooks: DriverHooks, *, mutation_lock: RLock) -> None:
-        if type(hooks) is not DriverHooks:
-            raise TypeError("hooks must be DriverHooks with every split callback supplied")
+        if type(hooks) is not self._hooks_type:
+            raise TypeError(f"hooks must be {self._hooks_type.__name__} with every split callback supplied")
         if not isinstance(mutation_lock, RLock):
             raise TypeError("mutation_lock must be the driver's shared threading.RLock")
         self._hooks = hooks
@@ -201,7 +234,7 @@ class DriverAdapter:
         Admission refusals with validated known-mode evidence before mutation use
         DeviceRequestRefused. Invalid/unknown observations, inconsistent bookkeeping
         and observation errors remain conservative. Neither latches new uncertainty.
-        Once any release/transport hook is attempted, ALL failures (including
+        Once any setting/release/transport hook is attempted, ALL failures (including
         interrupts and completion checks) latch uncertainty and propagate. A hook's
         misplaced DeviceRequestRefused becomes HookContractError with its cause
         preserved. No later command, even a no-op, may use stale driver state.
@@ -217,7 +250,7 @@ class DriverAdapter:
             # BaseException. Only a fully checked completion clears this gate.
             self._uncertain = True
             if enabled:
-                self._completed(self._hooks.enable_transport())
+                self._enable_transport()
             else:
                 self._completed(self._hooks.release_owned_keys())
                 released = self._observe_checked(False)
@@ -225,7 +258,7 @@ class DriverAdapter:
                     raise AdapterRefused("Key release unexpectedly changed mode bookkeeping")
                 if released.owned_keys_down != 0:
                     raise AdapterRefused("Owned key releases are not fully acknowledged")
-                self._completed(self._hooks.disable_transport())
+                self._disable_transport()
 
             self._completed(self._hooks.commit_enabled(enabled))
             completed = self._observe_checked(enabled)
@@ -234,6 +267,12 @@ class DriverAdapter:
             if completed.owned_keys_down != 0:
                 raise AdapterRefused("Completion contains unresolved owned keys")
             self._uncertain = False
+
+    def _enable_transport(self) -> None:
+        self._completed(self._hooks.enable_transport())
+
+    def _disable_transport(self) -> None:
+        self._completed(self._hooks.disable_transport())
 
     def close(self) -> None:
         """Permanently gate changes after any in-flight operation, not device cleanup.
@@ -283,17 +322,22 @@ class DriverAdapter:
             raise _AdmissionRefused(*error.args) from error
         return observation
 
-    @staticmethod
-    def _validate_observation(observation: DriverObservation) -> None:
+    @classmethod
+    def _readiness(cls, observation: DriverObservation) -> tuple[tuple[str, bool | None], ...]:
+        return (
+            ("ownership", observation.ownership_ready),
+            (cls._profile_field.removesuffix("_ready").replace("_", " "),
+             getattr(observation, cls._profile_field)),
+            ("input lifecycle", observation.input_ready),
+        )
+
+    @classmethod
+    def _validate_observation(cls, observation: DriverObservation) -> None:
         if type(observation) is not DriverObservation:
             raise AdapterRefused("observe must return a DriverObservation")
         if not isinstance(observation.state, State) or observation.state is State.UNKNOWN:
             raise AdapterRefused("Known trusted driver mode bookkeeping is required")
-        for name, ready in (
-            ("ownership", observation.ownership_ready),
-            ("preserve profile", observation.preserve_profile_ready),
-            ("input lifecycle", observation.input_ready),
-        ):
+        for name, ready in cls._readiness(observation):
             if ready is not None and type(ready) is not bool:
                 raise AdapterRefused(f"Driver {name} readiness must be bool or unknown")
         for name, count in (
@@ -309,13 +353,9 @@ class DriverAdapter:
         if observation.state is State.DISABLED and observation.owned_keys_down != 0:
             raise AdapterRefused("Disabled bookkeeping contains unresolved owned keys")
 
-    @staticmethod
-    def _check_admission(observation: DriverObservation, enabled: bool) -> None:
-        for name, ready in (
-            ("ownership", observation.ownership_ready),
-            ("preserve profile", observation.preserve_profile_ready),
-            ("input lifecycle", observation.input_ready),
-        ):
+    @classmethod
+    def _check_admission(cls, observation: DriverObservation, enabled: bool) -> None:
+        for name, ready in cls._readiness(observation):
             if ready is not True:
                 raise AdapterRefused(f"Driver {name} prerequisites are not established")
         if observation.active_contacts != 0 or observation.conflicting_keys_down != 0:
@@ -334,3 +374,44 @@ class DriverAdapter:
     def _check_enabled(enabled: bool) -> None:
         if type(enabled) is not bool:
             raise TypeError("enabled must be bool")
+
+
+class DriverAdapter(_DriverAdapter):
+    """DeviceBackend for PRESERVE only; no preference or NumLock writer.
+
+    Success is driver bookkeeping, not confirmed hardware state. Inject the
+    owner's standard threading.RLock, not a new API-only lock. Construction is
+    inert and requires exactly DriverHooks, never MODE3 hooks.
+    """
+
+
+class Mode3DriverAdapter(_DriverAdapter):
+    """Delegated DRIVER_MODE3 workflow: force OFF-on / ON-off under one RLock.
+
+    Enable writes/reads tapping False before transport; disable releases/checks
+    owned keys and completes transport before writing/reading tapping True.
+    Both then commit and check bookkeeping. Originally False is deliberately ON
+    at successful exit, not restored. No-op bookkeeping is not settings repair.
+    Any failure after a mutation attempt terminally faults this lifetime, without
+    retries, rollback or hidden tapping restoration. Adoption by every producer
+    remains the owning driver's obligation, not installed compatibility evidence.
+    """
+
+    _hooks_type = Mode3DriverHooks
+    _profile_field = "mode3_profile_ready"
+
+    def _set_tapping(self, enabled: bool) -> None:
+        # Construction enforces the exact hook type; no CAS/capture fallback.
+        hooks = cast(Mode3DriverHooks, self._hooks)
+        self._completed(hooks.set_tapping_enabled(enabled))
+        actual = hooks.read_tapping_enabled()
+        if type(actual) is not bool or actual is not enabled:
+            raise HookContractError("Tapping readback must be a strict bool matching the requested value")
+
+    def _enable_transport(self) -> None:
+        self._set_tapping(False)
+        super()._enable_transport()
+
+    def _disable_transport(self) -> None:
+        super()._disable_transport()
+        self._set_tapping(True)

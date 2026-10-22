@@ -6,6 +6,7 @@ from threading import Event, Lock, RLock, Thread
 from typing import Any, cast
 
 from integrations.numberpad import controller as controller_core
+from integrations.numberpad import driver_adapter as adapter_core
 from integrations.numberpad.controller import Controller, Outcome, State, TappingPolicy
 from integrations.numberpad.dispatcher import Dispatcher
 from integrations.numberpad.driver_adapter import (
@@ -805,6 +806,366 @@ class DriverAdapterTests(unittest.TestCase):
         self.assertEqual(result.snapshot.generation, 2)
         self.assertEqual(driver.events, ["observe"])
         self.assertFalse(driver.adapter.uncertain)
+
+
+class Mode3MemoryDriver(MemoryDriver):
+    """Explicit MODE3 tapping hooks, without CAS, revisions or preference capture."""
+
+    def __init__(self, state=State.DISABLED, tapping=True):
+        super().__init__(state)
+        self.tapping = tapping
+        self.observation = replace(
+            self.observation, preserve_profile_ready=None, mode3_profile_ready=True,
+        )
+        self.hooks = adapter_core.Mode3DriverHooks(
+            observe=self.observe, enable_transport=self.enable_transport,
+            disable_transport=self.disable_transport,
+            release_owned_keys=self.release_owned_keys, commit_enabled=self.commit_enabled,
+            set_tapping_enabled=self.set_tapping_enabled,
+            read_tapping_enabled=self.read_tapping_enabled,
+        )
+        self.adapter = adapter_core.Mode3DriverAdapter(self.hooks, mutation_lock=self.lock)
+
+    def set_tapping_enabled(self, enabled):
+        return self.call("tap-on" if enabled else "tap-off", lambda: setattr(self, "tapping", enabled))
+
+    def read_tapping_enabled(self):
+        self.call("read-tap")
+        return self.returns.get("read-tap", self.tapping)
+
+
+class Mode3DriverAdapterTests(unittest.TestCase):
+    thread = DriverAdapterTests.thread
+
+    def controller(self, driver):
+        return Controller(driver.adapter, driver.observation.state, tapping_policy=TappingPolicy.DRIVER_MODE3)
+
+    def assert_terminal(self, driver, controller, result):
+        self.assertIs(result.outcome, Outcome.UNCERTAIN)
+        self.assertIs(result.snapshot.state, State.UNKNOWN)
+        self.assertEqual(result.snapshot.generation, 2)
+        self.assertFalse(result.snapshot.busy)
+        self.assertTrue(driver.adapter.uncertain)
+        events = list(driver.events)
+        self.assertIs(controller.set_enabled(True, 2).outcome, Outcome.REFUSED)
+        # Reconciliation and close cannot disguise the adapter's terminal fault.
+        controller.reconcile_from_trusted_driver(driver.observation.state, 2)
+        driver.adapter.close()
+        enabled = controller.snapshot().state is State.DISABLED
+        retried = controller.set_enabled(enabled, 3)
+        self.assertIs(retried.outcome, Outcome.UNCERTAIN)
+        for method in (driver.adapter.preflight, driver.adapter.set_device_enabled):
+            for desired in (False, True):
+                with self.assertRaises(AdapterRefused) as caught:
+                    method(desired)
+                self.assertNotIsInstance(caught.exception, controller_core.DeviceRequestRefused)
+        self.assertEqual(driver.events, events)
+
+    def test_construction_requires_explicit_tapping_hooks_and_shared_rlock_without_io(self):
+        driver = Mode3MemoryDriver()
+        self.assertIsInstance(driver.hooks, DriverHooks)
+        self.assertIsNone(DriverObservation().mode3_profile_ready)
+        with self.assertRaises(FrozenInstanceError):
+            cast(Any, driver.observation).mode3_profile_ready = False
+        for name in ("observe", "enable_transport", "disable_transport", "release_owned_keys",
+                     "commit_enabled", "set_tapping_enabled", "read_tapping_enabled"):
+            with self.subTest(name=name), self.assertRaises(TypeError):
+                replace(driver.hooks, **{name: None})
+        with self.assertRaises(TypeError):
+            cast(Any, adapter_core.Mode3DriverHooks)(
+                observe=driver.observe, enable_transport=driver.enable_transport,
+                disable_transport=driver.disable_transport,
+                release_owned_keys=driver.release_owned_keys, commit_enabled=driver.commit_enabled,
+            )
+        with self.assertRaises(TypeError):
+            adapter_core.Mode3DriverAdapter(MemoryDriver().hooks, mutation_lock=driver.lock)
+        # The preserve adapter must never silently accept MODE3 hooks.
+        with self.assertRaises(TypeError):
+            DriverAdapter(driver.hooks, mutation_lock=driver.lock)
+        for lock in (None, Lock(), object()):
+            with self.assertRaises(TypeError):
+                adapter_core.Mode3DriverAdapter(driver.hooks, mutation_lock=cast(Any, lock))
+        self.assertEqual(driver.events, [])
+
+    def test_full_cycle_forces_off_then_on_even_for_initial_false_without_capture(self):
+        for tapping in (False, True):
+            with self.subTest(tapping=tapping):
+                driver = Mode3MemoryDriver(tapping=tapping)
+                controller = self.controller(driver)
+                config = dict(driver.config)
+                for cycle in range(2):
+                    result = controller.set_enabled(True, cycle * 4)
+                    self.assertIs(result.outcome, Outcome.APPLIED_UNVERIFIED)
+                    self.assertFalse(driver.tapping)
+                    driver.observation = replace(driver.observation, owned_keys_down=2)
+                    # External changes are not captured or promised preservation.
+                    driver.tapping = False
+                    result = controller.set_enabled(False, cycle * 4 + 2)
+                    self.assertIs(result.outcome, Outcome.APPLIED_UNVERIFIED)
+                    self.assertTrue(driver.tapping)
+                self.assertEqual(driver.events, [
+                    "observe", "tap-off", "read-tap", "enable", "commit", "observe",
+                    "observe", "release", "observe", "disable", "tap-on", "read-tap", "commit", "observe",
+                ] * 2)
+                self.assertIsNone(driver.observation.preserve_profile_ready)
+                self.assertEqual(driver.released_keys, [0, 1, 0, 1])
+                self.assertEqual(driver.config, config)
+                self.assertTrue(driver.system_numlock)
+                self.assertFalse(driver.adapter.uncertain)
+
+    def test_initial_enabled_disable_forces_on_without_inventing_initial_preference(self):
+        for tapping in (False, True):
+            driver = Mode3MemoryDriver(State.ENABLED, tapping)
+            driver.observation = replace(driver.observation, system_numlock=None)
+            result = self.controller(driver).set_enabled(False, 0)
+            self.assertIs(result.outcome, Outcome.APPLIED_UNVERIFIED)
+            self.assertTrue(driver.tapping)
+            self.assertEqual(driver.events, ["observe", "release", "observe", "disable",
+                                             "tap-on", "read-tap", "commit", "observe"])
+
+    def test_noops_are_bookkeeping_not_tapping_repair(self):
+        for enabled, state in ((True, State.ENABLED), (False, State.DISABLED)):
+            driver = Mode3MemoryDriver(state, tapping=enabled)
+            controller = self.controller(driver)
+            before = controller.snapshot()
+            self.assertIs(controller.set_enabled(enabled, 0).outcome, Outcome.UNCHANGED)
+            self.assertEqual(controller.snapshot(), before)
+            self.assertEqual(driver.events, [])
+            self.assertIs(driver.tapping, enabled)
+            driver.adapter.set_device_enabled(enabled)
+            self.assertEqual(driver.events, ["observe"])
+            self.assertIs(driver.tapping, enabled)
+
+    def test_profiles_are_distinct_and_preserve_adapter_stays_strict(self):
+        for ready in (None, False):
+            driver = Mode3MemoryDriver()
+            driver.observation = replace(driver.observation, mode3_profile_ready=ready,
+                                         preserve_profile_ready=True)
+            with self.assertRaises(controller_core.DeviceRequestRefused):
+                driver.adapter.set_device_enabled(True)
+            self.assertEqual(driver.events, ["observe"])
+            driver = MemoryDriver()
+            driver.observation = replace(driver.observation, mode3_profile_ready=True,
+                                         preserve_profile_ready=ready)
+            with self.assertRaises(controller_core.DeviceRequestRefused):
+                driver.adapter.set_device_enabled(True)
+            self.assertEqual(driver.events, ["observe"])
+
+    def test_harmless_preflight_blockers_retain_state_and_can_retry(self):
+        cases = [(name, value) for name in ("ownership_ready", "mode3_profile_ready", "input_ready")
+                 for value in (None, False)]
+        cases += [("active_contacts", 1), ("conflicting_keys_down", 1)]
+        for enabled in (False, True):
+            blockers = cases + ([("system_numlock", None), ("system_numlock", False)] if enabled else [])
+            for name, value in blockers:
+                with self.subTest(enabled=enabled, name=name, value=value):
+                    driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED)
+                    original = driver.observation
+                    controller = self.controller(driver)
+                    driver.observation = replace(original, **{name: value})
+                    result = controller.set_enabled(enabled, 0)
+                    self.assertIs(result.outcome, Outcome.REFUSED)
+                    self.assertIs(result.snapshot.state, original.state)
+                    self.assertEqual(result.snapshot.generation, 2)
+                    self.assertEqual(driver.events, ["observe"])
+                    self.assertFalse(driver.adapter.uncertain)
+                    driver.observation = original
+                    self.assertIs(controller.set_enabled(enabled, 2).outcome, Outcome.APPLIED_UNVERIFIED)
+
+    def test_preflight_does_not_reserve_admission_and_never_reads_tapping(self):
+        driver = Mode3MemoryDriver()
+        self.assertEqual(driver.adapter.preflight(True), driver.observation)
+        driver.observation = replace(driver.observation, active_contacts=1)
+        with self.assertRaises(controller_core.DeviceRequestRefused):
+            driver.adapter.set_device_enabled(True)
+        self.assertEqual(driver.events, ["observe", "observe"])
+        self.assertFalse(driver.adapter.uncertain)
+
+    def test_malformed_mode3_evidence_is_not_harmless_refusal(self):
+        for changes in ({"mode3_profile_ready": 1}, {"state": State.UNKNOWN},
+                        {"owned_keys_down": 1}, {"active_contacts": True},
+                        {"input_ready": 1}, {"system_numlock": "on"}):
+            driver = Mode3MemoryDriver()
+            controller = self.controller(driver)
+            driver.observation = replace(driver.observation, ownership_ready=False, **changes)
+            result = controller.set_enabled(True, 0)
+            self.assertIs(result.outcome, Outcome.UNCERTAIN)
+            self.assertIs(result.snapshot.state, State.UNKNOWN)
+            self.assertEqual(driver.events, ["observe"])
+            self.assertFalse(driver.adapter.uncertain)
+
+    def test_setter_failure_before_and_after_effect_is_terminal_in_both_directions(self):
+        for enabled in (False, True):
+            for after in (False, True):
+                for error in (OSError("setter"), controller_core.DeviceRequestRefused("misplaced")):
+                    with self.subTest(enabled=enabled, after=after, error=type(error).__name__):
+                        driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED,
+                                                   tapping=enabled)
+                        controller = self.controller(driver)
+                        failures = driver.after_failures if after else driver.failures
+                        stage = "tap-off" if enabled else "tap-on"
+                        failures[stage] = error
+                        result = controller.set_enabled(enabled, 0)
+                        self.assertIs(driver.tapping, not enabled if after else enabled)
+                        self.assertEqual(driver.events, ["observe", "tap-off"] if enabled else
+                                         ["observe", "release", "observe", "disable", "tap-on"])
+                        self.assert_terminal(driver, controller, result)
+
+    def test_setter_requires_none_ack_and_readback_requires_actual_matching_bool(self):
+        for enabled in (False, True):
+            stage = "tap-off" if enabled else "tap-on"
+            for name, values in ((stage, (False, True, 0, "ok")),
+                                 ("read-tap", (None, 0, 1, "false", [], {}, enabled))):
+                for value in values:
+                    with self.subTest(enabled=enabled, name=name, value=value):
+                        driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED)
+                        controller = self.controller(driver)
+                        driver.returns[name] = value
+                        result = controller.set_enabled(enabled, 0)
+                        self.assertNotIn("commit", driver.events)
+                        if enabled:
+                            self.assertNotIn("enable", driver.events)
+                        if name == stage:
+                            self.assertNotIn("read-tap", driver.events)
+                        self.assert_terminal(driver, controller, result)
+
+    def test_readback_errors_and_interrupts_latch_without_rollback(self):
+        for enabled in (False, True):
+            for stage in ("tap-off" if enabled else "tap-on", "read-tap"):
+                for error in (OSError("read"), KeyboardInterrupt(), SystemExit()):
+                    with self.subTest(enabled=enabled, stage=stage, error=type(error).__name__):
+                        driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED)
+                        driver.after_failures[stage] = error
+                        controller = self.controller(driver)
+                        if isinstance(error, Exception):
+                            result = controller.set_enabled(enabled, 0)
+                            self.assert_terminal(driver, controller, result)
+                        else:
+                            with self.assertRaises(type(error)) as caught:
+                                controller.set_enabled(enabled, 0)
+                            self.assertIs(caught.exception, error)
+                            self.assertIs(controller.snapshot().state, State.UNKNOWN)
+                            self.assertFalse(controller.snapshot().busy)
+                            self.assertTrue(driver.adapter.uncertain)
+                        self.assertIs(driver.tapping, not enabled)
+                        self.assertNotIn("commit", driver.events)
+                        self.assertEqual(driver.events.count("tap-off") + driver.events.count("tap-on"), 1)
+
+    def test_transport_input_and_commit_failures_never_restore_or_prematurely_reenable(self):
+        cases = ((True, "enable"), (True, "commit"), (False, "release"),
+                 (False, "disable"), (False, "commit"))
+        for enabled, stage in cases:
+            for after in (False, True):
+                for error in (OSError("mutation"), controller_core.DeviceRequestRefused("misplaced")):
+                    with self.subTest(enabled=enabled, stage=stage, after=after, error=type(error).__name__):
+                        driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED,
+                                                   tapping=enabled)
+                        controller = self.controller(driver)
+                        failures = driver.after_failures if after else driver.failures
+                        failures[stage] = error
+                        result = controller.set_enabled(enabled, 0)
+                        if enabled or stage != "commit":
+                            self.assertFalse(driver.tapping)
+                            self.assertNotIn("tap-on", driver.events)
+                        else:
+                            self.assertTrue(driver.tapping)
+                        if stage == "release":
+                            self.assertNotIn("disable", driver.events)
+                        self.assert_terminal(driver, controller, result)
+
+    def test_post_release_checks_prevent_transport_and_tapping_on(self):
+        for changes in ({"mode3_profile_ready": False}, {"active_contacts": 1},
+                        {"input_ready": False}, {"conflicting_keys_down": 1},
+                        {"ownership_ready": False}, {"state": State.DISABLED},
+                        {"owned_keys_down": 1}):
+            driver = Mode3MemoryDriver(State.ENABLED, tapping=False)
+            controller = self.controller(driver)
+
+            def change_observation(driver=driver, changes=changes):
+                if "release" in driver.events:
+                    driver.observation = replace(driver.observation, **changes)
+            driver.actions["observe"] = change_observation
+            result = controller.set_enabled(False, 0)
+            self.assertIs(result.outcome, Outcome.UNCERTAIN)
+            self.assertTrue(driver.adapter.uncertain)
+            self.assertFalse(driver.tapping)
+            self.assertEqual(driver.events, ["observe", "release", "observe"])
+
+    def test_completion_requires_matching_mode_ready_profile_and_empty_ledger(self):
+        for changes in ({"state": State.DISABLED}, {"mode3_profile_ready": False},
+                        {"input_ready": False}, {"owned_keys_down": 1}):
+            driver = Mode3MemoryDriver()
+            controller = self.controller(driver)
+
+            def change_observation(driver=driver, changes=changes):
+                if "commit" in driver.events:
+                    driver.observation = replace(driver.observation, **changes)
+            driver.actions["observe"] = change_observation
+            result = controller.set_enabled(True, 0)
+            self.assertIs(result.outcome, Outcome.UNCERTAIN)
+            self.assertIs(result.snapshot.state, State.UNKNOWN)
+            self.assertTrue(driver.adapter.uncertain)
+            self.assertFalse(driver.tapping)
+            self.assertEqual(driver.events, ["observe", "tap-off", "read-tap", "enable", "commit", "observe"])
+
+    def test_hook_cannot_supply_harmless_refusal_even_before_mutation(self):
+        for stage in ("observe", "tap-off", "read-tap", "enable", "commit"):
+            driver = Mode3MemoryDriver()
+            error = controller_core.DeviceRequestRefused("not adapter admission")
+            driver.failures[stage] = error
+            with self.assertRaises(HookContractError) as caught:
+                driver.adapter.set_device_enabled(True)
+            self.assertIs(caught.exception.__cause__, error)
+            self.assertEqual(driver.adapter.uncertain, stage != "observe")
+
+    def test_clean_close_is_harmless_and_reentrancy_at_tapping_step_is_not(self):
+        driver = Mode3MemoryDriver()
+        driver.adapter.close()
+        result = self.controller(driver).set_enabled(True, 0)
+        self.assertIs(result.outcome, Outcome.REFUSED)
+        self.assertEqual(driver.events, [])
+        driver = Mode3MemoryDriver()
+        controller = self.controller(driver)
+        driver.actions["tap-off"] = lambda: driver.adapter.preflight(True)
+        result = controller.set_enabled(True, 0)
+        self.assert_terminal(driver, controller, result)
+
+    def test_shared_lock_covers_tapping_readback_through_checked_completion(self):
+        for stage in ("tap-off", "read-tap", "tap-on"):
+            with self.subTest(stage=stage):
+                enabled = stage != "tap-on"
+                driver = Mode3MemoryDriver(State.DISABLED if enabled else State.ENABLED)
+                entered, release, attempted, done = Event(), Event(), Event(), Event()
+                self.addCleanup(release.set)
+
+                def hold(entered=entered, release=release):
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError("test did not release tapping hook")
+                driver.actions[stage] = hold
+                worker, errors = self.thread(
+                    lambda driver=driver, enabled=enabled: driver.adapter.set_device_enabled(enabled),
+                )
+                self.assertTrue(entered.wait(1))
+                self.assertFalse(driver.lock.acquire(blocking=False))
+
+                def producer(driver=driver, attempted=attempted, done=done):
+                    attempted.set()
+                    with driver.lock:
+                        driver.call("producer")
+                        done.set()
+                other, other_errors = self.thread(producer)
+                try:
+                    self.assertTrue(attempted.wait(1))
+                    self.assertFalse(done.wait(0.02))
+                finally:
+                    release.set()
+                    worker.join(2)
+                    other.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertFalse(other.is_alive())
+                self.assertEqual(errors + other_errors, [])
+                self.assertEqual(driver.events[-3:], ["commit", "observe", "producer"])
 
 
 if __name__ == "__main__":

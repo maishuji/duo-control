@@ -190,6 +190,45 @@ post-mutation faults and controller reconciliation. A regression first reproduce
 unknown driver evidence being misclassified as harmless; validation ordering was
 fixed before commit. None of these checks executed a whole driver or real I/O.
 
+## Selected mode-3 interaction
+
+On 2026-10-23, the owner explicitly chose to retain the current driver's normal
+mode-3 interaction: **disable tap-to-click while using NumberPad and enable it
+again on exit**. This supersedes the earlier exclusive-profile recommendation.
+Pointer movement is not the same as tap-to-click; this decision does not ask for
+a new grab that blocks the pointer or for numeric touches that also click.
+
+`Mode3DriverAdapter` and `Mode3DriverHooks` now implement the selected transition
+ordering under the same injected driver lock:
+
+1. Enable: validate coherent mode-3/input readiness; write tapping OFF and verify
+   a strict False readback; run enable transport; commit/check memory.
+2. Disable: validate readiness; release/check owned keys; run disable transport;
+   write tapping ON and verify a strict True readback; commit/check memory.
+
+`DriverObservation.mode3_profile_ready` is separate from preserve readiness. Use
+`Controller(adapter, tapping_policy=TappingPolicy.DRIVER_MODE3)`; it delegates
+settings and device work as one driver workflow. The existing preserve adapter
+still forbids preference writes; it is not mislabeled or weakened.
+
+This deliberately forces tapping ON after successful exit, including if it was
+OFF before entry. It matches the selected mode-3 outcome, not a saved-preference
+restoration scheme. No compare-and-set/revision contract is asserted. External
+writers can still change a setting after a checked readback; no lifetime lease
+or continuous monitoring is claimed. Source adoption must keep input eligibility
+and tapping knowledge coherent and propagate failures rather than silently
+returning success.
+
+Unlike the legacy disable ordering, tapping is enabled only after disable
+transport completes. A failed disable does not quietly re-enable tapping while
+the physical mode may still be active. Other partial failures latch uncertainty;
+no automatic retry, fallback writer or hidden restoration is added.
+
+All 65 controller and 56 driver-adapter tests passed, including fail-before/after
+setting writes, mismatched readbacks, failed transport, typed admission refusal
+and lock exclusion. These are fake-only tests. The active driver was not changed,
+and whole-driver/API/GUI integration remains separate work.
+
 ## Remaining in-driver integration boundary
 
 The static audit found that a GUI-side writer or API-only lock would not fix the
@@ -205,20 +244,28 @@ existing driver's independent mutation paths:
 - Held-key bookkeeping can be cleared before release; disabling can skip later
   release processing. Shutdown performs writes before quiescing producer threads.
 
-A deployable preserve profile must remove tapping and synthetic NumLock writes
-from **all** these paths, establish numeric behavior with system NumLock off or
-refuse activation unless it is known on, release owned keys before losing their
-bookkeeping, and serialize shutdown with any still-running transport operation.
+The selected mode-3 integration must route tapping writes and transport through
+one owning transition boundary across **all** these paths. The earlier preserve
+profile would instead prohibit tapping writes; it is no longer the GX650RX
+integration target. Independently, establish numeric behavior with system NumLock
+off or refuse activation unless it is known on, release owned keys before losing
+their bookkeeping, and serialize shutdown with any still-running transport
+operation.
 No watched-config edit, restart-as-toggle or competing device writer is an
 acceptable replacement for this integration.
 
 Keeping tapping enabled can produce normal desktop taps alongside numeric
-input. Conversely, grabbing the touchpad changes pointer behavior. Choosing and
-accepting that interaction is a real behavior gate; a green fake suite must not
-silently replace the owner's already-working driver profile. The transport
-candidate is intentionally not offered as an installer or live GUI backend.
+input, while grabbing the touchpad changes pointer behavior. The owner has now
+resolved that choice in favor of existing mode-3 tap suppression; a green fake
+suite must not silently substitute either alternative. The transport candidate
+is still intentionally not offered as an installer or live GUI backend.
 
 ### Compatibility gate found before whole-driver adoption
+
+The pointer-policy decision below was resolved on 2026-10-23 by choosing existing
+mode-3 tap suppression, now implemented in the unwired adapter above. The gesture,
+input-lifetime and source-adoption work remains; this historical audit is not a
+remaining request to choose an exclusive pointer profile.
 
 A second read-only audit of the exact pinned source on 2026-10-22 confirmed two
 specific conflicts; it changed no files or settings and verified the source hash
@@ -229,10 +276,10 @@ before and after inspection:
    simply be removed while claiming identical numeric-touch behavior. The
    alternatives are non-grabbing coexistence (numeric touches may also click),
    exclusive numeric input (pointer input suppressed while enabled), or retaining
-   preference writes under a separately established ownership contract. Exclusive
-   numeric input is the recommended explicit opt-in if avoiding desktop clicks
-   is required, not a silent replacement for the owner's working mode 3. It
-   needs grab-ownership/failure/cleanup handling in addition to transport hooks.
+   preference writes under an explicitly selected mode-3 contract. The owner
+   selected the last option: checked tap suppression/re-enable, not atomic saved-
+   preference restoration. Exclusive numeric input was an earlier proposal and
+   is not the selected direction. It would also require grab ownership and cleanup.
 2. **Gesture timing:** lines 2221–2224, 2258–2272 and 2298–2300 submit transitions
    while a physical touch/slide is still active. Clearing slot/key bookkeeping
    at 1411 and 1158–1178 does not mean fingers are up. Reporting zero contacts
