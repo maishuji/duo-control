@@ -1,15 +1,16 @@
 """Real selected owner/policy/producer, synthetic source and external resources."""
 
+import unittest
 from dataclasses import replace
 from threading import Event, Thread
-import unittest
 from unittest import mock
 
+import test_numberpad_controlled_driver as fixtures
+
 from integrations.numberpad.configuration import DriverConfiguration
-from integrations.numberpad.controller import Outcome, State
+from integrations.numberpad.controller import State
 from integrations.numberpad.observation_policy import Action, Reading
 from integrations.numberpad.observation_producer import SourceReadings, TickResult
-import test_numberpad_controlled_driver as fixtures
 
 
 class ObservationRuntimeTests(unittest.TestCase):
@@ -164,7 +165,7 @@ class ObservationRuntimeTests(unittest.TestCase):
     def test_busy_dirty_contacts_owned_keys_and_conflicts_discard_idle(self):
         for condition in ("contact", "dirty", "lost", "owned", "conflict", "unknown_conflict"):
             with self.subTest(condition=condition):
-                b, ns, ui, bus, _, producer = self.bound(enabled=True, idle_enabled=True, idle_time=1)
+                b, ns, _ui, bus, _, producer = self.bound(enabled=True, idle_enabled=True, idle_time=1)
                 self.activity(b)
                 self.clock[0] = 102
                 self.sample = replace(self.sample, captured_at=102)
@@ -188,10 +189,11 @@ class ObservationRuntimeTests(unittest.TestCase):
                 self.assertEqual(tuple(bus.events), before)
 
     def test_old_activity_observation_is_single_use_even_after_aba(self):
-        b, _, _, bus, _, producer = self.bound(enabled=True, idle_enabled=True, idle_time=1)
+        b, _, _, bus, _, _producer = self.bound(enabled=True, idle_enabled=True, idle_time=1)
         self.activity(b)
         self.clock[0] = 102
         owner = b._observation_owner
+        assert owner is not None
         context = owner.capture()
         observation = replace(context.seed, sequence=1,
             system_numlock=Reading.ON, touchpad_enabled=Reading.ON)
@@ -208,7 +210,7 @@ class ObservationRuntimeTests(unittest.TestCase):
             with self.subTest(change=change):
                 b, _, _, bus, settings, producer = self.bound()
                 submit = b.dispatcher._submit_checked
-                def delayed(*args, **kwargs):
+                def delayed(*args, change=change, b=b, submit=submit, **kwargs):
                     if change == "activity":
                         self.activity(b)
                     elif change == "config":

@@ -26,13 +26,12 @@ empty unknown section is represented as [section]. They are never applied.
 """
 
 import configparser
-from dataclasses import dataclass
 import math
 import os
-from pathlib import Path, PosixPath
 import re
 import stat
-
+from dataclasses import dataclass
+from pathlib import Path, PosixPath
 
 SCHEMA_VERSION = 1
 MAX_CONFIGURATION_BYTES = 16 * 1024
@@ -245,11 +244,11 @@ def _boolean(value, name):
     return value == "1"
 
 
-def _ascii_option_name(name):
+def _ascii_option_name(optionstr: str) -> str:
     # Unicode lowercasing can turn U+212A into ASCII k; validate the raw name first.
-    if type(name) is not str or not _NAME.fullmatch(name):
+    if type(optionstr) is not str or not _NAME.fullmatch(optionstr):
         raise ConfigurationError("invalid option name")
-    return name.lower()
+    return optionstr.lower()
 
 
 def parse_configuration(data, *, model_backlight_levels=()):
