@@ -317,6 +317,36 @@ original watcher/loader/writer. Those entrypoints remain absent from the selecte
 artifact; full candidate wiring and persistence exclusion are still required.
 Whole-driver readiness remains refused.
 
+## Detached observation policy and stoppable producer
+
+`observation_policy.Evaluator` consumes immutable epoch/sequence-tagged evidence.
+Unknown and failed reads are not OFF. Known disable conditions take precedence
+over idle; idle requires acknowledged awake mode, authoritative all-up contacts
+and an empty owned-key ledger. Activity comes from admitted input, not polling.
+Temporal rejection consumes the matching tick so a future observation cannot
+become actionable by replay. Rational comparisons preserve supplied integer and
+binary-float timestamps at duration boundaries.
+
+`observation_producer.ObservationProducer` supplies one tick slot and an optional
+single owned worker. Its owner captures coherent memory/policy **before** a bounded
+read-only reader is called outside the producer mutex. The oldest actual evidence
+time is retained; individual future timestamps cannot be hidden by taking the
+minimum of two captures. Read errors remain explicit ERROR knowledge. Each tick
+has a single sequence; busy, stale and stopped ticks have no retry queue.
+
+`stop(timeout)` closes admission before waiting. A late reader cannot admit a new
+consume callback; a callback already admitted may finish. False means still
+pending, not cancelled. The reader must enforce its own timeout/output bounds:
+this module neither kills arbitrary callbacks nor creates a thread per read.
+The owner must revalidate epoch, current activity, freshness and mutation
+admission when consuming. It must also gate shutdown against an admitted callback.
+
+On 2026-10-24, 36 evaluator and 30 producer tests passed on Python 3.11 and 3.13.
+Coverage includes replay/future/precision regressions, stale epochs, source errors,
+priority, delayed readers, stop interruption, worker uniqueness and no-backlog
+scheduling. These modules alone **do not wire actual NumLock/touchpad readers,
+replace legacy poller bodies or establish production readiness**.
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the
