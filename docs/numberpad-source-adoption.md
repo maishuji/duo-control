@@ -68,6 +68,45 @@ c0c368decc84af0e2209a45baaab9295b5c20d2f2eff23ca3fa8a3fc1557237f
 The extracted artifact includes a dated change notice, so its byte digest is
 recorded by each run rather than advertised as a date-independent release hash.
 
+## Acknowledged owned-key lifecycle
+
+`integrations.numberpad.owned_keys.OwnedKeyLedger` now supplies concrete key
+ownership bookkeeping under the injected driver `RLock`. It does not open input
+devices, listen to physical keys, emit through a separate writer, or create a
+worker. A source binding supplies its synchronous `KeySink.send`/`flush` boundary.
+
+- Immutable normalized `KeyChange(code, value)` accepts Linux key/button codes
+  and exact up/down/repeat values. Foreign releases and unknown repeats refuse
+  before I/O. A press earlier in the same batch establishes ownership.
+- Batches are bounded to 1,024 changes, detached and validated before mutation.
+  Oversized input is refused rather than split. Instance-shadowed validators
+  cannot execute during normalization or bypass scalar validation.
+- Every potentially sent press is recorded **before** handing control to the
+  sink. Ownership retires releases only after the complete send and flush
+  acknowledge. Partial writes/failed flushes retain the conservative set and
+  terminally gate normal emission, without retries or rollback.
+- `release_keys(frozenset(...))` acknowledges only an already-owned subset;
+  `release_owned_keys()` acknowledges all owned releases. Empty selections still
+  flush. These release-only recovery paths work while closing/faulted, never
+  press keys or release foreign keys, and do not clear the terminal fault.
+- `close_admission()` performs no I/O. `check_retirement()` requires closed
+  admission and an empty owned ledger; it does not destroy resources or prove
+  that every producer is quiescent. The owner must keep the shared lock across
+  that check and actual resource retirement, and join producers outside it.
+
+On 2026-10-24, 36 synthetic ledger tests passed on Python 3.11 and 3.13. They cover
+chords, repeats, partial sends/flushes, subset isolation, reentrancy, bounded
+batches, detached validation, shared-lock exclusion and release-before-disable
+through the real mode-3 adapter. Review regressions first demonstrated an
+instance-shadowed validation bypass and unbounded batches; both were fixed.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_numberpad_owned_keys.py'
+```
+
+All producers must use the ledger. Its empty set does not establish that physical
+or foreign keys are up, nor does it establish source-wide input readiness.
+
 ## Adoption boundary
 
 Extraction does not redirect the original driver's callers. Its legacy
