@@ -1,10 +1,12 @@
 """Read-only Linux input-device identity discovery; never opens event streams."""
 
+import fcntl
 import os
 import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 from .observation_policy import Reading, _finite_time
 from .observation_producer import _wait_time
@@ -18,6 +20,18 @@ from .x11_tapping import (
 )
 
 _EVENT_PATH = re.compile(r"/dev/input/event(?:0|[1-9][0-9]*)")
+# Linux EVIOCGLED(LED_MAX / 8 + 1): _IOC(_IOC_READ, 'E', 0x19, 2).
+EVIOCGLED_REQUEST = (2 << 30) | (2 << 16) | (ord("E") << 8) | 0x19
+_LED_BUFFER_SIZE = 2
+_NUMLOCK_LED_BIT = 1 << 0
+
+
+class InputIdentityResolver(Protocol):
+    """Read-only lookup of one current event node's selected identity."""
+
+    def resolve(self, event_path: str) -> DeviceIdentity:
+        """Return a coherent live identity or fail closed."""
+        ...
 
 
 class InputIdentityError(RuntimeError):
@@ -94,6 +108,67 @@ class LinuxInputIdentityResolver:
             raise InputIdentityError("resolved input identity is invalid") from error
 
 
+class LinuxNumLockStatusProvider:
+    """Read only EV_LED.LED_NUML from one verified keyboard event node.
+
+    The provider opens with O_RDONLY|O_NONBLOCK, validates the opened character
+    device's dev_t, performs exactly one EVIOCGLED query, and rechecks sysfs.
+    It never reads or consumes the evdev event stream, emits input, or changes an
+    LED. The kernel ioctl is synchronous and cannot be forcibly cancelled; a
+    stalled call remains pending under the producer's existing stop contract.
+    """
+
+    def __init__(self, identity, keyboard_device: DeviceIdentity, *,
+                 resolver: InputIdentityResolver, clock: Callable[[], float],
+                 open_device: Callable = os.open, stat_fd: Callable = os.fstat,
+                 ioctl: Callable = fcntl.ioctl, close_fd: Callable = os.close):
+        if (type(identity) is not tuple or len(identity) != 2
+                or any(type(value) is not str or not value for value in identity)):
+            raise ValueError("explicit runtime instance/lifetime required")
+        if type(keyboard_device) is not DeviceIdentity:
+            raise TypeError("selected keyboard DeviceIdentity required")
+        if (not callable(getattr(resolver, "resolve", None)) or not callable(clock)
+                or not all(callable(fn) for fn in (open_device, stat_fd, ioctl, close_fd))):
+            raise TypeError("identity resolver, trusted clock and ioctl operations required")
+        self._identity, self._device = identity, keyboard_device
+        self._resolver, self._clock = resolver, clock
+        self._open, self._stat_fd, self._ioctl, self._close = (
+            open_device, stat_fd, ioctl, close_fd)
+
+    def __call__(self, *, timeout):
+        timeout = _wait_time(timeout, positive=True)
+        if timeout > XINPUT_QUERY_TIMEOUT_MAX:
+            raise ValueError("timeout exceeds the bounded input-query limit")
+        before = self._resolver.resolve(self._device.event_path)
+        if before != self._device:
+            raise InputIdentityError("selected keyboard identity changed before NumLock query")
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+        fd = self._open(self._device.event_path, flags)
+        try:
+            opened = self._stat_fd(fd)
+            if not stat.S_ISCHR(opened.st_mode):
+                raise InputIdentityError("selected keyboard fd is not a character device")
+            actual_dev = (os.major(opened.st_rdev), os.minor(opened.st_rdev))
+            expected_dev = (self._device.device_major, self._device.device_minor)
+            if actual_dev != expected_dev:
+                raise InputIdentityError("opened keyboard dev_t differs from selected identity")
+            led_state = bytearray(_LED_BUFFER_SIZE)
+            result = self._ioctl(fd, EVIOCGLED_REQUEST, led_state, True)
+            if type(result) is not int or result != _LED_BUFFER_SIZE:
+                raise OSError("EVIOCGLED returned an unexpected byte count")
+            after = self._resolver.resolve(self._device.event_path)
+            if after != before:
+                raise InputIdentityError("selected keyboard identity changed during NumLock query")
+            captured_at = self._clock()
+            if not _finite_time(captured_at):
+                raise ValueError("invalid trusted monotonic clock")
+            reading = Reading.ON if led_state[0] & _NUMLOCK_LED_BIT else Reading.OFF
+            return SourceEvidence(self._identity[0], self._identity[1], self._device,
+                                  reading, captured_at)
+        finally:
+            self._close(fd)
+
+
 class XInputTouchpadStatusProvider:
     """Read the selected touchpad's Device Enabled property, failing closed.
 
@@ -104,7 +179,7 @@ class XInputTouchpadStatusProvider:
     """
 
     def __init__(self, identity, device: DeviceIdentity, *, xinput_id: int,
-                 xinput_name: str, resolver: LinuxInputIdentityResolver,
+                 xinput_name: str, resolver: InputIdentityResolver,
                  clock: Callable[[], float], runner: Runner | None = None):
         if (type(identity) is not tuple or len(identity) != 2
                 or any(type(value) is not str or not value for value in identity)):

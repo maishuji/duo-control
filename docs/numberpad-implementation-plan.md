@@ -213,11 +213,13 @@ pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
 current pure suite has 593 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
 resolves event/sysfs/dev_t identities read-only, and `XInputTouchpadStatusProvider`
 checks the live Device Node/product/enabled state against those identities. The
-provider was exercised read-only on the GX650RX; the NumLock reader and hotplug
-lifetime monitor are not implemented.
+Both providers were exercised read-only on the GX650RX: touchpad event8 reported
+ON and keyboard event9's NumLock LED reported OFF. The NumLock provider issues
+EVIOCGLED without consuming input events. Hotplug lifetime tracking and legacy
+poller exclusion are not implemented.
 
-Next: add the read-only NumLock LED provider, then hotplug/lifetime admission and
-exclusion/replacement of legacy pollers.
+Next: add udev/hotplug lifetime retirement and gate or replace the legacy pollers
+before enabling this producer in a complete runtime.
 Complete remaining recognizer/layout adoption,
 bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The

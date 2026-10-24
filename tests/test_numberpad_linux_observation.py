@@ -1,8 +1,13 @@
+import os
+import stat
 import subprocess
+from types import SimpleNamespace
 import unittest
 
 from integrations.numberpad.linux_observation import (
+    EVIOCGLED_REQUEST,
     InputIdentityError,
+    LinuxNumLockStatusProvider,
     XInputTouchpadStatusProvider,
 )
 from integrations.numberpad.observation_policy import Reading
@@ -14,6 +19,10 @@ IDENTITY = ("runtime-1", "touchpad-life-1")
 TOUCHPAD = DeviceIdentity(
     "/dev/input/event8", "/sys/devices/platform/touchpad/input20",
     "ASUE touchpad", 0x18, 0x04F3, 0x31F7, 13, 72,
+)
+KEYBOARD = DeviceIdentity(
+    "/dev/input/event9", "/sys/devices/platform/touchpad/input21",
+    "ASUE keyboard", 0x18, 0x04F3, 0x31F7, 13, 73,
 )
 
 
@@ -30,8 +39,8 @@ class Resolver:
         self.identities = list(identities) or [TOUCHPAD]
         self.calls = []
 
-    def resolve(self, path):
-        self.calls.append(path)
+    def resolve(self, event_path: str) -> DeviceIdentity:
+        self.calls.append(event_path)
         return self.identities.pop(0) if len(self.identities) > 1 else self.identities[0]
 
 
@@ -43,6 +52,93 @@ class Runner:
     def __call__(self, argv, **limits):
         self.calls.append((argv, limits))
         return subprocess.CompletedProcess(argv, 0, self.output, b"")
+
+
+class LinuxNumLockStatusProviderTests(unittest.TestCase):
+    def provider(self, *, led_byte=1, resolver=None, ioctl_error=None,
+                 ioctl_result=2, clock=lambda: 20):
+        resolver = resolver or Resolver((KEYBOARD,))
+        calls = []
+        def ioctl(fd, request, buffer, mutate):
+            calls.append((fd, request, len(buffer), mutate))
+            if ioctl_error is not None:
+                raise ioctl_error
+            buffer[0] = led_byte
+            return ioctl_result
+        descriptor = SimpleNamespace(st_mode=stat.S_IFCHR | 0o600,
+                                     st_rdev=os.makedev(13, 73))
+        closed = []
+        provider = LinuxNumLockStatusProvider(
+            IDENTITY, KEYBOARD, resolver=resolver, clock=clock,
+            open_device=lambda path, flags: calls.append((path, flags)) or 42,
+            stat_fd=lambda fd: descriptor,
+            ioctl=ioctl,
+            close_fd=closed.append,
+        )
+        return provider, calls, resolver, closed
+
+    def test_reads_led_status_from_read_only_fd_without_consuming_events(self):
+        for led_byte, expected in ((1, Reading.ON), (0, Reading.OFF)):
+            provider, calls, resolver, closed = self.provider(led_byte=led_byte)
+            evidence = provider(timeout=0.25)
+            self.assertIs(evidence.reading, expected)
+            self.assertEqual((evidence.instance, evidence.lifetime, evidence.device),
+                             (*IDENTITY, KEYBOARD))
+            self.assertEqual(calls[0], (KEYBOARD.event_path,
+                os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)))
+            self.assertEqual(calls[1], (42, EVIOCGLED_REQUEST, 2, True))
+            self.assertEqual(resolver.calls, [KEYBOARD.event_path, KEYBOARD.event_path])
+            self.assertEqual(closed, [42])
+
+    def test_identity_and_descriptor_mismatch_fail_without_ioctl(self):
+        other = DeviceIdentity(
+            KEYBOARD.event_path, KEYBOARD.sysfs_path, KEYBOARD.name,
+            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 13, 99,
+        )
+        provider, calls, _, closed = self.provider(resolver=Resolver((other,)))
+        with self.assertRaises(InputIdentityError):
+            provider(timeout=0.25)
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(closed, [])
+
+        provider, calls, _, closed = self.provider()
+        provider._stat_fd = lambda fd: SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o600, st_rdev=os.makedev(13, 73))
+        with self.assertRaises(InputIdentityError):
+            provider(timeout=0.25)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(closed, [42])
+
+    def test_unexpected_ioctl_result_is_not_interpreted_as_off(self):
+        provider, _, _, closed = self.provider(ioctl_result=0)
+        with self.assertRaises(OSError):
+            provider(timeout=0.25)
+        self.assertEqual(closed, [42])
+
+    def test_ioctl_failure_and_hotplug_drift_propagate_and_close_fd(self):
+        failure = OSError("EVIOCGLED denied")
+        provider, _, _, closed = self.provider(ioctl_error=failure)
+        with self.assertRaises(OSError):
+            provider(timeout=0.25)
+        self.assertEqual(closed, [42])
+
+        other = DeviceIdentity(
+            KEYBOARD.event_path, "/sys/devices/replacement/input21", KEYBOARD.name,
+            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 13, 73,
+        )
+        provider, _, _, closed = self.provider(resolver=Resolver((KEYBOARD, other)))
+        with self.assertRaises(InputIdentityError):
+            provider(timeout=0.25)
+        self.assertEqual(closed, [42])
+
+    def test_invalid_timeout_fails_before_resolution_or_open(self):
+        provider, calls, resolver, closed = self.provider()
+        for timeout in (0, 2.1, float("inf"), True):
+            with self.subTest(timeout=timeout), self.assertRaises((TypeError, ValueError)):
+                provider(timeout=timeout)
+        self.assertEqual(calls, [])
+        self.assertEqual(resolver.calls, [])
+        self.assertEqual(closed, [])
 
 
 class XInputTouchpadStatusProviderTests(unittest.TestCase):

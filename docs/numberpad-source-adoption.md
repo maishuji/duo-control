@@ -395,9 +395,17 @@ Device Enabled boolean under the same bounded output/deadline runner.
 `XInputTouchpadStatusProvider` checks that snapshot against the selected
 DeviceIdentity before and after the query; mismatches/errors fail rather than
 falling back to global settings or being treated as enabled. These callbacks are
-synchronous outside the mutation lock and cannot be forcibly cancelled. NumLock
-status and legacy-poller exclusion remain unimplemented; whole-driver readiness is
-false.
+synchronous outside the mutation lock and cannot be forcibly cancelled.
+
+`LinuxNumLockStatusProvider` performs one Linux `EVIOCGLED(LED_MAX/8+1)` query
+against the selected keyboard using `O_RDONLY|O_NONBLOCK`. It checks the opened
+character descriptor's `dev_t`, samples sysfs before/after, and never reads the
+event stream or emits input. Exactly one NumLock bit is interpreted; open/ioctl/
+identity errors propagate to the composition boundary as ERROR. The ioctl is
+synchronous and not force-cancellable, so stop can report pending rather than
+claiming cancellation. This is one selected keyboard's LED state, not a universal
+system-wide lock-state guarantee when multiple keyboards disagree. Legacy-poller
+exclusion remains unimplemented; whole-driver readiness is false.
 
 ### Pinned-source reader audit — 2026-10-25
 
@@ -416,10 +424,11 @@ This identifies source behaviors but does not justify copying them as providers.
 At audit time, `Selection` carried neither keyboard event identity nor a verified
 touchpad XInput-to-sysfs relationship; this step adds required identity fields and
 refuses the XInput/event-node mismatch, but does not discover or authenticate those
-values. An event number or XInput name alone can be reused or ambiguous. Concrete
-read-only status queries, live replacement/hotplug revalidation and explicit
-exclusion of legacy pollers remain required. No device node was opened and no
-command altered settings or hardware during this audit.
+values. An event number or XInput name alone can be reused or ambiguous. The new
+read-only providers verify selected identities around each status query, but a
+matching-device unplug/replug still requires a udev/hotplug lifetime monitor, and
+legacy poller exclusion remains required. The audit itself did not open a node or
+alter settings/hardware.
 
 On the exact GX650RX host, a read-only resolver smoke ran:
 
@@ -433,9 +442,11 @@ It resolved `event8` to the ASUE touchpad (`04f3:31f7`, `dev_t 13:72`) and
 `event9` to the touchpad-attached keyboard (`04f3:31f7`, `dev_t 13:73`). The new `XInputTouchpadStatusProvider` was also run once with the real read-only
 XInput query for ID 20. It returned ON and a fresh monotonic timestamp after
 verifying the event8/sysfs identity both before and after the query. These are
-observations at this run only; event numbers and XInput IDs are ephemeral. No event
-file was opened or setting changed. Five resolver tests, five provider tests, 29
-XInput adapter tests and the full 593-test suite passed on Python 3.11 and 3.13.
+observations at this run only; event numbers and XInput IDs are ephemeral. The
+NumLock query opened event9 with O_RDONLY and issued EVIOCGLED only; the event stream
+was not read and no LED/settings were changed. Five resolver tests, ten Linux
+provider tests, 29 XInput adapter tests and the full 598-test suite passed on
+Python 3.11 and 3.13.
 
 ## Observation consumption in the selected owner
 
