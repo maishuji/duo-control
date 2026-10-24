@@ -1,0 +1,212 @@
+# NumberPad implementation plan
+
+This is the ordered implementation path from the current source-adoption slice to
+a usable experimental NumberPad control. It is **not a claim that the feature is
+finished**. Keep the working installed driver unchanged during implementation and
+isolated acceptance. Do not replace it or enable a second hardware writer as a
+routine test.
+
+## Fixed target and baseline
+
+- Retain the owner's chosen mode 3: tap-to-click OFF before enable, ON after
+  successful disable, without a new exclusive pointer grab.
+- Keep one owning driver, the shared mutation lock, acknowledged owned-key
+  releases, authoritative contact recovery and one bounded command worker.
+- Successful transport means driver bookkeeping, not physical device readback.
+  Failed/uncertain mutations never cause a fallback writer or automatic retry.
+- Saved `enabled`, `idled` and brightness preferences are not live observations.
+  The GUI never controls the pad by rewriting the legacy configuration file.
+- Preserve the independent CLI and default read-only application/package builds.
+- Do not repeat the owner's already-accepted basic keyboard, display or NumberPad
+  usability checks merely because another software layer was added.
+
+Baseline at `a36db41`: 422 pure Python tests passed. Selected real input/reset,
+gesture, transport, idle/wake and brightness paths have fake acceptance; complete
+owner coverage, lifecycle and a live endpoint do not. See the
+[source-adoption evidence](numberpad-source-adoption.md) and
+[integration workbench](numberpad-driver-integration.md).
+
+## Execution rules
+
+For each completed logical step: observe a relevant failing regression where
+possible, implement the smallest complete behavior, run focused then broader
+checks, review the diff, and create one focused local Conventional Commit using
+the verified repository-local identity. Do not push. Keep related documentation
+with its implementation and distinguish fakes, isolated runtime and hardware
+acceptance.
+
+Parallel work is allowed only with disjoint write scopes. Integration of shared
+runtime files is serialized. A count of passing tests is evidence for those
+paths, not permission to set production readiness to `True`.
+
+## 1. Configuration snapshots and safe reload
+
+**Implement**
+
+1. Parse bounded legacy INI bytes into an immutable, versioned policy snapshot,
+   using the pinned source's actual key names and documented defaults.
+2. Validate booleans, finite numeric ranges, mode 3 and model-supplied brightness
+   data before changing runtime memory. Report unsupported settings explicitly.
+3. Ignore saved operational flags as commands/readback. Keep source-file reads
+   explicit and read-only; no implicit configuration writer or persistence claim.
+4. Apply a complete snapshot under the existing owner lock only at a safe,
+   quiescent boundary. Reject stale revisions, active work/contacts/owned keys,
+   closing and faulted lifetimes without partial publication.
+5. Advance policy identity and invalidate stale eligibility consistently. Do not
+   infer that applying a preference applied a hardware change.
+
+**Gate:** malformed or concurrently changed input cannot partially update memory;
+reload never emits input, changes tapping, sends I²C or starts a service. Source
+reload/save paths must be redirected or made unreachable before this owner is
+considered adopted. Writable preference persistence is not needed for the first
+on/off API; any later writer needs its own external-edit preservation contract.
+
+**Checks:** synthetic INI and temporary-file tests; byte/hash sentinels; reload
+versus pending command, contact and shutdown races; exact-source rewrites.
+
+## 2. Observations, mode policy and inactivity producer
+
+**Implement**
+
+1. Collect bounded read-only NumLock/touchpad observations outside the mutation
+   lock. Unknown, denied, error and stale knowledge are distinct from OFF.
+2. Evaluate a single immutable observation against its captured runtime instance,
+   generation, policy revision and monotonic activity time.
+3. Give disable conditions priority over idle. Idle requires acknowledged awake
+   mode, authoritative all-up contacts and resolved owned keys. Polling does not
+   refresh activity time or optimistically commit requested state.
+4. Consume one decision only after freshness/lifetime/admission revalidation;
+   discard busy/stale/refused decisions without a retry queue.
+5. Replace legacy polling/inactivity mutation bodies. Run periodic scheduling in
+   an owned, stoppable producer; never hold the hardware lock during reads, sleep
+   or joins.
+
+**Gate:** a late reader or configuration change cannot submit an action against a
+new lifetime. No synthetic NumLock or other hidden input is added by polling.
+The existing known-on NumLock activation prerequisite must remain visible; parity
+with the original driver's NumLock effects must be assessed explicitly before
+claiming full behavioral compatibility, not silently changed.
+
+**Checks:** fake clocks/readers; OFF/unknown/error matrices; stale/out-of-order
+observations; disable-versus-idle priority; activity during delayed reads; stopping
+with a reader or command pending; exact-source producer coverage.
+
+## 3. Layout, recognizer helpers and input lifetime
+
+**Implement**
+
+1. Inventory the remaining reachable recognizer and mapping helpers from the
+   pinned source. Adopt their needed paths or explicitly disable unsupported
+   optional features before those paths become reachable.
+2. Validate layout/geometry/keymap inputs without executing arbitrary layout
+   configuration. Preserve actual slot capability separately from a recognition
+   preference such as `multitouch`.
+3. Release and acknowledge the old owned ledger before replacing input resources;
+   quiesce producers outside the lock and revalidate lifetime at publication.
+4. Cancel stale gestures and require coherent contact resynchronization after a
+   layout, selected device or stream lifetime change. Preserve the old resource
+   and unresolved ownership on failed replacement.
+
+**Gate:** no direct legacy send, foreign release, untracked chord or silent keymap
+swap bypasses the selected input boundary. Unsupported branches are explained,
+not represented as working. No global keyboard recorder is introduced.
+
+**Checks:** layout change while pressed, repeated/chord input, partial release,
+replacement failure, device-ID reuse, unsupported helper reachability and actual
+rewritten definitions with fake inputs.
+
+## 4. Complete bootstrap, resynchronization and shutdown
+
+**Implement**
+
+1. Assemble a candidate whose enabled producers all use the adopted paths. Audit
+   every reachable transport, input, preference and mode mutation against the
+   pinned source; no uncontrolled legacy worker may run alongside it.
+2. Acquire actual selected-device metadata and coherent type-B recovery state,
+   including current slot and supported touch state. Never fabricate all-up from
+   recognizer reset arrays or saved flags.
+3. Define explicit startup mode establishment and lost-acknowledgment recovery.
+   Unknown state cannot be promoted by a saved Boolean or a new instance ID.
+4. Stop admission first, quiesce producers, finish or report pending operations,
+   release owned keys, and retire resources in that order. Timeouts do not mean
+   cancellation; no unsafe resource teardown follows a timed-out wait.
+5. Derive readiness from the real selected lifetime and verified producer wiring,
+   rather than a caller-supplied checklist or test-only observer override.
+
+**Gate:** complete candidate acceptance finds zero reachable bypass writers and no
+injected `ready=True` shortcut. Every missing owner is either implemented or made
+unreachable by the actual bootstrap with its unsupported feature documented.
+
+**Checks:** startup failures at each stage, lost streams and hotplug, partial
+transport/input errors, blocked readers/writers, shutdown interruption, repeated
+close and restart identity. Isolated fake-backed full-candidate execution belongs
+to step 7; do not import the full installed module on the host for convenience.
+
+## 5. Acknowledged endpoint, independent CLI and GUI
+
+**Implement**
+
+1. Export the versioned snapshot/desired-state API **inside the owning driver**,
+   only after step 4. No client-triggered autostart or separate raw writer.
+2. Bind requests to the selected unique bus owner and runtime instance; enforce
+   the peer/user boundary, bounded admission and explicit generation conflicts.
+   Expose no arbitrary configuration, input or I²C method.
+3. Add read-only CLI status and explicitly opt-in writes with typed results. Use
+   the existing Rust dependencies and Rust TDD; no GTK dependency in the CLI.
+4. Add GUI observations and the experimental action with fresh eligibility,
+   per-action confirmation, stale-result rejection and normal-close semantics.
+   Service-running status remains separate from mode/control readiness.
+5. Cover absent/old/ambiguous endpoints, busy, unknown and uncertain outcomes.
+   Neither client retries a timed-out mutation automatically.
+
+**Gate:** a private-bus full-stack test exercises the actual server dispatcher and
+client, not just equivalent mocks. Default builds and read-only Debian packages
+cannot acquire a NumberPad writer through feature unification or injected cfg.
+
+**Checks:** private-bus peer/owner/restart tests; CLI regression tests; GTK fixture
+acceptance; default/feature build guards; client disconnect/timeout and late reply.
+
+## 6. Candidate assembly and packaging
+
+**Implement**
+
+1. Produce a fresh, inspectable candidate bundle with exact input/output hashes,
+   upstream GPL text, modification notices and original module licenses.
+2. Keep the CLI/GUI development packages separate from any modified-driver
+   package. No implicit service replacement, restart, permissions or policy edit.
+3. Validate install/upgrade/remove behavior and preservation of unrelated owner
+   settings in a disposable root/container; document compatibility differences.
+4. Prepare an exact backup/rollback manifest and refusal on source/version drift.
+
+**Gate:** artifacts are reproducible from reviewed inputs and cannot silently
+replace the installed working driver. Package testing uses owned disposable
+resources, never the host package database as a sandbox.
+
+## 7. Isolated runtime, then bounded target acceptance
+
+**Implement and verify**
+
+1. Run the complete candidate with fake input/I²C and a private bus/display in a
+   disposable environment. No host device, display, session-bus, home or Docker
+   socket mount. Bound time/output/resources and clean only owned resources.
+2. Exercise the complete startup → interaction → policy → close path, including
+   injected failures. Validate software behavior separately from hardware.
+3. Only after the software gates pass, prepare a bounded trial that switches the
+   sole driver owner, preserves the original and has an independently usable
+   recovery path. Stop on uncertainty instead of retrying or launching a second
+   writer.
+4. Record target observations for the new integration, without demanding repeats
+   of previously accepted basic operation.
+
+**Real stop conditions:** unavailable identity/permissions or isolation, changed
+source/version, missing recovery, a failing security/lifecycle gate, or a risky
+host-driver replacement not covered by explicit trial authorization. These are
+not reasons to stop safe implementation and fake-backed tests earlier in the plan.
+
+## Current checkpoint
+
+The plan is fixed; implementation starts with steps 1 and 2. Their initial parser
+and evaluator work can proceed in parallel, but runtime/source integration and
+commits are separate ordered steps. All later gates remain open until their
+actual checks pass. The final feature is the usable experimental control, not a
+set of individually green helpers.

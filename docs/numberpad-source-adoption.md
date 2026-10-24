@@ -276,6 +276,10 @@ artifacts were not overwritten or upgraded by this work.
 
 ## Adoption boundary
 
+The ordered [implementation plan](numberpad-implementation-plan.md) defines the
+remaining owners, integration sequence, exact acceptance gates and safe deployment
+boundary. Individually green helpers do not close those gates.
+
 The standalone transport extraction does not redirect callers. The selected
 rewrite redirects only its returned definitions; the original installed driver's
 entrypoints, producers and lifecycle remain unchanged. A source owner must supply
