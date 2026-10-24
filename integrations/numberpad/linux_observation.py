@@ -50,14 +50,16 @@ class LinuxInputIdentityResolver:
     def __init__(self, *, sysfs_class_input: str | os.PathLike[str] = "/sys/class/input",
                  dev_input: str | os.PathLike[str] = "/dev/input",
                  realpath: Callable = os.path.realpath, stat_path: Callable = os.stat,
-                 read_text: Callable = Path.read_text):
+                 stat_sysfs: Callable = os.stat, read_text: Callable = Path.read_text):
         self._sysfs = Path(sysfs_class_input)
         self._dev = Path(dev_input)
         if not self._sysfs.is_absolute() or not self._dev.is_absolute():
             raise ValueError("absolute sysfs and input-device roots required")
-        if not callable(realpath) or not callable(stat_path) or not callable(read_text):
+        if (not callable(realpath) or not callable(stat_path) or not callable(stat_sysfs)
+                or not callable(read_text)):
             raise TypeError("explicit filesystem inspection callbacks required")
-        self._realpath, self._stat, self._read_text = realpath, stat_path, read_text
+        self._realpath, self._stat, self._stat_sysfs = realpath, stat_path, stat_sysfs
+        self._read_text = read_text
 
     def _snapshot(self, event_number):
         event_dir = self._sysfs / f"event{event_number}"
@@ -65,6 +67,9 @@ class LinuxInputIdentityResolver:
         sysfs_path = self._realpath(str(device_dir))
         if type(sysfs_path) is not str or not sysfs_path.startswith("/sys/devices/"):
             raise InputIdentityError("event node does not resolve under /sys/devices")
+        sysfs_stat = self._stat_sysfs(sysfs_path)
+        if not stat.S_ISDIR(sysfs_stat.st_mode) or type(sysfs_stat.st_ino) is not int:
+            raise InputIdentityError("sysfs device parent is not a stable directory")
         name = self._read_text(device_dir / "name").strip()
         ids = device_dir / "id"
         try:
@@ -77,7 +82,7 @@ class LinuxInputIdentityResolver:
         if (not name or any(ord(char) < 32 for char in name)
                 or not 0 <= major <= 0xFFFFFFFF or not 0 <= minor <= 0xFFFFFFFF):
             raise InputIdentityError("invalid sysfs name or device number")
-        return sysfs_path, name, *values, major, minor
+        return sysfs_path, sysfs_stat.st_ino, name, *values, major, minor
 
     def resolve(self, event_path: str) -> DeviceIdentity:
         """Return a coherent identity or raise without opening the event node."""
@@ -100,10 +105,10 @@ class LinuxInputIdentityResolver:
             raise InputIdentityError("could not resolve live input-device identity") from error
         if before != after:
             raise InputIdentityError("input identity changed during discovery")
-        sysfs_path, name, bustype, vendor, product, major, minor = after
+        sysfs_path, sysfs_inode, name, bustype, vendor, product, major, minor = after
         try:
             return DeviceIdentity(event_path, sysfs_path, name, bustype, vendor, product,
-                                  major, minor)
+                                  sysfs_inode, major, minor)
         except (TypeError, ValueError) as error:
             raise InputIdentityError("resolved input identity is invalid") from error
 

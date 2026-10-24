@@ -18,11 +18,11 @@ from integrations.numberpad.x11_tapping import TappingError
 IDENTITY = ("runtime-1", "touchpad-life-1")
 TOUCHPAD = DeviceIdentity(
     "/dev/input/event8", "/sys/devices/platform/touchpad/input20",
-    "ASUE touchpad", 0x18, 0x04F3, 0x31F7, 13, 72,
+    "ASUE touchpad", 0x18, 0x04F3, 0x31F7, 120, 13, 72,
 )
 KEYBOARD = DeviceIdentity(
     "/dev/input/event9", "/sys/devices/platform/touchpad/input21",
-    "ASUE keyboard", 0x18, 0x04F3, 0x31F7, 13, 73,
+    "ASUE keyboard", 0x18, 0x04F3, 0x31F7, 121, 13, 73,
 )
 
 
@@ -93,7 +93,7 @@ class LinuxNumLockStatusProviderTests(unittest.TestCase):
     def test_identity_and_descriptor_mismatch_fail_without_ioctl(self):
         other = DeviceIdentity(
             KEYBOARD.event_path, KEYBOARD.sysfs_path, KEYBOARD.name,
-            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 13, 99,
+            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 121, 13, 99,
         )
         provider, calls, _, closed = self.provider(resolver=Resolver((other,)))
         with self.assertRaises(InputIdentityError):
@@ -124,7 +124,7 @@ class LinuxNumLockStatusProviderTests(unittest.TestCase):
 
         other = DeviceIdentity(
             KEYBOARD.event_path, "/sys/devices/replacement/input21", KEYBOARD.name,
-            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 13, 73,
+            KEYBOARD.bustype, KEYBOARD.vendor, KEYBOARD.product, 999, 13, 73,
         )
         provider, _, _, closed = self.provider(resolver=Resolver((KEYBOARD, other)))
         with self.assertRaises(InputIdentityError):
@@ -174,7 +174,7 @@ class XInputTouchpadStatusProviderTests(unittest.TestCase):
     def test_rejects_live_sysfs_identity_drift_before_and_during_query(self):
         other = DeviceIdentity(
             "/dev/input/event8", "/sys/devices/other/input20", "ASUE touchpad",
-            0x18, 0x04F3, 0x31F7, 13, 72,
+            0x18, 0x04F3, 0x31F7, 999, 13, 72,
         )
         for identities, expected_calls in (((other,), 0), ((TOUCHPAD, other), 1)):
             provider, runner, _ = self.provider(inventory(), resolver=Resolver(identities))

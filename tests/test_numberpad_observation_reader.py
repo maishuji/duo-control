@@ -17,6 +17,7 @@ def device(event_number, sysfs_suffix, vendor):
         bustype=3,
         vendor=vendor,
         product=0x31F7,
+        sysfs_inode=100 + event_number,
         device_major=13,
         device_minor=event_number,
     )
@@ -118,7 +119,7 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
                                            lambda *_: None, lambda *_: None, clock=lambda: 1)
         with self.assertRaises(ValueError):
             DeviceIdentity("/dev/input/event0", "/sys/devices/../devices/other",
-                           "bad", 3, 1, 1, 13, 0)
+                           "bad", 3, 1, 1, 1, 13, 0)
         reader = self.reader(lambda timeout: None, lambda timeout: None)
         with self.assertRaises(ValueError):
             reader(timeout=0)

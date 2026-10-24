@@ -35,18 +35,23 @@ class LinuxInputIdentityResolverTests(unittest.TestCase):
             st_rdev=os.makedev(13, 72),
         )
 
-    def resolver(self, *, realpath=None, device_stat=None):
+    def resolver(self, *, realpath=None, device_stat=None, sysfs_stats=None):
+        sysfs_stats = list(sysfs_stats or [SimpleNamespace(st_mode=stat.S_IFDIR, st_ino=42)])
+        def stat_sysfs(path):
+            return sysfs_stats.pop(0) if len(sysfs_stats) > 1 else sysfs_stats[0]
         return LinuxInputIdentityResolver(
             sysfs_class_input=self.sysfs,
             dev_input=self.dev,
             realpath=realpath or (lambda path: self.target),
             stat_path=lambda path: device_stat or self.device_stat,
+            stat_sysfs=stat_sysfs,
         )
 
     def test_resolves_verified_event_sysfs_and_device_number(self):
         identity = self.resolver().resolve("/dev/input/event8")
         self.assertEqual(identity.event_path, "/dev/input/event8")
         self.assertEqual(identity.sysfs_path, self.target)
+        self.assertEqual(identity.sysfs_inode, 42)
         self.assertEqual(identity.name, "ASUE touchpad")
         self.assertEqual((identity.bustype, identity.vendor, identity.product), (0x18, 0x04F3, 0x31F7))
         self.assertEqual((identity.device_major, identity.device_minor), (13, 72))
@@ -60,6 +65,12 @@ class LinuxInputIdentityResolverTests(unittest.TestCase):
         bad_stat = SimpleNamespace(st_mode=stat.S_IFCHR | 0o600, st_rdev=os.makedev(13, 73))
         with self.assertRaises(InputIdentityError):
             self.resolver(device_stat=bad_stat).resolve("/dev/input/event8")
+
+    def test_rejects_sysfs_kobject_replacement_during_snapshot(self):
+        stats = (SimpleNamespace(st_mode=stat.S_IFDIR, st_ino=42),
+                 SimpleNamespace(st_mode=stat.S_IFDIR, st_ino=99))
+        with self.assertRaises(InputIdentityError):
+            self.resolver(sysfs_stats=stats).resolve("/dev/input/event8")
 
     def test_rejects_sysfs_replacement_during_snapshot(self):
         paths = iter((self.target, "/sys/devices/replacement/input/input20"))

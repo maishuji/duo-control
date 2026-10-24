@@ -19,6 +19,7 @@ class DeviceIdentity:
     bustype: int
     vendor: int
     product: int
+    sysfs_inode: int
     device_major: int
     device_minor: int
 
@@ -37,6 +38,8 @@ class DeviceIdentity:
             value = getattr(self, field)
             if type(value) is not int or not 0 <= value <= 0xFFFF:
                 raise ValueError(f"{field} must be a 16-bit integer")
+        if type(self.sysfs_inode) is not int or self.sysfs_inode <= 0:
+            raise ValueError("sysfs_inode must be a positive inode number")
         for field in ("device_major", "device_minor"):
             value = getattr(self, field)
             if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:

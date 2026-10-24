@@ -375,7 +375,7 @@ replace legacy poller bodies or establish production readiness**.
 ## Identity-bound observation composition
 
 `Selection` now requires typed keyboard/touchpad `DeviceIdentity` records (event
-node, canonical sysfs parent, kernel name, bus/vendor/product) and an XInput device
+node, canonical sysfs parent/inode, kernel name, bus/vendor/product and `dev_t`) and an XInput device
 node matching the selected touchpad event node. `ControlledDriver.make_observation_reader()`
 binds the reader to those two devices plus the driver's runtime instance/lifetime.
 Each callback receives the producer timeout and must revalidate live device identity
@@ -387,9 +387,10 @@ The metadata fields are required evidence, **not authenticated discovery**. The 
 `LinuxInputIdentityResolver.resolve(event_path)` reads sysfs identity metadata and
 stats the event character node without opening its event stream. It verifies the
 major/minor against sysfs and takes two matching metadata snapshots around the
-stat. This detects node/metadata disagreement during discovery, but it cannot
-recognize an unplug/replug that reuses identical identity; the owner must retire
-the lifetime from a udev/hotplug source. `X11TappingAdapter.read_device_snapshot()`
+stat. It records the sysfs kobject inode too, so a later poll rejects replacement
+even if event path, name, and `dev_t` are reused. This remains periodic identity
+checking, not a udev event monitor; the owner must retire the lifetime after
+hotplug and require fresh selection. `X11TappingAdapter.read_device_snapshot()`
 now parses the selected XInput header, Device Node, product ID and exact
 Device Enabled boolean under the same bounded output/deadline runner.
 `XInputTouchpadStatusProvider` checks that snapshot against the selected
@@ -444,9 +445,9 @@ XInput query for ID 20. It returned ON and a fresh monotonic timestamp after
 verifying the event8/sysfs identity both before and after the query. These are
 observations at this run only; event numbers and XInput IDs are ephemeral. The
 NumLock query opened event9 with O_RDONLY and issued EVIOCGLED only; the event stream
-was not read and no LED/settings were changed. Five resolver tests, ten Linux
-provider tests, 29 XInput adapter tests and the full 598-test suite passed on
-Python 3.11 and 3.13.
+was not read and no LED/settings were changed. Ten resolver tests, ten Linux
+provider tests, 29 XInput adapter tests and the full 599-test suite passed on
+Python 3.11 and 3.13, including sysfs-inode replacement rejection.
 
 ## Observation consumption in the selected owner
 

@@ -210,8 +210,8 @@ policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; required selected keyboard/touchpad
 identity metadata and a reader factory that checks each evidence source; nine
 pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
-current pure suite has 598 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
-resolves event/sysfs/dev_t identities read-only, and the XInput/NumLock providers
+current pure suite has 599 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
+resolves event/sysfs/dev_t/sysfs-inode identities read-only, and the XInput/NumLock providers
 check current status against those identities. Both providers were exercised
 read-only on the GX650RX: touchpad event8 reported ON and keyboard event9's NumLock
 LED reported OFF. EVIOCGLED does not consume input events. Hotplug lifetime tracking
