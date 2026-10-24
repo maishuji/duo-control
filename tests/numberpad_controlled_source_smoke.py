@@ -1,0 +1,187 @@
+"""Optional exact-source acceptance, memory-only dependencies; never full import.
+
+PYTHONPATH=.:tests python3 -B tests/numberpad_controlled_source_smoke.py
+
+Reads only numberpad.py through the existing bounded SHA-256 reader. No config,
+.env, live settings, services, devices, local upstream tree or candidate access.
+Executes ONLY nine extracted/rewritten definitions after AST structural checks.
+The resulting derivative is GPL-v2, NOT deployable and never written to disk.
+Recognizer/layout helper stand-ins below are NOT adoption of those source owners.
+"""
+
+import ast
+from dataclasses import replace
+from threading import Event
+from types import SimpleNamespace
+from unittest import mock
+
+from integrations.numberpad import controlled_source, prepare_driver as prep, source_transport
+from integrations.numberpad.controller import Controller, Outcome, State, TappingPolicy
+from integrations.numberpad.driver_adapter import Mode3DriverAdapter
+from test_numberpad_controlled_driver import ControlledDriverTests, Code, event
+
+
+class SlotArray(list):
+    """Enough numpy-like scalar slice assignment for source reset definitions."""
+
+    def __setitem__(self, index, value):
+        if isinstance(index, slice) and not isinstance(value, (tuple, list)):
+            value = [value] * len(self[index])
+        super().__setitem__(index, value)
+
+
+def dependencies(ns):
+    """Memory/fake recognizer dependencies for ONLY the selected listener path."""
+    ns.update(
+        time=lambda: 100.0, is_idled=False, key_pointer_button_is_touched=False,
+        unsupported_abs_mt_slot=False, support_for_maximum_abs_mt_slots=2,
+        press_key_when_is_done_untouch=0, multitouch=True,
+        is_key_pointer_button=lambda code: False,
+        get_touched_key=lambda: None,
+        is_pressed_touchpad_top_right_icon=lambda: True,
+        get_evdev_key_for_char=lambda name: Code(1, 69),
+        takes_numlock_longer_then_set_up_activation_time=lambda: True,
+        set_tracking_id=lambda value: None,
+        isEventList=lambda value: isinstance(value, list),
+        isEvent=lambda value: isinstance(value, Code),
+        EV_ABS=SimpleNamespace(ABS_MT_SLOT=Code(3, 47), ABS_MT_POSITION_X=Code(3, 53),
+                               ABS_MT_POSITION_Y=Code(3, 54), ABS_MT_TRACKING_ID=Code(3, 57)),
+        EV_MSC=SimpleNamespace(MSC_TIMESTAMP=Code(4, 5)),
+        EV_KEY=SimpleNamespace(**{name: Code(1, number) for name, number in (
+            ("BTN_LEFT", 272), ("BTN_TOOL_FINGER", 325), ("BTN_TOOL_DOUBLETAP", 333),
+            ("BTN_TOOL_TRIPLETAP", 334), ("BTN_TOOL_QUADTAP", 335), ("BTN_TOOL_QUINTTAP", 328))}),
+    )
+    for name in ("abs_mt_slot_x_init_values", "abs_mt_slot_x_values", "abs_mt_slot_x_previous_values",
+                 "abs_mt_slot_y_init_values", "abs_mt_slot_y_values", "abs_mt_slot_y_previous_values"):
+        ns[name] = SlotArray([0, 0])
+    ns["abs_mt_slot_numpad_key"] = SlotArray(ns["abs_mt_slot_numpad_key"])
+
+
+def main():
+    original = prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
+                                 controlled_source.SOURCE_SHA256)
+    artifact = controlled_source.rewrite_selected(original)
+    transport = source_transport.extract_transport(original)
+    tree = ast.parse(artifact.source_bytes)
+    expected = {"_send_transport", "enable_transport", "disable_transport",
+                *dict(controlled_source.SELECTED_SHAPES)}
+    assert len(tree.body) == 9 and {n.name for n in tree.body if isinstance(n, ast.FunctionDef)} == expected
+    assert all(type(n) is ast.FunctionDef and not n.decorator_list for n in tree.body)
+    assert not any(isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)) for n in ast.walk(tree))
+    assert not artifact.deployable
+
+    # Reuse ONLY the fake dependency builder, not synthetic pin patches or setUp.
+    harness = ControlledDriverTests()
+    harness.acceptance_artifact = artifact
+    harness.acceptance_transport = transport
+    try:
+        # These same behavioral cases run on independently authored source in the
+        # normal suite and on the EXACT rewritten listener here, with no pin mocks.
+        failures = []
+        regressions = (
+            "test_listener_numeric_repetition_down_up_does_not_inject_an_extra_release",
+            "test_listener_chord_fingerup_preserves_ownership_until_reverse_order_unpress",
+            "test_listener_cross_slot_reset_preserves_surviving_key_and_legitimate_unpress",
+            "test_listener_chord_partial_send_retains_actual_slot_and_all_potential_keys",
+            "test_listener_lost_slot_or_tracking_skips_legacy_body_before_next_syn",
+            "test_interrupted_dispatcher_condition_wait_closes_source_producers_and_retains_recovery",
+            "test_close_does_not_wait_for_a_blocked_producer_lock_and_can_finalize_later",
+            "test_close_does_not_abort_an_accepted_mode3_transition_mid_transport",
+            "test_producer_waiting_before_close_rechecks_admission_after_acquiring_lock",
+            "test_cross_slot_shared_chord_ownership_is_refused_before_io",
+            "test_reset_all_partial_release_preserves_every_slot_bookkeeping",
+            "test_wait_interruption_remains_primary_if_internal_gate_also_raises",
+        )
+        for name in regressions:
+            try:
+                getattr(harness, name)()
+            except Exception as error:
+                failures.append(f"{name}: {type(error).__name__}: {error}")
+        if failures:
+            raise AssertionError("exact rewritten-listener regressions:\n" + "\n".join(failures))
+        binding, ns, ui, bus, settings = harness.runtime(
+            enabled=False, artifact=artifact, transport_artifact=transport)
+        dependencies(ns)
+        done, results = Event(), []
+        def completed(result):
+            results.append(result)
+            done.set()
+        binding._discard_result = completed
+
+        def stream():
+            # current_slot=1 came from the explicit owner snapshot, never a default.
+            yield from [event(3, 57, 100), event(0, 0, 0),
+                        event(4, 5, 0), event(4, 5, 0), event(3, 57, -1)]
+            assert not results
+            yield event(0, 0, 0)
+            # No lock during iterator advancement: worker can refuse the partial
+            # binding while the coherent all-up baseline is still valid.
+            assert done.wait(1), "real dispatcher callback did not complete"
+
+        ns["d_t"] = SimpleNamespace(events=stream)
+        with mock.patch.object(binding, "submit", wraps=binding.submit) as submit:
+            ns["listen_touchpad_events"]()
+        assert submit.call_count == 1
+        assert submit.call_args.args[:3] == (True, binding.dispatcher.instance, 0)
+        assert len(results) == 1 and results[0].outcome is Outcome.REFUSED
+        assert results[0].snapshot.state is State.DISABLED
+        assert not ui.batches and not bus.values and not settings
+        assert binding.contacts.active_contacts is None  # Stream ended, not resync.
+
+        # Actual original single-key branch, rewritten uinput path, original
+        # release/reset definitions, all using the same real binding/ledger.
+        binding, ns, ui, bus, settings = harness.runtime(
+            enabled=True, artifact=artifact, transport_artifact=transport)
+        dependencies(ns)
+        ns["pressed_numpad_key"]()
+        assert binding.ledger.owned_keys == {79}
+        ns["unpressed_numpad_key"]()
+        assert not binding.ledger.owned_keys
+        assert ns["abs_mt_slot_numpad_key"][0] is None
+        assert ui.batches[:2] == [((1, 79, 1), (0, 0, 0)), ((1, 79, 0), (0, 0, 0))]
+        assert not bus.values and not settings
+        ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+        ns["pressed_numpad_key"]()
+        ui.fail = True
+        try:
+            ns["set_none_to_all_mt_slots"]()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("source reset swallowed failed owned release")
+        assert binding.ledger.owned_keys == {79}
+        assert ns["abs_mt_slot_numpad_key"][0] is not None
+
+        # Separately exercise the actual source transport and concrete XInput
+        # binding through MODE3. Only this test-owned observer claims readiness;
+        # the production runtime above has no switch to do so and remains refused.
+        binding, ns, ui, bus, settings = harness.runtime(
+            enabled=False, artifact=artifact, transport_artifact=transport)
+        def complete_test_observer():
+            return replace(binding.observe(), ownership_ready=True, mode3_profile_ready=True)
+        adapter = Mode3DriverAdapter(replace(binding.hooks(), observe=complete_test_observer),
+                                     mutation_lock=binding._lock)
+        controller = Controller(adapter, State.DISABLED, tapping_policy=TappingPolicy.DRIVER_MODE3)
+        assert controller.set_enabled(True, 0).outcome is Outcome.APPLIED_UNVERIFIED
+        assert ns["numlock"] is True and bus.values == [96, 1, 3]
+        assert settings[0][1:3] == ("set-prop", "17") and settings[0][-1] == "0"
+        assert bus.events.index(("xinput", "set-prop", "0")) < bus.events.index(("open", 1))
+        assert controller.set_enabled(False, 2).outcome is Outcome.APPLIED_UNVERIFIED
+        assert ns["numlock"] is False and bus.values == [96, 1, 3, 0]
+        assert settings[-2][-1] == "1"
+        assert bus.events.index(("exit", 4)) < bus.events.index(("xinput", "set-prop", "1"))
+    finally:
+        harness.doCleanups()
+    assert original == prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
+                                        controlled_source.SOURCE_SHA256)
+    print(f"PASS: {len(regressions)} exact rewritten-listener/ownership/shutdown regressions")
+    print("PASS: exact-source AST, listener/gesture/dispatcher refusal, key/release/reset and MODE3 hooks")
+    print(f"original_sha256={artifact.provenance.source_sha256}")
+    print(f"selected_sha256={artifact.sha256}")
+    print("GPL-v2 derivative stays in memory. NOT whole adoption; NOT deployable.")
+    print("No full-driver import/execution, settings/services/device operations or hardware validation.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

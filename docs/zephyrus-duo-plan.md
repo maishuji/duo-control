@@ -862,7 +862,12 @@ Implement in small, passing, separately reviewable steps:
    fake-tested, including no-mutation refusal versus existing uncertainty.
    The [integration workbench](numberpad-driver-integration.md) verifies exact
    GPL source provenance and privately prepares/tests a three-function transport
-   candidate without running the driver. Whole-driver adoption remains gated:
+   candidate without running the driver. The [selected source-adoption slice](numberpad-source-adoption.md)
+   now also rewrites real input/reset/listener definitions to use acknowledged
+   owned-key accounting and captured all-up gesture intents. Exact-source fake
+   regressions cover per-slot releases, contact loss and interrupted/bounded
+   close; public readiness remains deliberately refused. Whole-driver adoption
+   remains gated:
    mode-3 pointer behavior must be retained, gestures currently occur
    while contacts are down, and config/input-lifetime/shutdown paths must join
    the same ownership boundary. See the [precise compatibility gate](numberpad-driver-integration.md#compatibility-gate-found-before-whole-driver-adoption).

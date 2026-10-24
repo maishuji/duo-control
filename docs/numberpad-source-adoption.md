@@ -153,9 +153,93 @@ recognition. The installed gesture behavior has not been changed. Real snapshot
 acquisition and feeding the complete selected stream remain owner responsibilities;
 clearing recognizer slots is never a substitute.
 
+## Selected real-source binding
+
+`controlled_source.rewrite_selected(source_bytes)` verifies the pinned original
+and emits **nine definitions only**: the three transport functions plus the real
+press/release, slot-reset and selected touch-listener definitions. The returned
+`SelectedArtifact` is an in-memory GPLv2 derivative with `deployable=False`.
+There are no imports, whole-module initialization, installer or execution API.
+
+`controlled_driver.ControlledDriver` binds those definitions to the actual source
+memory interface, owner-supplied libevdev constructors/keymap, selected uinput
+lifetime, shared lock, key ledger, contact gate, concrete X11 mode-3 hooks and
+single-worker dispatcher. Construction does not read source/settings/devices.
+The owner supplies validated selection/capability/lifetime evidence; the binding
+does not discover a device or execute the original module to obtain its globals.
+
+The selected rewritten paths now:
+
+- Route actual `udev.send_events` sites through the ledger, preserving key/scan/
+  frame order. Potential presses are associated with the actual emitting slot
+  before I/O and retained on partial failure. Ambiguous shared-key ownership
+  across slots is refused, not advertised as supported multitouch behavior.
+- Release **only the ownership being forgotten** before a slot reset/changed
+  key. Same-key/chord reassignment keeps ownership for the original unpress path;
+  unrelated live slots are not released. Reset-all clears bookkeeping only after
+  all releases acknowledge.
+- Lock each selected event, not iterator advancement. Frame finalization still
+  runs through legacy `continue` paths. Physical knowledge loss gates numeric
+  processing immediately, including invalid non-SYN events, not one frame later.
+- Replace all four listener mode-gesture sites with captured explicit intents,
+  submitted once after all-up and outside the mutation lock. No later toggle
+  recomputation, retry, global NumLock synthesis or extra pointer grab is added.
+- Keep valid-baseline dirty frames distinct from lost streams. Stream termination
+  or loss requires explicit coherent owner resynchronization, including current
+  slot; ordinary events and recognizer resets cannot recover authority.
+- Gate selected producers immediately during shutdown, including interrupted
+  dispatcher waits. `close(timeout)` does not subsequently wait indefinitely for
+  the hardware lock: internal finalization uses nonblocking acquisition and
+  returns `False` if work/gates remain pending. Already accepted mode-3 work is
+  not aborted mid-hook. Repeated close can finish after progress; resources and
+  unresolved keys remain available for explicit owner recovery.
+
+### Deliberately refused owners
+
+This binding **does not assert whole-driver ownership or mode-3 readiness**.
+Public control commands therefore refuse without tapping or transport mutation.
+There is no production switch to set readiness `True`.
+
+Still missing are configuration reload/persistence, NumLock/touchpad pollers,
+idle/wake/brightness, layout listeners, whole-driver shutdown/hotplug and the
+remaining recognizer/helper/non-selected input producers. Selected branches that
+would call unadopted side-effect helpers explicitly refuse rather than invoking
+unchecked legacy code. The binding's selected shutdown gate is not adoption of
+the original whole-driver cleanup routine.
+
+Knowing system NumLock ON remains an activation prerequisite; the API does not
+turn it on. The complete source integration must establish that knowledge and
+lifecycle coherently rather than infer it from a saved flag. These restrictions
+mean this is a **real selected path, not a usable installed driver or GUI toggle**.
+
+### Exact-source acceptance
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_numberpad_controlled_driver.py'
+PYTHONPATH=.:tests python3 -B tests/numberpad_controlled_source_smoke.py
+```
+
+On 2026-10-24, 33 synthetic binding tests passed on Python 3.11 and 3.13. The
+optional check evaluated only the nine verified definitions with fake I²C,
+XInput, uinput and recognizer dependencies. It passed 12 exact-listener/ownership/
+shutdown regressions, plus AST, gesture/refusal and mode-3 ordering checks.
+
+Independent review first reproduced duplicate keyup, cross-slot release, stale
+contact knowledge and interrupted shutdown defects. Regression tests failed
+before the fixes; follow-up review found no unresolved concrete issues in these
+selected paths. The accepted-transition tests check completion through activation
+and disable/release while shutdown begins. The test-only complete observer used
+to exercise mode-3 transport/settings is explicitly not the production binding's
+readiness evidence.
+
+All **401 pure Python tests** passed. No whole driver, installed setting, service,
+physical input or hardware transition was exercised. Existing private candidate
+artifacts were not overwritten or upgraded by this work.
+
 ## Adoption boundary
 
-Extraction does not redirect the original driver's callers. Its legacy
+The standalone transport extraction does not redirect callers. The selected
+rewrite redirects only its returned definitions; the original installed driver's
 entrypoints, producers and lifecycle remain unchanged. A source owner must supply
 the reviewed dependencies under one controlled lifetime; importing the complete
 installed module to obtain its globals is not an acceptable setup step.

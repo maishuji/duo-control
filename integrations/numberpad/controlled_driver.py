@@ -1,0 +1,578 @@
+"""Opt-in, NONDEPLOYABLE binding for controlled_source's selected definitions.
+
+Construction does not read source/settings/devices or run XInput. Callers supply
+actual owner-verified selection metadata, the existing driver RLock, memory,
+uinput lifetime and libevdev constructors/codes. Never obtain that memory by
+importing/executing the original module. No global keyboard listener exists.
+
+This slice really binds selected sends, contacts, gestures, MODE3 hooks and
+bookkeeping. It NEVER asserts all-producer ownership/profile readiness: config,
+pollers, idle, lifecycle and other recognizer helpers are still unadopted. Public
+commands therefore refuse without transport/settings mutation. There is no
+readiness=True switch. Known-on system NumLock remains an activation prerequisite;
+this API never synthesizes it. No exclusive grab or pointer-profile change.
+
+The uinput contract is libevdev's synchronous send_events: return None only after
+all writes complete, raise on partial failure. A final SYN_REPORT is the flush;
+there is no invented asynchronous acknowledgment or physical delivery claim.
+"""
+
+from _thread import RLock
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Event
+
+from .controller import Controller, State, TappingPolicy
+from .dispatcher import Dispatcher
+from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
+from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
+from .owned_keys import MAX_BATCH_CHANGES, KeyChange, OwnedKeyLedger, OwnedKeysError
+from .x11_tapping import X11TappingAdapter
+
+
+class SliceRefused(RuntimeError):
+    """Selected source path is unavailable; never retry a possibly partial send."""
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Owner-verified selected device/capabilities and current-keymap NumLock codes.
+
+    This is input evidence, not discovery/authentication. slot_count must be the
+    real zero-based ABS_MT_SLOT maximum + 1, reports_touch the actual capability.
+    numlock_codes must include Linux KEY_NUMLOCK and every current mapped Num_Lock
+    code. XInput name/ID alone do not prove hardware identity or prevent ID reuse.
+    The owner retires this binding on hotplug or any selection/lifetime change.
+    """
+
+    xinput_id: int
+    name: str
+    lifetime: str
+    slot_count: int
+    reports_touch: bool
+    numlock_codes: frozenset[int]
+
+    def __post_init__(self):
+        if type(self.slot_count) is not int or not 1 <= self.slot_count <= 256:
+            raise ValueError("real zero-based slot metadata required")
+        if type(self.reports_touch) is not bool:
+            raise TypeError("actual BTN_TOUCH capability required")
+        if (type(self.numlock_codes) is not frozenset or 69 not in self.numlock_codes
+                or any(type(n) is not int or not 0 <= n <= 767 for n in self.numlock_codes)):
+            raise ValueError("explicit current Num_Lock codes including KEY_NUMLOCK required")
+
+
+def _normalized(event):
+    """libevdev InputEvent -> detached integers, not EventCode.__int__ guesses."""
+    event_type, code, value = event.type.value, event.code.value, event.value
+    if (any(type(n) is not int for n in (event_type, code, value))
+            or type(event.code.type.value) is not int or event.code.type.value != event_type
+            or not 0 <= event_type <= 31 or not 0 <= code <= 65535
+            or not -(1 << 31) <= value < (1 << 31)):
+        raise SliceRefused("invalid libevdev event envelope")
+    return event_type, code, value
+
+
+class _UinputSink:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def send(self, changes):
+        owner = self.owner
+        if owner._pending is not None:
+            events = owner._pending
+        else:
+            # Recovery/release comes from the ledger, never legacy slot arrays.
+            events = tuple(owner._input_event(owner._codes[c.code], c.value) for c in changes)
+            events += (owner._input_event(owner._syn, 0),)
+        result = owner._uinput.send_events(events)
+        if result is not None:
+            raise OwnedKeysError("uinput did not acknowledge synchronous completion")
+
+    def flush(self):
+        # send() already synchronously wrote the final SYN_REPORT. Any exception
+        # propagated before acknowledgment; do not issue another send/retry here.
+        return None
+
+
+class ControlledDriver:
+    """One selected source/input lifetime and real MODE3 command runtime.
+
+    Only selected definitions participate. Exposing dispatcher does not authorize
+    direct adapter/hook calls or concurrent legacy mode writers. hooks() is an
+    owner-only split interface for acceptance/composition, NOT a control API.
+    Snapshot clients use dispatcher.query(), which never waits for the driver
+    mutation lock or I/O. observe() is memory-only but serialized with mutations.
+    """
+
+    missing_owners = (
+        "config reload/persistence", "NumLock and touchpad pollers",
+        "idle/wake/brightness", "layout/keymap listeners", "shutdown/hotplug lifecycle",
+        "remaining recognizer helpers and non-selected uinput producers",
+    )
+
+    def __init__(self, memory, *, mutation_lock, selection: Selection, key_codes,
+                 syn_report, input_event, xinput_runner):
+        if not isinstance(mutation_lock, RLock):
+            raise TypeError("use the existing driver RLock")
+        if type(memory) is not dict or type(selection) is not Selection:
+            raise TypeError("explicit driver memory and owner-verified Selection required")
+        self._memory, self._lock, self.selection = memory, mutation_lock, selection
+        self._input_event, self._syn = input_event, syn_report
+        if not callable(input_event) or (syn_report.type.value, syn_report.value) != (0, 0):
+            raise ValueError("libevdev InputEvent and SYN_REPORT code required")
+        self._codes = self._validate_codes(key_codes)
+        self._uinput = memory["udev"]
+        if not callable(getattr(self._uinput, "send_events", None)):
+            raise TypeError("driver-owned synchronous uinput required")
+        self._pending = None
+        self._producer_closing = Event()
+        self._slot_keys = [set() for _ in range(selection.slot_count)]
+        self._closing = self._faulted = self._command_active = False
+        self._baseline = None
+        self._dirty = False
+        self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
+            slot_count=selection.slot_count, reports_touch=selection.reports_touch)
+        self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
+        self._tapping = X11TappingAdapter(selection.xinput_id, device_name=selection.name,
+                                         lifetime_id=selection.lifetime, runner=xinput_runner)
+        self.adapter = Mode3DriverAdapter(self.hooks(), mutation_lock=mutation_lock)
+        controller = Controller(self, self.observe().state, tapping_policy=TappingPolicy.DRIVER_MODE3)
+        self.dispatcher = Dispatcher(controller)
+
+    def _validate_codes(self, codes):
+        if type(codes) is not dict or not codes:
+            raise ValueError("explicit selected keymap codes required")
+        result = {}
+        for number, code in codes.items():
+            KeyChange(number, 1)
+            if (number in self.selection.numlock_codes
+                    or type(code.value) is not int or type(code.type.value) is not int
+                    or (code.type.value, code.value) != (1, number)):
+                raise ValueError("keymap must contain selected numeric keys, never NumLock")
+            result[number] = code
+        return result
+
+    def _identity_valid(self):
+        m = self._memory
+        return (m.get("_controlled_selection") is self.selection
+                and m.get("udev") is self._uinput
+                and type(m.get("enabled_touchpad_pointer")) is int
+                and m["enabled_touchpad_pointer"] == 3)
+
+    def _check_producer_admission(self):
+        if self._producer_closing.is_set():
+            raise SliceRefused("selected source producer admission is closing")
+
+    def _check_mutation(self):
+        self._check_producer_admission()
+        if (self._closing or self._faulted or self.ledger.faulted or self.ledger.closing
+                or not self._identity_valid() or self.adapter.uncertain or self.adapter.closing):
+            raise SliceRefused("selected source lifetime is closed, faulted or changed")
+
+    @contextmanager
+    def mutation(self, *, require_contacts=False):
+        """Gate before AND after acquiring the SAME owner lock, then mutate.
+
+        Contact-loss refusals occur before entering source code, without terminally
+        faulting a recoverable contact stream. Dirty but known frames remain usable.
+        In-flight I/O is not cancelled; later nested producer entries still gate.
+        """
+        self._check_producer_admission()
+        with self._lock:
+            self._check_mutation()
+            if require_contacts and (self.contacts.requires_resynchronization or self._baseline is None):
+                raise SliceRefused("numeric emission requires coherent contact resynchronization")
+            try:
+                yield
+            except BaseException:
+                self._faulted = True
+                self.contacts.invalidate()
+                self._baseline = None
+                raise
+
+    def observe(self):
+        """Read actual source mode/profile/lifetime and ledger/contact memory only.
+
+        Dirty frames retain a valid baseline count but input_ready=False; that is
+        a harmless admission refusal, not device loss. Lost/resync-required frames
+        expose unknown counts. No count, NumLock knowledge or conflict-free state
+        is invented from empty legacy coordinates or an empty key ledger.
+        """
+        with self._lock:
+            value = self._memory.get("numlock")
+            state = State.ENABLED if value is True else State.DISABLED if value is False else State.UNKNOWN
+            committed = self.contacts.active_contacts
+            # A producer stop is not an interruption of an already admitted
+            # transition. Internal gates cannot finalize until its lock is free.
+            input_ready = (self._identity_valid()
+                           and (not self._producer_closing.is_set() or self._command_active)
+                           and not self._closing and not self._faulted
+                           and not self.ledger.closing and not self.ledger.faulted
+                           and committed is not None)
+            return DriverObservation(state=state, ownership_ready=False,
+                mode3_profile_ready=False, input_ready=input_ready,
+                system_numlock=self._memory.get("_controlled_system_numlock"),
+                active_contacts=(None if self.contacts.requires_resynchronization else
+                                                 self._baseline if committed is None else committed),
+                owned_keys_down=len(self.ledger.owned_keys),
+                conflicting_keys_down=self._memory.get("_controlled_conflicting_keys_down"))
+
+    def hooks(self):
+        """Owner-only concrete split hooks, never legacy activate/local_numlock."""
+        return Mode3DriverHooks(observe=self.observe, enable_transport=self._enable,
+            disable_transport=self._disable, release_owned_keys=self._release,
+            commit_enabled=self._commit, set_tapping_enabled=self._set_tapping,
+            read_tapping_enabled=self._read_tapping)
+
+    def _check_hook(self):
+        if self._closing or self._faulted or self.ledger.faulted or not self._identity_valid():
+            raise SliceRefused("MODE3 hook lifetime is closed, faulted or changed")
+
+    def _enable(self):
+        with self._lock:
+            self._check_hook()
+            return self._memory["enable_transport"]()
+
+    def _disable(self):
+        with self._lock:
+            self._check_hook()
+            return self._memory["disable_transport"]()
+
+    def _release(self):
+        with self._lock:
+            self._check_hook()
+            self.ledger.release_owned_keys()
+            self._prune_slot_keys()
+
+    def _commit(self, enabled):
+        with self._lock:
+            self._check_hook()
+            if type(enabled) is not bool:
+                raise TypeError("enabled must be bool")
+            self._memory["numlock"] = enabled  # Memory only; never config_set.
+
+    def _set_tapping(self, enabled):
+        with self._lock:
+            self._check_hook()
+            return self._tapping.set_tapping_enabled(enabled)
+
+    def _read_tapping(self):
+        with self._lock:
+            self._check_hook()
+            return self._tapping.read_tapping_enabled()
+
+    def set_device_enabled(self, enabled):
+        """Dispatcher-owned backend; public readiness remains permanently refused."""
+        with self._lock:
+            self._command_active = True
+            try:
+                return self.adapter.set_device_enabled(enabled)
+            finally:
+                self._command_active = False
+
+    def _owns_lock(self) -> bool:
+        # CPython RLock exposes this owner check, but its type stub omits it.
+        return getattr(self._lock, "_is_owned")()  # noqa: B009
+
+    def submit(self, enabled, instance, generation, callback):
+        """Submit once outside the owner lock, with no refresh/retry or synthesis."""
+        if self._owns_lock():
+            raise SliceRefused("submit outside the driver mutation lock")
+        self._check_producer_admission()
+        return self.dispatcher.submit(enabled, instance, generation, callback)
+
+    def _prune_slot_keys(self):
+        # Explicit ledger recovery may acknowledge releases while this source
+        # lifetime remains closed/faulted. Never retire an unacknowledged key.
+        owned = self.ledger.owned_keys
+        for keys in self._slot_keys:
+            keys.intersection_update(owned)
+
+    @property
+    def slot_owned_keys(self):
+        """Snapshot potential ownership by actual selected emission slot.
+
+        Reflects acknowledged owner-only ledger recovery too. This is not inferred
+        from current layout assignments, legacy coordinates or physical input.
+        """
+        with self._lock:
+            owned = self.ledger.owned_keys
+            return tuple(frozenset(keys & owned) for keys in self._slot_keys)
+
+    def _slot(self, slot):
+        if (type(slot) is not int or not 0 <= slot < self.selection.slot_count
+                or slot >= len(self._memory["abs_mt_slot_numpad_key"])):
+            raise SliceRefused("actual selected emission/reset slot is invalid")
+        return slot
+
+    def send_events(self, events, slot):
+        """Selected udev.send_events replacement, preserving original event order.
+
+        Detach/validate the bounded batch before ledger admission. MSC_SCAN is
+        permitted metadata, not ownership; only mapped selected EV_KEY is emitted.
+        slot is captured from abs_mt_slot_value at the actual source send site.
+        Both ledgers retain every possible press on partial writes. Ambiguous
+        shared key ownership across slots is refused before any emission; this
+        slice does not claim a reference-counted shared-key multitouch policy.
+        """
+        with self.mutation(require_contacts=True):
+            slot = self._slot(slot)
+            if self._memory.get("numlock") is not True:
+                raise SliceRefused("numeric emission requires enabled bookkeeping")
+            if type(events) not in (list, tuple) or not 1 <= len(events) <= 4096:
+                raise SliceRefused("bounded concrete input batch required")
+            if self._pending is not None:
+                raise SliceRefused("reentrant selected send")
+            changes, detached = [], []
+            for e in events:
+                event_type, code, value = _normalized(e)
+                if event_type == 1:
+                    if code not in self._codes or code in self.selection.numlock_codes:
+                        raise SliceRefused("unmapped/NumLock key emission refused")
+                    changes.append(KeyChange(code, value))
+                    event_code = self._codes[code]
+                elif (event_type, code, value) == (0, 0, 0):
+                    event_code = self._syn
+                elif (event_type, code) == (4, 4) and 0 <= value <= 767:
+                    event_code = e.code  # Selected source MSC_SCAN, not a key.
+                else:
+                    raise SliceRefused("only selected EV_KEY, MSC_SCAN and SYN_REPORT allowed")
+                detached.append(self._input_event(event_code, value))
+            if len(changes) > MAX_BATCH_CHANGES or _normalized(detached[-1]) != (0, 0, 0):
+                raise SliceRefused("bounded key batch must finish with SYN_REPORT")
+            self._prune_slot_keys()
+            down = set(self._slot_keys[slot])
+            potential = set(down)
+            others = set().union(*(keys for index, keys in enumerate(self._slot_keys) if index != slot))
+            for change in changes:
+                if change.code in others:
+                    # No reference-counted/shared-key multitouch policy has been
+                    # adopted. Refuse BEFORE I/O, including foreign slot keyups.
+                    raise OwnedKeysError("ambiguous cross-slot key ownership is unsupported")
+                if change.value == 1:
+                    down.add(change.code)
+                    potential.add(change.code)
+                elif change.code not in down:
+                    raise OwnedKeysError("release/repeat requires ownership in the emitting slot")
+                elif change.value == 0:
+                    down.remove(change.code)
+            # Publish every possible press BEFORE the sink can write. Keep this
+            # conservative set on partial send/flush failure, just like the ledger.
+            self._slot_keys[slot] = potential
+            self._pending = tuple(detached)
+            try:
+                self.ledger.emit(tuple(changes))
+                self._slot_keys[slot] = down
+            finally:
+                self._pending = None
+
+    @staticmethod
+    def _layout_identity(value):
+        if value is None or type(value) is str:
+            return value
+        if type(value) in (list, tuple):
+            return tuple(ControlledDriver._layout_identity(item) for item in value)
+        event_type, code = value.type.value, value.value
+        if type(event_type) is not int or type(code) is not int or event_type != 1:
+            raise SliceRefused("unsupported selected key assignment")
+        return event_type, code
+
+    def assign_slot_key(self, value, slot):
+        """Release only the slot ownership actually forgotten, then assign once.
+
+        Same mapped key/chord reassignment on finger-up preserves its ownership for
+        the original unpressed_numpad_key call. Emission accounting, not the layout
+        label, determines which key codes must be released for real replacement.
+        """
+        with self.mutation():
+            slot = self._slot(slot)
+            fields = self._memory["abs_mt_slot_numpad_key"]
+            if value is None or self._layout_identity(fields[slot]) != self._layout_identity(value):
+                self._prune_slot_keys()
+                keys = frozenset(self._slot_keys[slot])
+                if keys:
+                    self.ledger.release_keys(keys)
+                    self._slot_keys[slot].clear()
+            fields[slot] = value
+
+    def release_all_slots(self):
+        """Acknowledge ALL owned releases before any reset-all bookkeeping changes."""
+        with self.mutation():
+            if self.ledger.owned_keys:
+                self.ledger.release_owned_keys()
+            self._prune_slot_keys()
+
+    def assign_all_slot_keys(self, value):
+        """Implement only the reviewed full slice reset, after complete release."""
+        with self.mutation():
+            if value is not None:
+                raise SliceRefused("only a full selected-slot clear is reviewed")
+            self.release_all_slots()
+            self._memory["abs_mt_slot_numpad_key"][:] = value
+
+    def capture_intent(self, enabled):
+        """Capture desired state/generation now; legacy gesture calls never toggle."""
+        with self.mutation():
+            snapshot = self.dispatcher.query()
+            if snapshot.busy:
+                return False
+            return self.contacts.arm(enabled, self.dispatcher.instance, snapshot.generation)
+
+    def _feed(self, normalized):
+        intent = self.contacts.feed(*normalized, instance=self.dispatcher.instance,
+            owned_keys_down=len(self.ledger.owned_keys),
+            conflicting_keys_down=self._memory.get("_controlled_conflicting_keys_down"))
+        committed = self.contacts.active_contacts
+        if self.contacts.requires_resynchronization:
+            # Semantic loss can occur on ABS_MT_SLOT/TRACKING_ID, not just SYN.
+            # Never run even one more legacy body using the old baseline.
+            self._baseline = None
+        elif normalized[0] == EV_SYN:
+            self._baseline = committed
+        self._dirty = normalized[0] != EV_SYN
+        return intent
+
+    @contextmanager
+    def event(self, event):
+        """Lock ONE event; finalize SYN even on continue; submit after unlocking."""
+        intent = None
+        with self.mutation():
+            normalized = _normalized(event)
+            report = normalized == (EV_SYN, SYN_REPORT, 0)
+            if not report:
+                self._feed(normalized)
+            if normalized[0] == EV_SYN and normalized[1] == SYN_DROPPED:
+                self._baseline = None
+            try:
+                # Lost data is never passed to legacy recognition or bookkeeping.
+                yield self._baseline is not None
+            finally:
+                if report:
+                    intent = self._feed(normalized)
+        if intent is not None:
+            self.submit(intent.enabled, intent.instance, intent.generation, self._discard_result)
+
+    @staticmethod
+    def _discard_result(result):
+        # Busy/stale/refused intent is consumed, never recomputed or retried.
+        return None
+
+    def stream(self, events):
+        """Iterate OUTSIDE RLock; any termination/loss needs owner resynchronization."""
+        self._check_producer_admission()
+        try:
+            for event in events:
+                self._check_producer_admission()
+                yield event
+        finally:
+            if not self._producer_closing.is_set():
+                with self._lock:
+                    if not self._producer_closing.is_set():
+                        self.contacts.invalidate()
+                        self._baseline = None
+                        self._dirty = False
+
+    def resynchronize(self, tracking_ids, *, current_slot, touch=None):
+        """Consume actual coherent owner ioctl metadata; no guessed slot/zero IDs.
+
+        Acquisition/drain/coherence is deliberately not implemented by this slice.
+        After SYN_DROPPED, discard the lost stream through its recovery boundary
+        BEFORE passing that snapshot here. Ordinary events cannot recover it.
+        """
+        self._check_producer_admission()
+        with self._lock:
+            self._check_mutation()
+            self._baseline = None
+            self.contacts.resynchronize(tracking_ids, current_slot=current_slot, touch=touch)
+            self._baseline = self.contacts.active_contacts
+            self._dirty = False
+
+    def replace_keymap(self, uinput, key_codes):
+        """Rebind selected input only after closed/empty old ledger and no command.
+
+        Does not close/destroy the old resource, quiesce unadopted producers, change
+        device selection or claim readiness. Owner must separately quiesce/join
+        all producers outside the RLock. New device lifetimes need a NEW runtime.
+        """
+        self._check_producer_admission()
+        with self._lock:
+            self._check_producer_admission()
+            if (self._closing or self._faulted or self._command_active
+                    or self.dispatcher.query().busy or self.adapter.uncertain or self.ledger.faulted
+                    or self.contacts.active_contacts != 0 or not self._identity_valid()):
+                raise SliceRefused("input replacement conflicts with lifecycle/command")
+            try:
+                self.ledger.check_retirement()
+            except OwnedKeysError as error:
+                raise SliceRefused(str(error)) from error
+            codes = self._validate_codes(key_codes)
+            if not callable(getattr(uinput, "send_events", None)):
+                raise TypeError("synchronous uinput required")
+            self._uinput, self._codes = uinput, codes
+            self._memory["udev"] = uinput
+            self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=self._lock)
+            self._slot_keys = [set() for _ in range(self.selection.slot_count)]
+            self.contacts.invalidate()
+            self._baseline = None
+
+    def refuse_path(self, name):
+        """Stop rather than execute an unadopted legacy side-effect branch."""
+        raise SliceRefused(f"unadopted source path: {name}")
+
+    def _finalize_close(self):
+        # Never turn a bounded dispatcher wait into an unbounded hardware-lock
+        # wait. The Event already refuses new producers while a holder progresses.
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._closing = True
+            self._baseline = None
+            failure = None
+            for gate in (self.adapter.close, self.contacts.close_admission, self.ledger.close_admission):
+                try:
+                    gate()
+                except BaseException as error:  # noqa: BLE001 -- Still attempt every closing gate.
+                    if failure is None:
+                        failure = error
+            if failure is not None:
+                raise failure
+            return True
+        finally:
+            self._lock.release()
+
+    def close(self, timeout=0.0):
+        """Immediately stop producers; bound worker wait; finalize without waiting.
+
+        The thread-safe producer Event is checked before and after each selected
+        producer lock acquisition. It does NOT abort accepted transition hooks or
+        cancel in-flight I/O. timeout bounds only the dispatcher wait;
+        internal gates are then attempted with NONBLOCKING lock acquisition. False
+        means worker completion and/or gate finalization is still pending; repeat
+        close after progress. No extra waiter thread, resource destruction, input
+        release or tapping cleanup. Explicit ledger release-only recovery remains
+        available after quiescence, including after interrupted/partial closure.
+        """
+        if self._owns_lock():
+            raise SliceRefused("close/join must occur outside driver mutation lock")
+        self._producer_closing.set()
+        primary = None
+        finalized = False
+        try:
+            stopped = self.dispatcher.close(timeout)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            try:
+                finalized = self._finalize_close()
+            except BaseException:
+                if primary is None:
+                    raise
+                # Preserve the original wait interruption even if another gate
+                # fails; _finalize_close still attempted every remaining gate.
+                try:
+                    primary.add_note("Internal close gate finalization also failed; retry close")
+                except BaseException:  # noqa: BLE001, S110 -- Never mask the primary interruption.
+                    pass
+        return stopped and finalized

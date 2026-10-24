@@ -289,6 +289,14 @@ writes, full driver adoption and hardware behavior remain untested by this step.
 
 ## Remaining in-driver integration boundary
 
+The [selected real-source binding](numberpad-source-adoption.md#selected-real-source-binding)
+now routes the extracted listener, press/release and reset definitions through
+contact/frame and owned-key accounting under the shared lock. These paths have
+exact-source fake acceptance, including per-slot release and interrupted close.
+The binding deliberately refuses public control readiness because the remaining
+owners below are not adopted. The installed source and private candidate are
+unchanged; this is not a complete profile or a deployment handoff.
+
 The static audit found that a GUI-side writer or API-only lock would not fix the
 existing driver's independent mutation paths:
 
@@ -345,7 +353,9 @@ before and after inspection:
    redesign records one gesture-local explicit desired-state intent/generation
    and submits it once after an authoritative all-contacts-up frame and resolved
    key releases. Busy/stale/refused outcomes discard the intent; there is no
-   automatic retry or dispatcher backlog.
+   automatic retry or dispatcher backlog. The selected source rewrite now
+   implements that release boundary with a real contact gate, but does not change
+   the installed gesture behavior or complete adoption of other producers.
 
 Saved-mode reload (1513, 1559–1560), uinput replacement (226–237, 417–421),
 swallowed release failures (1768–1790) and cleanup ordering (2521–2543) still
