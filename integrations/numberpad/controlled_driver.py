@@ -255,7 +255,8 @@ class ControlledDriver:
         finally:
             self._lock.release()
 
-    def make_observation_reader(self, read_system_numlock, read_touchpad):
+    def make_observation_reader(self, read_system_numlock, read_touchpad, *,
+                                conflict_devices, read_conflicts):
         """Bind injected providers to this driver's instance and selected devices.
 
         Constructing the adapter performs no reads. Providers must verify the
@@ -265,7 +266,8 @@ class ControlledDriver:
         return IdentityBoundObservationReader(
             (self.dispatcher.instance, self.selection.lifetime),
             self.selection.keyboard_device, self.selection.touchpad_device,
-            read_system_numlock, read_touchpad, clock=self._clock)
+            read_system_numlock, read_touchpad, clock=self._clock,
+            conflict_devices=conflict_devices, read_conflicts=read_conflicts)
 
     def start_observations(self):
         """Start the bound read-only producer once, without holding the driver lock.

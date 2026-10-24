@@ -6,8 +6,11 @@ import unittest
 
 from integrations.numberpad.linux_observation import (
     EVIOCGLED_REQUEST,
+    EVIOCGKEY_REQUEST,
     InputIdentityError,
+    LinuxKeyConflictReader,
     LinuxNumLockStatusProvider,
+    LinuxPhysicalKeyboardInventory,
     XInputTouchpadStatusProvider,
 )
 from integrations.numberpad.observation_policy import Reading
@@ -139,6 +142,66 @@ class LinuxNumLockStatusProviderTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(resolver.calls, [])
         self.assertEqual(closed, [])
+
+
+class LinuxPhysicalKeyboardTests(unittest.TestCase):
+    def test_inventory_includes_all_physical_key_devices_and_excludes_virtual(self):
+        second = DeviceIdentity("/dev/input/event10", "/sys/devices/usb/keyboard", "USB keyboard",
+                                3, 1, 2, 200, 13, 74)
+        entries = ("/sys/class/input/event9", "/sys/class/input/event10",
+                   "/sys/class/input/event11")
+        paths = {"event9": "/sys/devices/platform/keyboard",
+                 "event10": "/sys/devices/usb/keyboard",
+                 "event11": "/sys/devices/virtual/input/input42"}
+        bitmap = {"event9": "00000000 00000001", "event10": "00000001",
+                  "event11": "00000001"}
+        resolver = Resolver((KEYBOARD, second))
+        discovery = LinuxPhysicalKeyboardInventory(
+            resolver=resolver, list_events=lambda: entries,
+            realpath=lambda path: paths[path.split("/")[-2]],
+            read_text=lambda path: bitmap[path.parts[4]] if path.name == "key" else "",
+        )
+        self.assertEqual(discovery.discover(KEYBOARD), (KEYBOARD, second))
+        self.assertEqual(resolver.calls, [KEYBOARD.event_path, second.event_path])
+
+    def test_inventory_fails_closed_on_missing_selected_or_malformed_data(self):
+        discovery = LinuxPhysicalKeyboardInventory(
+            resolver=Resolver((KEYBOARD,)), list_events=lambda: ("/sys/class/input/event8",),
+            realpath=lambda path: "/sys/devices/virtual/input/input8",
+            read_text=lambda path: "00000001",
+        )
+        with self.assertRaises(InputIdentityError):
+            discovery.discover(KEYBOARD)
+        with self.assertRaises(InputIdentityError):
+            LinuxPhysicalKeyboardInventory(
+                resolver=Resolver((KEYBOARD,)), list_events=lambda: ("/sys/class/input/event9",),
+                realpath=lambda path: "/sys/devices/platform/keyboard",
+                read_text=lambda path: "garbage",
+            ).discover(KEYBOARD)
+
+    def test_key_conflict_reader_queries_every_identity_and_closes_every_fd(self):
+        second = DeviceIdentity("/dev/input/event10", "/sys/devices/usb/keyboard", "USB keyboard",
+                                3, 1, 2, 200, 13, 74)
+        resolver = Resolver((KEYBOARD, KEYBOARD, second, second))
+        closed, opened, calls = [], [], []
+        states = (bytes([0b00000101]) + bytes(95), bytes([0b00000010]) + bytes(95))
+        def ioctl(fd, request, buffer, mutate):
+            calls.append((fd, request, len(buffer), mutate))
+            buffer[:] = states[fd - 40]
+            return 96
+        reader = LinuxKeyConflictReader(
+            IDENTITY, (KEYBOARD, second), resolver=resolver, clock=lambda: 21,
+            open_device=lambda path, flags: opened.append((path, flags)) or 40 + len(opened) - 1,
+            stat_fd=lambda fd: SimpleNamespace(st_mode=stat.S_IFCHR | 0o600,
+                st_rdev=os.makedev(13, 73 if fd == 40 else 74)),
+            ioctl=ioctl, close_fd=closed.append,
+        )
+        evidence = reader(timeout=0.5)
+        self.assertEqual(evidence.keys_down, 3)
+        self.assertEqual(evidence.devices, (KEYBOARD, second))
+        self.assertTrue(all(call[1:] == (EVIOCGKEY_REQUEST, 96, True) for call in calls))
+        self.assertEqual(closed, [40, 41])
+        self.assertEqual(len(resolver.calls), 4)
 
 
 class XInputTouchpadStatusProviderTests(unittest.TestCase):

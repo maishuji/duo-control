@@ -10,7 +10,7 @@ from typing import Protocol
 
 from .observation_policy import Reading, _finite_time
 from .observation_producer import _wait_time
-from .observation_reader import SourceEvidence
+from .observation_reader import ConflictEvidence, SourceEvidence
 from .source_identity import DeviceIdentity
 from .x11_tapping import (
     XINPUT_QUERY_TIMEOUT_MAX,
@@ -24,6 +24,10 @@ _EVENT_PATH = re.compile(r"/dev/input/event(?:0|[1-9][0-9]*)")
 EVIOCGLED_REQUEST = (2 << 30) | (2 << 16) | (ord("E") << 8) | 0x19
 _LED_BUFFER_SIZE = 2
 _NUMLOCK_LED_BIT = 1 << 0
+_KEY_MAX = 0x2FF
+_KEY_BUFFER_SIZE = _KEY_MAX // 8 + 1
+# Linux EVIOCGKEY(KEY_MAX / 8 + 1): _IOC(_IOC_READ, 'E', 0x18, 96).
+EVIOCGKEY_REQUEST = (2 << 30) | (_KEY_BUFFER_SIZE << 16) | (ord("E") << 8) | 0x18
 
 
 class InputIdentityResolver(Protocol):
@@ -111,6 +115,135 @@ class LinuxInputIdentityResolver:
                                   sysfs_inode, major, minor)
         except (TypeError, ValueError) as error:
             raise InputIdentityError("resolved input identity is invalid") from error
+
+
+class LinuxPhysicalKeyboardInventory:
+    """Discover a stable set of physical EV_KEY devices; virtual nodes fail closed from selection.
+
+    The caller supplies the selected keyboard, which must be present. Discovery
+    is read-only and bounded to 128 event nodes. Any disappearing/malformed node
+    aborts the whole inventory rather than silently dropping a possible conflict.
+    """
+
+    def __init__(self, *, resolver: InputIdentityResolver,
+                 sysfs_class_input: str | os.PathLike[str] = "/sys/class/input",
+                 list_events: Callable | None = None, read_text: Callable = Path.read_text,
+                 realpath: Callable = os.path.realpath):
+        if not callable(getattr(resolver, "resolve", None)) or not callable(read_text) or not callable(realpath):
+            raise TypeError("resolver and filesystem readers required")
+        self._resolver = resolver
+        self._sysfs = Path(sysfs_class_input)
+        self._list = list_events or (lambda: tuple(self._sysfs.glob("event[0-9]*")))
+        self._read_text, self._realpath = read_text, realpath
+
+    @staticmethod
+    def _has_keys(bitmap):
+        words = bitmap.split()
+        if not words or len(words) > 24 or any(re.fullmatch(r"[0-9a-fA-F]{1,8}", w) is None for w in words):
+            raise InputIdentityError("malformed EV_KEY capability bitmap")
+        return any(int(word, 16) for word in words)
+
+    def discover(self, selected_keyboard: DeviceIdentity) -> tuple[DeviceIdentity, ...]:
+        if type(selected_keyboard) is not DeviceIdentity:
+            raise TypeError("selected keyboard identity required")
+        try:
+            entries = tuple(self._list())
+        except (OSError, TypeError) as error:
+            raise InputIdentityError("could not enumerate input devices") from error
+        if not entries or len(entries) > 128:
+            raise InputIdentityError("input inventory is empty or exceeds its bound")
+        identities = []
+        seen = set()
+        for entry in entries:
+            path = Path(entry)
+            name = path.name
+            if re.fullmatch(r"event(?:0|[1-9][0-9]*)", name) is None or name in seen:
+                raise InputIdentityError("malformed or duplicate event inventory entry")
+            seen.add(name)
+            try:
+                device_dir = path / "device"
+                sysfs_device = self._realpath(str(device_dir))
+                if type(sysfs_device) is not str or not sysfs_device.startswith("/sys/devices/"):
+                    raise InputIdentityError("input entry is outside /sys/devices")
+                capabilities = self._read_text(device_dir / "capabilities" / "key").strip()
+                has_keys = self._has_keys(capabilities)
+                if not has_keys:
+                    continue
+                # uinput/virtual and NumberPad nodes are output devices, not physical
+                # keyboards. The selected keyboard is never permitted to be filtered.
+                virtual = "/virtual/" in sysfs_device or "numberpad" in sysfs_device.lower()
+                if virtual:
+                    continue
+                identity = self._resolver.resolve(f"/dev/input/{name}")
+                identities.append(identity)
+            except InputIdentityError:
+                raise
+            except (OSError, TypeError, ValueError) as error:
+                raise InputIdentityError("incomplete or disappearing keyboard inventory") from error
+        result = tuple(sorted(
+                    identities,
+                    key=lambda item: int(item.event_path.removeprefix("/dev/input/event")),
+                ))
+        if selected_keyboard not in result:
+            raise InputIdentityError("selected keyboard missing from physical EV_KEY inventory")
+        if len(set(result)) != len(result):
+            raise InputIdentityError("duplicate physical keyboard identity")
+        return result
+
+
+class LinuxKeyConflictReader:
+    """Read and aggregate held keys across the exact physical keyboard inventory.
+
+    Uses one O_RDONLY|O_NONBLOCK EVIOCGKEY ioctl per device; no event stream is
+    consumed. Synchronous kernel ioctls cannot be forcibly cancelled; every fd is
+    closed in a finally block, while a blocked read remains pending on stop.
+    """
+
+    def __init__(self, identity, devices: tuple[DeviceIdentity, ...], *,
+                 resolver: InputIdentityResolver, clock: Callable[[], float],
+                 open_device: Callable = os.open, stat_fd: Callable = os.fstat,
+                 ioctl: Callable = fcntl.ioctl, close_fd: Callable = os.close):
+        if (type(identity) is not tuple or len(identity) != 2
+                or any(type(v) is not str or not v for v in identity)):
+            raise ValueError("explicit runtime instance/lifetime required")
+        if (type(devices) is not tuple or not devices
+                or any(type(d) is not DeviceIdentity for d in devices)
+                or len(set(devices)) != len(devices)):
+            raise ValueError("nonempty exact unique keyboard inventory required")
+        if not all(callable(fn) for fn in (
+                getattr(resolver, "resolve", None), clock, open_device, stat_fd, ioctl, close_fd)):
+            raise TypeError("resolver, clock and input operations required")
+        self._identity, self._devices, self._resolver, self._clock = identity, devices, resolver, clock
+        self._open, self._stat_fd, self._ioctl, self._close = open_device, stat_fd, ioctl, close_fd
+
+    def __call__(self, *, timeout):
+        timeout = _wait_time(timeout, positive=True)
+        if timeout > XINPUT_QUERY_TIMEOUT_MAX:
+            raise ValueError("timeout exceeds the bounded input-query limit")
+        total = 0
+        for device in self._devices:
+            if self._resolver.resolve(device.event_path) != device:
+                raise InputIdentityError("keyboard changed before key-state query")
+            fd = self._open(device.event_path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            try:
+                opened = self._stat_fd(fd)
+                actual_dev = (os.major(opened.st_rdev), os.minor(opened.st_rdev))
+                expected_dev = (device.device_major, device.device_minor)
+                if not stat.S_ISCHR(opened.st_mode) or actual_dev != expected_dev:
+                    raise InputIdentityError("opened keyboard differs from inventory dev_t")
+                state = bytearray(_KEY_BUFFER_SIZE)
+                result = self._ioctl(fd, EVIOCGKEY_REQUEST, state, True)
+                if type(result) is not int or result != _KEY_BUFFER_SIZE:
+                    raise OSError("EVIOCGKEY returned an unexpected byte count")
+                if self._resolver.resolve(device.event_path) != device:
+                    raise InputIdentityError("keyboard changed during key-state query")
+                total += sum(byte.bit_count() for byte in state)
+            finally:
+                self._close(fd)
+        captured_at = self._clock()
+        if not _finite_time(captured_at):
+            raise ValueError("invalid trusted monotonic clock")
+        return ConflictEvidence(*self._identity, self._devices, total, captured_at)
 
 
 class LinuxNumLockStatusProvider:
