@@ -6,30 +6,48 @@ from integrations.numberpad.observation_reader import (
     IdentityBoundObservationReader,
     SourceEvidence,
 )
+from integrations.numberpad.source_identity import DeviceIdentity
+
+
+def device(event_number, sysfs_suffix, vendor):
+    return DeviceIdentity(
+        event_path=f"/dev/input/event{event_number}",
+        sysfs_path=f"/sys/devices/platform/test/{sysfs_suffix}",
+        name=f"test input {sysfs_suffix}",
+        bustype=3,
+        vendor=vendor,
+        product=0x31F7,
+    )
 
 
 class IdentityBoundObservationReaderTests(unittest.TestCase):
     identity = ("driver-instance", "selected-lifetime")
+    keyboard = device(2, "keyboard", 0x0B05)
+    touchpad = device(3, "touchpad", 0x04F3)
 
-    def evidence(self, reading, captured_at=10, identity=None):
+    def evidence(self, reading, captured_at=10, identity=None, source=None):
         source_identity = identity or self.identity
-        return SourceEvidence(source_identity[0], source_identity[1], reading, captured_at)
+        return SourceEvidence(source_identity[0], source_identity[1],
+                              source or self.keyboard, reading, captured_at)
+
+    def reader(self, read_numlock, read_touchpad, *, clock=lambda: 11):
+        return IdentityBoundObservationReader(
+            self.identity, self.keyboard, self.touchpad,
+            read_numlock, read_touchpad, clock=clock,
+        )
 
     def test_returns_only_evidence_bound_to_expected_identity(self):
-        reader = IdentityBoundObservationReader(
-            self.identity,
+        reader = self.reader(
             lambda timeout: self.evidence(Reading.ON, 9),
-            lambda timeout: self.evidence(Reading.OFF, 10),
-            clock=lambda: 11,
+            lambda timeout: self.evidence(Reading.OFF, 10, source=self.touchpad),
         )
 
         self.assertEqual(reader(timeout=0.25), SourceReadings(Reading.ON, Reading.OFF, 9))
 
     def test_mixed_evidence_timestamps_keep_oldest_timestamp(self):
-        reader = IdentityBoundObservationReader(
-            self.identity,
+        reader = self.reader(
             lambda timeout: self.evidence(Reading.ON, 12),
-            lambda timeout: self.evidence(Reading.ON, 11),
+            lambda timeout: self.evidence(Reading.ON, 11, source=self.touchpad),
             clock=lambda: 13,
         )
 
@@ -37,59 +55,56 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
 
     def test_different_source_lifetime_is_error_not_off(self):
         wrong = (self.identity[0], "replacement-lifetime")
-        reader = IdentityBoundObservationReader(
-            self.identity,
+        reader = self.reader(
             lambda timeout: self.evidence(Reading.OFF, identity=wrong),
-            lambda timeout: self.evidence(Reading.ON),
-            clock=lambda: 11,
+            lambda timeout: self.evidence(Reading.ON, source=self.touchpad),
         )
 
         result = reader(timeout=0.25)
         self.assertIs(result.system_numlock, Reading.ERROR)
         self.assertIs(result.touchpad_enabled, Reading.ON)
 
+    def test_correct_driver_lifetime_but_wrong_physical_device_is_error(self):
+        reader = self.reader(
+            lambda timeout: self.evidence(Reading.ON),
+            lambda timeout: self.evidence(Reading.OFF, source=self.keyboard),
+        )
+
+        result = reader(timeout=0.25)
+        self.assertIs(result.system_numlock, Reading.ON)
+        self.assertIs(result.touchpad_enabled, Reading.ERROR)
+
     def test_source_failure_is_isolated_as_error(self):
         def fail(timeout):
             raise OSError("read denied")
 
-        reader = IdentityBoundObservationReader(
-            self.identity,
-            fail,
-            lambda timeout: self.evidence(Reading.OFF),
-            clock=lambda: 11,
-        )
+        reader = self.reader(fail,
+            lambda timeout: self.evidence(Reading.OFF, source=self.touchpad))
 
         result = reader(timeout=0.25)
         self.assertIs(result.system_numlock, Reading.ERROR)
         self.assertIs(result.touchpad_enabled, Reading.OFF)
 
     def test_unknown_remains_unknown(self):
-        reader = IdentityBoundObservationReader(
-            self.identity,
+        reader = self.reader(
             lambda timeout: self.evidence(Reading.UNKNOWN),
-            lambda timeout: self.evidence(Reading.ON),
-            clock=lambda: 11,
+            lambda timeout: self.evidence(Reading.ON, source=self.touchpad),
         )
 
         self.assertIs(reader(timeout=0.25).system_numlock, Reading.UNKNOWN)
 
     def test_malformed_result_is_error_not_off(self):
-        reader = IdentityBoundObservationReader(
-            self.identity,
-            lambda timeout: False,
-            lambda timeout: self.evidence(Reading.ON),
-            clock=lambda: 11,
-        )
+        reader = self.reader(lambda timeout: False,
+            lambda timeout: self.evidence(Reading.ON, source=self.touchpad))
 
         self.assertIs(reader(timeout=0.25).system_numlock, Reading.ERROR)
 
     def test_both_sources_receive_the_bound_timeout(self):
         calls = []
-        reader = IdentityBoundObservationReader(
-            self.identity,
+        reader = self.reader(
             lambda timeout: (calls.append(("numlock", timeout)), self.evidence(Reading.ON))[1],
-            lambda timeout: (calls.append(("touchpad", timeout)), self.evidence(Reading.ON))[1],
-            clock=lambda: 11,
+            lambda timeout: (calls.append(("touchpad", timeout)),
+                             self.evidence(Reading.ON, source=self.touchpad))[1],
         )
 
         reader(timeout=0.25)
@@ -97,11 +112,12 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
 
     def test_bad_identity_and_timeout_are_rejected_at_construction_or_call(self):
         with self.assertRaises(ValueError):
-            IdentityBoundObservationReader(("", "life"), lambda *_: None, lambda *_: None,
-                                           clock=lambda: 1)
-        reader = IdentityBoundObservationReader(
-            self.identity, lambda timeout: None, lambda timeout: None, clock=lambda: 11
-        )
+            IdentityBoundObservationReader(("", "life"), self.keyboard, self.touchpad,
+                                           lambda *_: None, lambda *_: None, clock=lambda: 1)
+        with self.assertRaises(ValueError):
+            DeviceIdentity("/dev/input/event0", "/sys/devices/../devices/other",
+                           "bad", 3, 1, 1)
+        reader = self.reader(lambda timeout: None, lambda timeout: None)
         with self.assertRaises(ValueError):
             reader(timeout=0)
 

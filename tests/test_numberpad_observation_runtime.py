@@ -11,6 +11,7 @@ from integrations.numberpad.configuration import DriverConfiguration
 from integrations.numberpad.controller import State
 from integrations.numberpad.observation_policy import Action, Reading
 from integrations.numberpad.observation_producer import SourceReadings, TickResult
+from integrations.numberpad.observation_reader import SourceEvidence
 
 
 class ObservationRuntimeTests(unittest.TestCase):
@@ -101,6 +102,22 @@ class ObservationRuntimeTests(unittest.TestCase):
             self.assertEqual(producer.metrics.ticks_consumed, 0)
         finally:
             release.set()
+
+    def test_owner_reader_factory_binds_both_selected_device_identities(self):
+        b, _, _, _, _, _ = self.bound()
+        calls = []
+        def evidence(device, reading):
+            return SourceEvidence(b.dispatcher.instance, b.selection.lifetime,
+                                 device, reading, 100)
+        reader = b.make_observation_reader(
+            lambda timeout: (calls.append(("keyboard", timeout)),
+                             evidence(b.selection.keyboard_device, Reading.ON))[1],
+            lambda timeout: (calls.append(("touchpad", timeout)),
+                             evidence(b.selection.touchpad_device, Reading.OFF))[1],
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(reader(timeout=0.25), SourceReadings(Reading.ON, Reading.OFF, 100))
+        self.assertEqual(calls, [("keyboard", 0.25), ("touchpad", 0.25)])
 
     def test_policy_mode_request_stays_refused_until_whole_source_ready(self):
         b, ns, ui, bus, settings, producer = self.bound()

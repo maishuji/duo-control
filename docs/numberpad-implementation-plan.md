@@ -207,17 +207,17 @@ not reasons to stop safe implementation and fake-backed tests earlier in the pla
 
 Implemented slices: immutable parsing and quiescent runtime reload; detached
 policy and stoppable scheduling; selected-owner observation consumption with
-atomic command-reservation revalidation; nine pinned numeric movement/lookup
-helpers and an actual fake-backed X/Y listener path, plus an identity-tagged
-observation composition boundary (not concrete OS providers). The current pure
-suite has 577 passing tests on Python 3.11 and 3.13, including eight new reader
-contract tests. See the
+atomic command-reservation revalidation; required selected keyboard/touchpad
+identity metadata and a reader factory that checks each evidence source; nine
+pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
+current pure suite has 580 passing tests on Python 3.11 and 3.13. The metadata is
+not startup discovery, live hotplug validation or concrete OS providers. See the
 [source-adoption evidence](numberpad-source-adoption.md) for exact limits.
 
-Next: implement concrete read-only providers only after supplying verified
-keyboard-event and touchpad sysfs/XInput identity lifetimes; then replace/exclude
-legacy configuration and polling owners. Complete remaining recognizer/layout
-adoption,
+Next: build safe startup discovery/revalidation for the required keyboard event
+and touchpad event/sysfs/XInput identities, then implement bounded read-only
+providers against those verified records and replace/exclude legacy pollers.
+Complete remaining recognizer/layout adoption,
 bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually

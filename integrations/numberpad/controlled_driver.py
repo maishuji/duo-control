@@ -34,7 +34,9 @@ from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHo
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
 from .observation_policy import _finite_time
 from .observation_producer import ObservationProducer
+from .observation_reader import IdentityBoundObservationReader
 from .observation_runtime import SelectedObservationOwner
+from .source_identity import DeviceIdentity
 from .owned_keys import MAX_BATCH_CHANGES, KeyChange, OwnedKeyLedger, OwnedKeysError
 from .x11_tapping import X11TappingAdapter
 
@@ -106,8 +108,10 @@ class Selection:
     This is input evidence, not discovery/authentication. slot_count must be the
     real zero-based ABS_MT_SLOT maximum + 1, reports_touch the actual capability.
     numlock_codes must include Linux KEY_NUMLOCK and every current mapped Num_Lock
-    code. XInput name/ID alone do not prove hardware identity or prevent ID reuse.
-    The owner retires this binding on hotplug or any selection/lifetime change.
+    code. DeviceIdentity records the selected keyboard/touchpad event node and
+    canonical sysfs parent; xinput_device_node must match the touchpad event node.
+    These values are evidence, not authentication: the owner must revalidate them
+    and retire this binding on hotplug or any selection/lifetime change.
     """
 
     xinput_id: int
@@ -116,12 +120,23 @@ class Selection:
     slot_count: int
     reports_touch: bool
     numlock_codes: frozenset[int]
+    keyboard_device: DeviceIdentity
+    touchpad_device: DeviceIdentity
+    xinput_device_node: str
 
     def __post_init__(self):
         if type(self.slot_count) is not int or not 1 <= self.slot_count <= 256:
             raise ValueError("real zero-based slot metadata required")
         if type(self.reports_touch) is not bool:
             raise TypeError("actual BTN_TOUCH capability required")
+        if (type(self.keyboard_device) is not DeviceIdentity
+                or type(self.touchpad_device) is not DeviceIdentity):
+            raise TypeError("verified keyboard and touchpad device identities required")
+        if (type(self.xinput_device_node) is not str
+                or self.xinput_device_node != self.touchpad_device.event_path):
+            raise ValueError("XInput Device Node must match the selected touchpad event node")
+        if self.keyboard_device == self.touchpad_device:
+            raise ValueError("keyboard and touchpad must be distinct physical devices")
         if (type(self.numlock_codes) is not frozenset or 69 not in self.numlock_codes
                 or any(type(n) is not int or not 0 <= n <= 767 for n in self.numlock_codes)):
             raise ValueError("explicit current Num_Lock codes including KEY_NUMLOCK required")
@@ -239,6 +254,18 @@ class ControlledDriver:
             return producer
         finally:
             self._lock.release()
+
+    def make_observation_reader(self, read_system_numlock, read_touchpad):
+        """Bind injected providers to this driver's instance and selected devices.
+
+        Constructing the adapter performs no reads. Providers must verify the
+        actual kernel identity on every bounded read and return SourceEvidence;
+        the composition boundary rejects stale instance/lifetime/device evidence.
+        """
+        return IdentityBoundObservationReader(
+            (self.dispatcher.instance, self.selection.lifetime),
+            self.selection.keyboard_device, self.selection.touchpad_device,
+            read_system_numlock, read_touchpad, clock=self._clock)
 
     def start_observations(self):
         """Start the bound read-only producer once, without holding the driver lock.

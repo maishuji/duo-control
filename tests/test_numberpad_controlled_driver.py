@@ -14,6 +14,7 @@ from integrations.numberpad.controlled_driver import ControlledDriver, Selection
 from integrations.numberpad import prepare_driver as prep, source_transport as transport
 from integrations.numberpad.controller import Controller, Outcome, State, TappingPolicy
 from integrations.numberpad.driver_adapter import Mode3DriverAdapter
+from integrations.numberpad.source_identity import DeviceIdentity
 from integrations.numberpad.owned_keys import OwnedKeysError
 import numberpad_source_transport_smoke as transport_smoke
 from test_numberpad_source_transport import SYNTHETIC as TRANSPORT, fixture_shapes
@@ -259,8 +260,14 @@ class ControlledDriverTests(unittest.TestCase):
         ns["__builtins__"].update({"OSError": OSError, "range": range,
                                    "reversed": reversed, "max": max, "IndexError": IndexError})
         uinput = Uinput()
+        keyboard = DeviceIdentity("/dev/input/event2", "/sys/devices/platform/keyboard",
+                                  "Selected keyboard", 3, 0x0B05, 0x1234)
+        touchpad = DeviceIdentity("/dev/input/event3", "/sys/devices/platform/touchpad",
+                                  "Selected touchpad", 3, 0x04F3, 0x31F7)
         selection = Selection(xinput_id=17, name="Selected touchpad", lifetime="owner-life",
-                              slot_count=2, reports_touch=False, numlock_codes=frozenset({69, 77}))
+                              slot_count=2, reports_touch=False, numlock_codes=frozenset({69, 77}),
+                              keyboard_device=keyboard, touchpad_device=touchpad,
+                              xinput_device_node=touchpad.event_path)
         key, syn = Code(1, 79), Code(0, 0)
         commands = []
         tapping = [True]
@@ -1211,6 +1218,11 @@ class ControlledDriverTests(unittest.TestCase):
         ns.pop("_controlled_system_numlock")
         self.assertIsNone(b.observe().conflicting_keys_down)
         self.assertIsNone(b.observe().system_numlock)
+
+    def test_selection_requires_xinput_node_to_match_physical_touchpad(self):
+        b, _, _, _, _ = self.runtime()
+        with self.assertRaisesRegex(ValueError, "XInput Device Node"):
+            replace(b.selection, xinput_device_node="/dev/input/event99")
 
     def test_selection_lifetime_or_pointer_profile_drift_gates_selected_mutators(self):
         for field, value in (("_controlled_selection", object()), ("enabled_touchpad_pointer", 1),

@@ -374,21 +374,21 @@ replace legacy poller bodies or establish production readiness**.
 
 ## Identity-bound observation composition
 
-`observation_reader.IdentityBoundObservationReader` is a typed composition seam
-for the two provider callbacks. Each callback receives the producer's bounded
-timeout and must perform a read-only, device-specific read that verifies and
-returns the actual `(instance, selected lifetime)` with its evidence timestamp.
-Evidence from a different identity, malformed results and provider exceptions
-become `ERROR` for that input only; `UNKNOWN` remains `UNKNOWN`, and the oldest
-source timestamp is retained for freshness. The callbacks run synchronously and
-outside the driver's mutation lock; Python cannot forcibly cancel a noncompliant
-provider.
+`Selection` now requires typed keyboard/touchpad `DeviceIdentity` records (event
+node, canonical sysfs parent, kernel name, bus/vendor/product) and an XInput device
+node matching the selected touchpad event node. `ControlledDriver.make_observation_reader()`
+binds the reader to those two devices plus the driver's runtime instance/lifetime.
+Each callback receives the producer timeout and must revalidate live device identity
+on every read. A wrong physical device, changed runtime identity, malformed result
+or provider exception becomes `ERROR` for that source; `UNKNOWN` remains distinct
+from OFF. The oldest source timestamp is retained.
 
-This is **not an OS provider**: it does not discover devices, inspect kernel or
-XInput state, or prove that a callback's claimed identity is truthful. Concrete
-providers still need a reviewed source API, bounded I/O, and replacement/hotplug
-identity validation. No legacy poller is redirected or excluded by this adapter;
-whole-driver readiness remains false.
+The metadata fields are required evidence, **not authenticated discovery**. This
+remains a composition contract, not an OS provider: it does not resolve event nodes,
+verify that the XInput node maps to the supplied sysfs parent, or read either
+status. Callbacks are synchronous outside the mutation lock and cannot be forcibly
+cancelled. No legacy poller is redirected or excluded; whole-driver readiness
+remains false.
 
 ### Pinned-source reader audit — 2026-10-25
 
@@ -403,14 +403,14 @@ that LED in `/proc/bus/input/devices`. Touchpad polling calls
 pollers run on separate loops, and inactivity uses wall-clock `time()` in the
 legacy path.
 
-This identifies source behaviors but does not justify copying them as providers:
-the selected `Selection` carries neither an actual keyboard event-node identity
-nor a verified relationship between the touchpad's XInput ID and physical sysfs
-lifetime. An event number or XInput name alone can be reused or ambiguous. The
-replacement still needs a read-only identity source for both devices, bounded
-status queries with fail-closed error semantics, and explicit exclusion of the
-legacy pollers before activation. No device node was opened and no command altered
-settings or hardware during this audit.
+This identifies source behaviors but does not justify copying them as providers.
+At audit time, `Selection` carried neither keyboard event identity nor a verified
+touchpad XInput-to-sysfs relationship; this step adds required identity fields and
+refuses the XInput/event-node mismatch, but does not discover or authenticate those
+values. An event number or XInput name alone can be reused or ambiguous. Concrete
+read-only status queries, live replacement/hotplug revalidation and explicit
+exclusion of legacy pollers remain required. No device node was opened and no
+command altered settings or hardware during this audit.
 
 ## Observation consumption in the selected owner
 
