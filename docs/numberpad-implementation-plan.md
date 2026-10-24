@@ -210,18 +210,17 @@ policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; required selected keyboard/touchpad
 identity metadata and a reader factory that checks each evidence source; nine
 pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
-current pure suite has 593 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
-resolves event/sysfs/dev_t identities read-only, and `XInputTouchpadStatusProvider`
-checks the live Device Node/product/enabled state against those identities. The
-Both providers were exercised read-only on the GX650RX: touchpad event8 reported
-ON and keyboard event9's NumLock LED reported OFF. The NumLock provider issues
-EVIOCGLED without consuming input events. Hotplug lifetime tracking and legacy
-poller exclusion are not implemented.
+current pure suite has 598 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
+resolves event/sysfs/dev_t identities read-only, and the XInput/NumLock providers
+check current status against those identities. Both providers were exercised
+read-only on the GX650RX: touchpad event8 reported ON and keyboard event9's NumLock
+LED reported OFF. EVIOCGLED does not consume input events. Hotplug lifetime tracking
+and legacy poller exclusion are not implemented.
 
 Next: add udev/hotplug lifetime retirement and gate or replace the legacy pollers
-before enabling this producer in a complete runtime.
-Complete remaining recognizer/layout adoption,
-bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
+before enabling this producer in a complete runtime. Then complete remaining
+recognizer/layout adoption, bootstrap/recovery and resource shutdown before
+exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually
 green helpers.
