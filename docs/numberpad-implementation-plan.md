@@ -210,14 +210,14 @@ policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; required selected keyboard/touchpad
 identity metadata and a reader factory that checks each evidence source; nine
 pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
-current pure suite has 585 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
-now resolves event/sysfs/dev_t identities read-only and was exercised on the GX650RX
-for the touchpad (`event8`) and touchpad keyboard (`event9`). The metadata is not a
-hotplug lifetime monitor or a NumLock/touchpad state provider.
+current pure suite has 593 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
+resolves event/sysfs/dev_t identities read-only, and `XInputTouchpadStatusProvider`
+checks the live Device Node/product/enabled state against those identities. The
+provider was exercised read-only on the GX650RX; the NumLock reader and hotplug
+lifetime monitor are not implemented.
 
-Next: verify XInput's selected Device Node/product identity in code, then implement
-bounded read-only NumLock/touchpad providers against the resolved identities and
-replace/exclude legacy pollers.
+Next: add the read-only NumLock LED provider, then hotplug/lifetime admission and
+exclusion/replacement of legacy pollers.
 Complete remaining recognizer/layout adoption,
 bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The

@@ -21,6 +21,7 @@ preserve-only DriverAdapter's hooks. No exclusive pointer mode is implemented.
 """
 
 
+import math
 import os
 import re
 import selectors
@@ -33,9 +34,12 @@ from typing import BinaryIO, Protocol, cast
 _XINPUT = "/usr/bin/xinput"
 _PROPERTY = "libinput Tapping Enabled"
 _TIMEOUT = 2.0
+XINPUT_QUERY_TIMEOUT_MAX = _TIMEOUT
 _MAX_OUTPUT_BYTES = 65536
 _CLEANUP_TIMEOUT = 1.0
 _PROPERTY_LINE = re.compile(r"[ \t]+(.+?) \(([0-9]+)\):[ \t]*(.*?)[ \t]*")
+_EVENT_NODE = re.compile(r'"(/dev/input/event(?:0|[1-9][0-9]*))"')
+_PRODUCT_ID = re.compile(r"([0-9]+),[ \t]*([0-9]+)")
 
 
 class TappingError(RuntimeError):
@@ -145,7 +149,18 @@ def _run_xinput(
     )
 
 
-def _parse_tapping(output: bytes, device_name: str) -> bool:
+@dataclass(frozen=True, slots=True)
+class XInputDeviceSnapshot:
+    """Strict read-only XInput identity and Device Enabled property snapshot."""
+
+    name: str
+    event_path: str
+    vendor: int
+    product: int
+    enabled: bool
+
+
+def _xinput_properties(output: bytes, device_name: str):
     try:
         text = output.decode("utf-8", errors="strict")
     except UnicodeDecodeError as error:
@@ -155,7 +170,7 @@ def _parse_tapping(output: bytes, device_name: str) -> bool:
     lines = text.split("\n")
     if lines[0] != f"Device '{device_name}':":
         raise TappingError("xinput device header does not match the driver-selected name")
-    found = None
+    properties = {}
     for line in lines[1:]:
         if not line:
             continue
@@ -163,15 +178,44 @@ def _parse_tapping(output: bytes, device_name: str) -> bool:
         if match is None:
             raise TappingError("Malformed xinput property inventory")
         name, _atom_id, value = match.groups()
-        if name == _PROPERTY:
-            if found is not None:
-                raise TappingError("Duplicate libinput Tapping Enabled property")
-            if value not in ("0", "1"):
-                raise TappingError("libinput Tapping Enabled must be exactly 0 or 1")
-            found = value == "1"
-    if found is None:
-        raise TappingError("Missing libinput Tapping Enabled property (Default is not current)")
-    return found
+        properties.setdefault(name, []).append(value)
+    return properties
+
+
+def _single_property(properties, name):
+    values = properties.get(name, ())
+    if not values:
+        raise TappingError(f"Missing {name} property")
+    if len(values) != 1:
+        raise TappingError(f"Duplicate {name} property")
+    return values[0]
+
+
+def _parse_tapping(output: bytes, device_name: str) -> bool:
+    found = _single_property(_xinput_properties(output, device_name), _PROPERTY)
+    if found not in ("0", "1"):
+        raise TappingError("libinput Tapping Enabled must be exactly 0 or 1")
+    return found == "1"
+
+
+def _parse_device_snapshot(output: bytes, device_name: str) -> XInputDeviceSnapshot:
+    properties = _xinput_properties(output, device_name)
+    enabled = _single_property(properties, "Device Enabled")
+    if enabled not in ("0", "1"):
+        raise TappingError("Device Enabled must be exactly 0 or 1")
+    node = _single_property(properties, "Device Node")
+    node_match = _EVENT_NODE.fullmatch(node)
+    if node_match is None:
+        raise TappingError("Device Node must be a canonical /dev/input/eventN path")
+    product = _single_property(properties, "Device Product ID")
+    product_match = _PRODUCT_ID.fullmatch(product)
+    if product_match is None:
+        raise TappingError("Device Product ID must be two decimal integers")
+    vendor, product_id = map(int, product_match.groups())
+    if vendor > 0xFFFF or product_id > 0xFFFF:
+        raise TappingError("Device Product ID values must fit 16 bits")
+    return XInputDeviceSnapshot(device_name, node_match.group(1), vendor, product_id,
+                                enabled == "1")
 
 
 @dataclass(frozen=True)
@@ -212,13 +256,26 @@ class X11TappingAdapter:
             _PROPERTY, "1" if enabled else "0",
         ))
 
-    def read_tapping_enabled(self) -> bool:
+    def read_tapping_enabled(self, *, timeout: float = _TIMEOUT) -> bool:
         """Read the exact current property, failing closed on ambiguous inventory."""
-        result = self._invoke((_XINPUT, "list-props", str(self.device_id)))
+        result = self._invoke((_XINPUT, "list-props", str(self.device_id)), timeout=timeout)
         return _parse_tapping(result.stdout, self.device_name)
 
-    def _invoke(self, argv: tuple[str, ...]) -> subprocess.CompletedProcess[bytes]:
-        result = self.runner(argv, timeout=_TIMEOUT, max_output_bytes=_MAX_OUTPUT_BYTES)
+    def read_device_snapshot(self, *, timeout: float = _TIMEOUT) -> XInputDeviceSnapshot:
+        """Read selected node, vendor/product and enabled state, without mutation."""
+        result = self._invoke((_XINPUT, "list-props", str(self.device_id)), timeout=timeout)
+        return _parse_device_snapshot(result.stdout, self.device_name)
+
+    def _invoke(self, argv: tuple[str, ...], *, timeout: float = _TIMEOUT) -> subprocess.CompletedProcess[bytes]:
+        if type(timeout) not in (int, float):
+            raise TypeError("timeout must be a built-in positive number")
+        try:
+            valid_timeout = math.isfinite(timeout) and 0 < timeout <= _TIMEOUT
+        except OverflowError:
+            valid_timeout = False
+        if not valid_timeout:
+            raise ValueError(f"timeout must be positive and no greater than {_TIMEOUT}")
+        result = self.runner(argv, timeout=float(timeout), max_output_bytes=_MAX_OUTPUT_BYTES)
         if not isinstance(result, subprocess.CompletedProcess) or result.args != argv:
             raise TappingError("Runner must acknowledge the exact requested argv")
         if type(result.returncode) is not int:

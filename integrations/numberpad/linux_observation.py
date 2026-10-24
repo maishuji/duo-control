@@ -6,7 +6,16 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from .observation_policy import Reading, _finite_time
+from .observation_producer import _wait_time
+from .observation_reader import SourceEvidence
 from .source_identity import DeviceIdentity
+from .x11_tapping import (
+    XINPUT_QUERY_TIMEOUT_MAX,
+    Runner,
+    X11TappingAdapter,
+    XInputDeviceSnapshot,
+)
 
 _EVENT_PATH = re.compile(r"/dev/input/event(?:0|[1-9][0-9]*)")
 
@@ -83,3 +92,50 @@ class LinuxInputIdentityResolver:
                                   major, minor)
         except (TypeError, ValueError) as error:
             raise InputIdentityError("resolved input identity is invalid") from error
+
+
+class XInputTouchpadStatusProvider:
+    """Read the selected touchpad's Device Enabled property, failing closed.
+
+    The XInput adapter uses a pinned, bounded, argument-vector-only query. The
+    sysfs resolver is checked before and after it to detect event-node replacement
+    during the query. No fallback to QDBus/GSettings or to an arbitrary XInput name
+    is attempted.
+    """
+
+    def __init__(self, identity, device: DeviceIdentity, *, xinput_id: int,
+                 xinput_name: str, resolver: LinuxInputIdentityResolver,
+                 clock: Callable[[], float], runner: Runner | None = None):
+        if (type(identity) is not tuple or len(identity) != 2
+                or any(type(value) is not str or not value for value in identity)):
+            raise ValueError("explicit runtime instance/lifetime required")
+        if type(device) is not DeviceIdentity:
+            raise TypeError("selected touchpad DeviceIdentity required")
+        if not callable(getattr(resolver, "resolve", None)) or not callable(clock):
+            raise TypeError("identity resolver and trusted clock required")
+        self._identity, self._device, self._resolver, self._clock = identity, device, resolver, clock
+        runner_option = {} if runner is None else {"runner": runner}
+        self._adapter = X11TappingAdapter(xinput_id, device_name=xinput_name,
+            lifetime_id=identity[1], **runner_option)
+
+    def __call__(self, *, timeout):
+        timeout = _wait_time(timeout, positive=True)
+        if timeout > XINPUT_QUERY_TIMEOUT_MAX:
+            raise ValueError("timeout exceeds the bounded XInput query limit")
+        before = self._resolver.resolve(self._device.event_path)
+        if before != self._device:
+            raise InputIdentityError("selected touchpad identity changed before XInput query")
+        snapshot = self._adapter.read_device_snapshot(timeout=timeout)
+        if (type(snapshot) is not XInputDeviceSnapshot
+                or snapshot.event_path != self._device.event_path
+                or snapshot.vendor != self._device.vendor
+                or snapshot.product != self._device.product):
+            raise InputIdentityError("XInput node/product does not match selected touchpad")
+        after = self._resolver.resolve(self._device.event_path)
+        if after != before:
+            raise InputIdentityError("selected touchpad identity changed during XInput query")
+        captured_at = self._clock()
+        if not _finite_time(captured_at):
+            raise ValueError("invalid trusted monotonic clock")
+        return SourceEvidence(self._identity[0], self._identity[1], self._device,
+                              Reading.ON if snapshot.enabled else Reading.OFF, captured_at)

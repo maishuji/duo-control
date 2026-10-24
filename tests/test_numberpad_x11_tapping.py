@@ -20,6 +20,13 @@ def inventory(value="1", *, default="0", header=HEADER):
             + f"\t{PROPERTY} (300):\t{value}\n").encode()
 
 
+def device_inventory(*, enabled="1", node='"/dev/input/event8"', product="1267, 12791",
+                     header=HEADER):
+    return (header + f"\tDevice Enabled (195):\t{enabled}\n"
+            + f"\tDevice Node (321):\t{node}\n"
+            + f"\tDevice Product ID (322):\t{product}\n").encode()
+
+
 class FakeRunner:
     def __init__(self, stdout: Any = b"", stderr: Any = b"", returncode=0):
         self.stdout = stdout
@@ -53,6 +60,40 @@ class X11TappingTests(unittest.TestCase):
                     ("/usr/bin/xinput", "list-props", "17"),
                     {"timeout": 2.0, "max_output_bytes": 65536},
                 )])
+
+    def test_selected_device_snapshot_checks_node_product_and_enabled_state(self):
+        for enabled, expected in (("0", False), ("1", True)):
+            runner = FakeRunner(device_inventory(enabled=enabled))
+            snapshot = adapter(runner).read_device_snapshot(timeout=0.25)
+            self.assertEqual((snapshot.name, snapshot.event_path, snapshot.vendor,
+                              snapshot.product, snapshot.enabled),
+                             ("Synthetic pad", "/dev/input/event8", 1267, 12791, expected))
+            self.assertEqual(runner.calls, [(
+                ("/usr/bin/xinput", "list-props", "17"),
+                {"timeout": 0.25, "max_output_bytes": 65536},
+            )])
+
+    def test_device_snapshot_rejects_mismatch_duplicate_unknown_and_malformed_identity(self):
+        valid = device_inventory()
+        invalid = (
+            device_inventory(header="Device 'Other pad':\n"),
+            device_inventory(enabled="2"),
+            valid + b"\tDevice Enabled (196):\t1\n",
+            valid.replace(b"/dev/input/event8", b"/dev/input/event08"),
+            valid.replace(b"1267, 12791", b"1267, nope"),
+            valid + b"garbage\n",
+        )
+        for output in invalid:
+            with self.subTest(output=output), self.assertRaises(tapping.TappingError):
+                adapter(FakeRunner(output)).read_device_snapshot(timeout=0.25)
+
+    def test_device_snapshot_timeout_is_positive_and_bounded(self):
+        runner = FakeRunner(device_inventory())
+        api = adapter(runner)
+        for timeout in (0, -1, 2.1, float("inf"), True, "1"):
+            with self.subTest(timeout=timeout), self.assertRaises((TypeError, ValueError)):
+                api.read_device_snapshot(timeout=timeout)
+        self.assertEqual(runner.calls, [])
 
     def test_strict_inventory_rejects_missing_duplicate_malformed_and_wrong_device(self):
         invalid = [

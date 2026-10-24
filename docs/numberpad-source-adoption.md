@@ -389,10 +389,15 @@ stats the event character node without opening its event stream. It verifies the
 major/minor against sysfs and takes two matching metadata snapshots around the
 stat. This detects node/metadata disagreement during discovery, but it cannot
 recognize an unplug/replug that reuses identical identity; the owner must retire
-the lifetime from a udev/hotplug source. The resolver does not yet verify XInput's
-Device Node property or read NumLock/touchpad state. Callbacks remain synchronous
-outside the mutation lock and cannot be forcibly cancelled. No legacy poller is
-redirected or excluded; whole-driver readiness remains false.
+the lifetime from a udev/hotplug source. `X11TappingAdapter.read_device_snapshot()`
+now parses the selected XInput header, Device Node, product ID and exact
+Device Enabled boolean under the same bounded output/deadline runner.
+`XInputTouchpadStatusProvider` checks that snapshot against the selected
+DeviceIdentity before and after the query; mismatches/errors fail rather than
+falling back to global settings or being treated as enabled. These callbacks are
+synchronous outside the mutation lock and cannot be forcibly cancelled. NumLock
+status and legacy-poller exclusion remain unimplemented; whole-driver readiness is
+false.
 
 ### Pinned-source reader audit — 2026-10-25
 
@@ -425,11 +430,12 @@ for n in (8, 9): print(r.resolve(f"/dev/input/event{n}"))'
 ```
 
 It resolved `event8` to the ASUE touchpad (`04f3:31f7`, `dev_t 13:72`) and
-`event9` to the touchpad-attached keyboard (`04f3:31f7`, `dev_t 13:73`). A separate
-`xinput --list-props 20` read reported Device Node `/dev/input/event8` and matching
-product ID. These are observations at this run only; event numbers and XInput IDs
-are ephemeral. No event file was opened or setting changed. Five resolver tests
-and the 585-test Python suite passed on 3.11 and 3.13.
+`event9` to the touchpad-attached keyboard (`04f3:31f7`, `dev_t 13:73`). The new `XInputTouchpadStatusProvider` was also run once with the real read-only
+XInput query for ID 20. It returned ON and a fresh monotonic timestamp after
+verifying the event8/sysfs identity both before and after the query. These are
+observations at this run only; event numbers and XInput IDs are ephemeral. No event
+file was opened or setting changed. Five resolver tests, five provider tests, 29
+XInput adapter tests and the full 593-test suite passed on Python 3.11 and 3.13.
 
 ## Observation consumption in the selected owner
 
