@@ -107,6 +107,52 @@ python3 -B -m unittest discover -s tests -p 'test_numberpad_owned_keys.py'
 All producers must use the ledger. Its empty set does not establish that physical
 or foreign keys are up, nor does it establish source-wide input readiness.
 
+## Physical-contact and gesture release boundary
+
+`integrations.numberpad.gesture_gate.ContactGestureGate` tracks the already-selected
+device's Linux type-B contact stream, independently of the legacy recognizer's
+coordinate/key resets. It creates no listener, dispatcher worker or device I/O.
+All calls use the same injected driver `RLock` as the input ledger and adapter.
+
+Construction requires actual slot-count metadata and the `BTN_TOUCH` capability;
+there is no model default. Startup and lost streams are unknown. Recovery requires
+an explicit coherent snapshot of **all** tracking IDs, the authoritative current
+`ABS_MT_SLOT`, and `BTN_TOUCH` when supported. The current slot is never guessed:
+a legal type-B stream may update its selected slot without repeating a selector.
+Tracking ID zero is a valid active contact, not a release.
+
+Recognition captures one `GestureIntent(enabled, instance, generation)`, not a
+later blind toggle. Repeated recognition cannot overwrite it. Only an authoritative
+all-up `SYN_REPORT` with known zero owned/conflicting keys can return that intent,
+at most once. The owner submits it once unchanged; busy/stale/refused outcomes
+are discarded, never refreshed, queued or retried.
+
+Dirty frames block actual transition admission without inventing an all-up count.
+`requires_resynchronization` distinguishes those pending frames from lost contact
+knowledge, including a semantic error before the next SYN. `SYN_DROPPED`, invalid
+slots/IDs, inconsistent touch evidence, lifetime loss and explicit invalidation
+cancel pending intent and require real resynchronization. Contact replacement or
+a transient all-up/new-down within an active-baseline frame consumes recognition
+until authoritative all-up, including when recognition had not yet been armed.
+An ordinary next contact episode can still arm normally.
+
+On 2026-10-24, 37 pure gate tests passed on Python 3.11 and 3.13, including
+integration with the real dispatcher, mode-3 adapter and owned-key accounting.
+Review regressions first reproduced missing current-slot recovery and late
+recognition borrowing a replaced contact's baseline; both were fixed. The tests
+also recheck actual-admission contacts, stale instances/generations, conflicting
+keys, dropped events, multiple contacts and absence of repeated dispatch.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_numberpad_gesture_gate.py'
+```
+
+In the controlled path, a recognized hold/slide therefore takes effect after the
+contacts are released, rather than during the original listener's finger-down
+recognition. The installed gesture behavior has not been changed. Real snapshot
+acquisition and feeding the complete selected stream remain owner responsibilities;
+clearing recognizer slots is never a substitute.
+
 ## Adoption boundary
 
 Extraction does not redirect the original driver's callers. Its legacy
