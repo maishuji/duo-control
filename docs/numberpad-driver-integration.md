@@ -80,7 +80,12 @@ is unchanged:
 Valid activation retains unlock, enable and optional brightness ordering.
 Successful configuration recording remains after transport. Pointer setup and
 all other driver behavior are intentionally unchanged: this patch alone does
-**not** implement the preserve-tapping controller profile.
+**not** implement the complete mode-3 controller profile.
+
+A separate [source-adoption extractor](numberpad-source-adoption.md#source-derived-transport-hooks)
+now derives transport-only enable/disable hooks, removing the legacy pointer,
+tapping and configuration effects from that slice. It returns inert in-memory
+GPL source, not an installer or permission to run the whole driver.
 
 Reviewed empty `type_params` and empty-list AST serialization differences are
 normalized for the pinned function hashes; nonempty type parameters and unknown
