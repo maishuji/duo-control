@@ -261,9 +261,9 @@ class ControlledDriverTests(unittest.TestCase):
                                    "reversed": reversed, "max": max, "IndexError": IndexError})
         uinput = Uinput()
         keyboard = DeviceIdentity("/dev/input/event2", "/sys/devices/platform/keyboard",
-                                  "Selected keyboard", 3, 0x0B05, 0x1234)
+                                  "Selected keyboard", 3, 0x0B05, 0x1234, 13, 2)
         touchpad = DeviceIdentity("/dev/input/event3", "/sys/devices/platform/touchpad",
-                                  "Selected touchpad", 3, 0x04F3, 0x31F7)
+                                  "Selected touchpad", 3, 0x04F3, 0x31F7, 13, 3)
         selection = Selection(xinput_id=17, name="Selected touchpad", lifetime="owner-life",
                               slot_count=2, reports_touch=False, numlock_codes=frozenset({69, 77}),
                               keyboard_device=keyboard, touchpad_device=touchpad,

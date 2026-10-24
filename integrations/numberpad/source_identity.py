@@ -19,6 +19,8 @@ class DeviceIdentity:
     bustype: int
     vendor: int
     product: int
+    device_major: int
+    device_minor: int
 
     def __post_init__(self):
         if (type(self.event_path) is not str
@@ -35,3 +37,7 @@ class DeviceIdentity:
             value = getattr(self, field)
             if type(value) is not int or not 0 <= value <= 0xFFFF:
                 raise ValueError(f"{field} must be a 16-bit integer")
+        for field in ("device_major", "device_minor"):
+            value = getattr(self, field)
+            if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError(f"{field} must be a 32-bit integer")

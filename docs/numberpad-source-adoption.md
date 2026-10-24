@@ -383,12 +383,16 @@ on every read. A wrong physical device, changed runtime identity, malformed resu
 or provider exception becomes `ERROR` for that source; `UNKNOWN` remains distinct
 from OFF. The oldest source timestamp is retained.
 
-The metadata fields are required evidence, **not authenticated discovery**. This
-remains a composition contract, not an OS provider: it does not resolve event nodes,
-verify that the XInput node maps to the supplied sysfs parent, or read either
-status. Callbacks are synchronous outside the mutation lock and cannot be forcibly
-cancelled. No legacy poller is redirected or excluded; whole-driver readiness
-remains false.
+The metadata fields are required evidence, **not authenticated discovery**. The new
+`LinuxInputIdentityResolver.resolve(event_path)` reads sysfs identity metadata and
+stats the event character node without opening its event stream. It verifies the
+major/minor against sysfs and takes two matching metadata snapshots around the
+stat. This detects node/metadata disagreement during discovery, but it cannot
+recognize an unplug/replug that reuses identical identity; the owner must retire
+the lifetime from a udev/hotplug source. The resolver does not yet verify XInput's
+Device Node property or read NumLock/touchpad state. Callbacks remain synchronous
+outside the mutation lock and cannot be forcibly cancelled. No legacy poller is
+redirected or excluded; whole-driver readiness remains false.
 
 ### Pinned-source reader audit — 2026-10-25
 
@@ -411,6 +415,21 @@ values. An event number or XInput name alone can be reused or ambiguous. Concret
 read-only status queries, live replacement/hotplug revalidation and explicit
 exclusion of legacy pollers remain required. No device node was opened and no
 command altered settings or hardware during this audit.
+
+On the exact GX650RX host, a read-only resolver smoke ran:
+
+```sh
+python3 -c 'from integrations.numberpad.linux_observation import LinuxInputIdentityResolver
+r=LinuxInputIdentityResolver()
+for n in (8, 9): print(r.resolve(f"/dev/input/event{n}"))'
+```
+
+It resolved `event8` to the ASUE touchpad (`04f3:31f7`, `dev_t 13:72`) and
+`event9` to the touchpad-attached keyboard (`04f3:31f7`, `dev_t 13:73`). A separate
+`xinput --list-props 20` read reported Device Node `/dev/input/event8` and matching
+product ID. These are observations at this run only; event numbers and XInput IDs
+are ephemeral. No event file was opened or setting changed. Five resolver tests
+and the 585-test Python suite passed on 3.11 and 3.13.
 
 ## Observation consumption in the selected owner
 
