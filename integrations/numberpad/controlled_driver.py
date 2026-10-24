@@ -6,8 +6,9 @@ uinput lifetime and libevdev constructors/codes. Never obtain that memory by
 importing/executing the original module. No global keyboard listener exists.
 
 This slice really binds selected sends, contacts, gestures, MODE3 hooks and
-bookkeeping. It NEVER asserts all-producer ownership/profile readiness: config,
-pollers, lifecycle and other recognizer helpers are still unadopted. Selected
+bookkeeping and owner-supplied runtime preferences. It NEVER asserts all-producer
+ownership/profile readiness: reload orchestration, persistence, pollers, lifecycle
+and other recognizer helpers are still unadopted. Selected
 idle/wake/brightness updates are runtime-only, never persistence acknowledgments. Public
 commands therefore refuse without transport/settings mutation. There is no
 readiness=True switch. Known-on system NumLock remains an activation prerequisite;
@@ -21,11 +22,12 @@ there is no invented asynchronous acknowledgment or physical delivery claim.
 import math
 from _thread import RLock
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from threading import Event, current_thread
 
+from .configuration import DriverConfiguration, validate_configuration
 from .controller import Controller, Outcome, Result, State, TappingPolicy
-from .dispatcher import Dispatcher
+from .dispatcher import MAX_GENERATION, Dispatcher
 from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
 from .owned_keys import MAX_BATCH_CHANGES, KeyChange, OwnedKeyLedger, OwnedKeysError
@@ -157,7 +159,7 @@ class ControlledDriver:
     """
 
     missing_owners = (
-        "config reload/persistence", "NumLock and touchpad pollers",
+        "config reload orchestration/persistence", "NumLock and touchpad pollers",
         "idle scheduling producer", "layout/keymap listeners", "shutdown/hotplug lifecycle",
         "remaining recognizer helpers and non-selected uinput producers",
     )
@@ -183,6 +185,8 @@ class ControlledDriver:
         self._auxiliary_active = self._auxiliary_attempted = False
         self._baseline = None
         self._dirty = False
+        self._configuration = None
+        self._configuration_revision = 0
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
             slot_count=selection.slot_count, reports_touch=selection.reports_touch)
         self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
@@ -191,6 +195,80 @@ class ControlledDriver:
         self.adapter = Mode3DriverAdapter(self.hooks(), mutation_lock=mutation_lock)
         controller = Controller(self, self.observe().state, tapping_policy=TappingPolicy.DRIVER_MODE3)
         self.dispatcher = _SelectedDispatcher(controller, self)
+
+    @property
+    def configuration_revision(self):
+        """Return the uint64 runtime preference revision, initially zero."""
+        with self._lock:
+            return self._configuration_revision
+
+    @property
+    def configuration(self):
+        """Return the last detached preference snapshot, or None before apply."""
+        with self._lock:
+            return self._configuration
+
+    def apply_configuration(self, snapshot, *, expected_revision):
+        """Install preferences only while coherently disabled, without any I/O.
+
+        Parsing/reading belongs to the caller. Validate, detach dataclass fields
+        and revalidate outside the owner lock: frozen/exact types alone do not
+        prevent a caller using object.__setattr__ during this handoff. Only the
+        detached snapshot supplies the source mapping used for publication.
+
+        Ignore the mapping's legacy 1/5 support_for_maximum_abs_mt_slots policy:
+        the existing memory field and slot arrays describe physical capacity and
+        remain unchanged. Multitouch requires at least two real selected slots,
+        not five fabricated slots; it never changes the hardware/array lifetime.
+
+        The disabled-only table/brightness replacement installs a REQUESTED index
+        (possibly None), not an acknowledged brightness or physical readback.
+        Auxiliary writes remain the only runtime brightness acknowledgments.
+        Saved mode/idle metadata never overrides numlock/is_idled/last_event_time.
+        Generation invalidation precedes publication under the same gate used by
+        command reservation. Reload cancels contact/gesture knowledge; recognizer
+        and timer producers must obtain explicit resynchronization before use.
+        """
+        if type(expected_revision) is not int or not 0 <= expected_revision <= MAX_GENERATION:
+            raise SliceRefused("expected configuration revision must be an exact uint64 integer")
+        validate_configuration(snapshot)
+        detached = DriverConfiguration(**{field.name: getattr(snapshot, field.name)
+                                          for field in fields(DriverConfiguration)})
+        validate_configuration(detached)
+        namespace = detached.source_namespace()
+        del namespace["support_for_maximum_abs_mt_slots"]
+
+        self._check_producer_admission()
+        if not self._lock.acquire(blocking=False):
+            raise SliceRefused("selected source mutation is busy")
+        try:
+            self._check_mutation()
+            current = self.dispatcher.query()
+            if (self._command_active or current.busy or self._pending is not None
+                    or self._memory.get("numlock") is not False or current.state is not State.DISABLED
+                    or self._dirty or self._baseline != 0
+                    or self.contacts.active_contacts != 0 or self.ledger.owned_keys):
+                raise SliceRefused("configuration requires idle disabled mode, healthy empty ledger and authoritative all-up")
+            if expected_revision != self._configuration_revision:
+                raise SliceRefused("stale configuration revision; refresh required")
+            if self._configuration_revision == MAX_GENERATION:
+                raise SliceRefused("configuration revision exhausted")
+            if detached.multitouch and self.selection.slot_count < 2:
+                raise SliceRefused("multitouch requires at least two physical selected slots")
+            if current.generation == MAX_GENERATION:
+                raise SliceRefused("dispatcher generation exhausted")
+            revision = self._configuration_revision + 1
+            result = self.dispatcher.reconcile_from_trusted_driver(State.DISABLED, current.generation)
+            if result.outcome is not Outcome.APPLIED_UNVERIFIED:
+                raise SliceRefused("configuration generation invalidation refused")
+            self._memory.update(namespace)
+            self._configuration = detached
+            self._configuration_revision = revision
+            self.contacts.invalidate()
+            self._baseline = None
+            return revision
+        finally:
+            self._lock.release()
 
     def _validate_codes(self, codes):
         if type(codes) is not dict or not codes:

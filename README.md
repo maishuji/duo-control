@@ -144,4 +144,10 @@ Report issues or propose small changes with the exact model, OS/kernel, and comm
 
 ## License
 
-[MIT License](LICENSE). The original template copyright and notice are retained in that file.
+[MIT License](LICENSE) for the project, except explicitly identified GPLv2 NumberPad
+integration material. The source-grounded
+[`configuration.py`](integrations/numberpad/configuration.py) uses GPL-2.0-only;
+its [GPLv2 license text](integrations/numberpad/COPYING) and upstream provenance
+are retained separately. Extracted driver definitions also remain upstream GPLv2
+derivatives, not MIT. See the [source-adoption boundaries](docs/numberpad-source-adoption.md).
+The original template copyright and notice are retained in `LICENSE`.

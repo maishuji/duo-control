@@ -274,6 +274,49 @@ All **422 pure Python tests** passed. No whole driver, installed setting, servic
 physical input or hardware transition was exercised. Existing private candidate
 artifacts were not overwritten or upgraded by this work.
 
+## Immutable configuration and quiescent reload
+
+`configuration.parse_configuration()` converts at most 16 KiB of explicit legacy
+INI bytes into a schema-v1 `DriverConfiguration`. It uses the pinned source's
+keys/defaults, but accepts only mode 3, literal 0/1 booleans, bounded finite
+numbers and explicit model brightness bytes. Raw ASCII option names are checked
+before case normalization; Unicode aliases cannot become recognized settings.
+Unknown settings are reported, not applied. Saved `enabled`/`idled` are validated
+then discarded. Brightness is a requested preference, never hardware readback.
+
+`read_configuration(path)` is an explicit read-only bounded regular-file reader,
+not a default-path loader or filesystem transaction. It refuses a final symlink,
+observed metadata changes, short reads and growth. Same-size concurrent writes
+hidden by filesystem timestamp granularity are outside its guarantee.
+
+`ControlledDriver.apply_configuration(snapshot, expected_revision=...)` detaches
+and validates preferences outside the shared lock. Nonblocking admission then
+requires coherent disabled bookkeeping, an authoritative all-up boundary, a
+healthy empty ledger, and no dirty frame, command, auxiliary work, close or fault.
+A successful reload advances both configuration revision and dispatcher
+generation before publishing the complete preference mapping. Old commands
+conflict, gestures are cancelled, and explicit contact resynchronization is
+required. Physical slot capability and arrays are not replaced by the legacy
+loader's 1/5 recognition preference. No input, tapping, I²C, file write, service
+operation or runtime mode/idle/activity update occurs.
+
+The new source-grounded configuration module is **GPL-2.0-only**, with its pin
+and modification scope in the module header; [COPYING](../integrations/numberpad/COPYING)
+contains the verified upstream GPLv2 text. It is not covered by the root MIT
+license. The surrounding independent runtime modules retain their own licensing.
+
+Checks on 2026-10-24: 24 parser/file tests and 24 runtime reload tests passed on
+Python 3.11 and 3.13, including malformed/tampered inputs, stale/exhausted revisions,
+reserved command/callback, lock contention, physical slots, no-side-effect
+sentinels and generation invalidation. A shared-module reload in the import test
+initially broke grouped exact-type checks; the test now imports a private module
+instead. No installed configuration was read.
+
+This implements the selected runtime reload boundary, **not** adoption of the
+original watcher/loader/writer. Those entrypoints remain absent from the selected
+artifact; full candidate wiring and persistence exclusion are still required.
+Whole-driver readiness remains refused.
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the
