@@ -372,6 +372,24 @@ priority, delayed readers, stop interruption, worker uniqueness and no-backlog
 scheduling. These modules alone **do not wire actual NumLock/touchpad readers,
 replace legacy poller bodies or establish production readiness**.
 
+## Identity-bound observation composition
+
+`observation_reader.IdentityBoundObservationReader` is a typed composition seam
+for the two provider callbacks. Each callback receives the producer's bounded
+timeout and must perform a read-only, device-specific read that verifies and
+returns the actual `(instance, selected lifetime)` with its evidence timestamp.
+Evidence from a different identity, malformed results and provider exceptions
+become `ERROR` for that input only; `UNKNOWN` remains `UNKNOWN`, and the oldest
+source timestamp is retained for freshness. The callbacks run synchronously and
+outside the driver's mutation lock; Python cannot forcibly cancel a noncompliant
+provider.
+
+This is **not an OS provider**: it does not discover devices, inspect kernel or
+XInput state, or prove that a callback's claimed identity is truthful. Concrete
+providers still need a reviewed source API, bounded I/O, and replacement/hotplug
+identity validation. No legacy poller is redirected or excluded by this adapter;
+whole-driver readiness remains false.
+
 ## Observation consumption in the selected owner
 
 `ControlledDriver.bind_observations(reader, ...)` now installs exactly one
@@ -408,8 +426,10 @@ I/O and producer waits never hold the mutation lock.
 
 On 2026-10-24, 17 synthetic runtime tests and 38 evaluator tests passed on Python
 3.11 and 3.13. The full 569-test Python suite also passed on both versions after
-adding this worker-start API. The focused runtime suite covers explicit one-time
-worker startup, no I/O during binding, close during a blocked worker read and
+adding the worker-start API. On 2026-10-25, eight focused identity-bound reader
+contract tests and the full 577-test suite passed on both versions. The focused
+runtime suite covers explicit one-time worker startup, no I/O during binding,
+close during a blocked worker read and
 late-result discard. The existing private-bus smoke could not run in this
 environment because `dbus-run-session` and Python GI are unavailable. Tests cover
 delayed-read reload/activity, scalar ABA, reservation races, unknown/stale

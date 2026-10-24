@@ -208,12 +208,15 @@ not reasons to stop safe implementation and fake-backed tests earlier in the pla
 Implemented slices: immutable parsing and quiescent runtime reload; detached
 policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; nine pinned numeric movement/lookup
-helpers and an actual fake-backed X/Y listener path. The current pure suite has
-567 passing tests on Python 3.11 and 3.13. See the
+helpers and an actual fake-backed X/Y listener path, plus an identity-tagged
+observation composition boundary (not concrete OS providers). The current pure
+suite has 577 passing tests on Python 3.11 and 3.13, including eight new reader
+contract tests. See the
 [source-adoption evidence](numberpad-source-adoption.md) for exact limits.
 
-Next: concrete identity-bound read-only providers and actual exclusion of legacy
-configuration/polling owners; complete remaining recognizer/layout adoption,
+Next: concrete OS-backed identity-verified read-only providers and actual
+exclusion of legacy configuration/polling owners; complete remaining recognizer/
+layout adoption,
 bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually
