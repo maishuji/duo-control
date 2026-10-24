@@ -64,6 +64,44 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.assertFalse(self.reads)
         self.assertEqual(producer.metrics.ticks_started, 0)
 
+    def test_selected_owner_starts_one_worker_once_without_binding_io(self):
+        b, _, _, _, _, producer = self.bound()
+        self.assertEqual(self.reads, [])
+        read_started = Event()
+        sample = SourceReadings(Reading.OFF, Reading.ON, 100)
+        self.read_action = lambda: (read_started.set(), sample)[1]
+        self.assertTrue(b.start_observations())
+        self.assertFalse(b.start_observations())
+        self.assertTrue(read_started.wait(1))
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(producer.metrics.ticks_started, 1)
+        self.wait_command(b)
+        self.assertFalse(b.close(0))
+        self.assertTrue(producer._quiescent.wait(1))
+        self.assertTrue(b.close(1))
+        self.assertFalse(b.start_observations())
+        self.assertEqual(len(self.reads), 1)
+
+    def test_close_while_worker_reader_is_blocked_discards_late_result(self):
+        b, _, _, _, _, producer = self.bound()
+        entered, release = Event(), Event()
+        def read():
+            entered.set()
+            release.wait(2)
+            return self.sample
+        self.read_action = read
+        self.assertTrue(b.start_observations())
+        try:
+            self.assertTrue(entered.wait(1))
+            self.assertFalse(b.close(0))
+            release.set()
+            self.assertTrue(producer._quiescent.wait(2))
+            self.assertTrue(b.close(1))
+            self.assertIsNone(b.observe().system_numlock)
+            self.assertEqual(producer.metrics.ticks_consumed, 0)
+        finally:
+            release.set()
+
     def test_policy_mode_request_stays_refused_until_whole_source_ready(self):
         b, ns, ui, bus, settings, producer = self.bound()
         self.assertIs(producer.run_once(), TickResult.CONSUMED)

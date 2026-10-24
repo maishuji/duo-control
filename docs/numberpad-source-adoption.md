@@ -376,8 +376,13 @@ replace legacy poller bodies or establish production readiness**.
 
 `ControlledDriver.bind_observations(reader, ...)` now installs exactly one
 producer/`SelectedObservationOwner` after configuration, without reads, threads
-or autostart. It captures actual memory and current policy before reads, then
-checks the current epoch, activity, counts, awake state and runtime revision at
+or autostart. `start_observations()` explicitly starts that producer once, outside
+the mutation lock; repeated starts are refused. Close races are serialized by the
+producer's permanent admission gate. The worker runs one tick immediately, then
+waits after each completed tick without backlog. A pending blocked reader makes
+close report incomplete, and its late sample cannot be consumed. It captures
+actual memory and current policy before reads, then checks the current epoch,
+activity, counts, awake state and runtime revision at
 consumption. A runtime revision detects even an event that leaves scalar values
 unchanged at the same clock tick. Matching rejected observations remain single-use.
 
@@ -401,11 +406,14 @@ return pending without destroying resources; its late result is discarded. An
 already-admitted auxiliary I/O may finish and publish its acknowledgment. Provider
 I/O and producer waits never hold the mutation lock.
 
-On 2026-10-24, 15 synthetic runtime tests and 38 evaluator tests passed. The full
-567-test Python suite passed on Python 3.11 and 3.13; the existing private-bus smoke
-and exact-source smoke also passed, including all 15 observation runtime cases
-using the pinned source's extracted auxiliary functions. Tests cover delayed-read reload/activity,
-scalar ABA, reservation races, unknown/stale knowledge, physical contacts/keys,
+On 2026-10-24, 17 synthetic runtime tests and 38 evaluator tests passed on Python
+3.11 and 3.13. The full 569-test Python suite also passed on both versions after
+adding this worker-start API. The focused runtime suite covers explicit one-time
+worker startup, no I/O during binding, close during a blocked worker read and
+late-result discard. The existing private-bus smoke could not run in this
+environment because `dbus-run-session` and Python GI are unavailable. Tests cover
+delayed-read reload/activity, scalar ABA, reservation races, unknown/stale
+knowledge, physical contacts/keys,
 close during a read and failed idle without retry. **Actual read-only source
 providers, original producer exclusion, complete lifecycle/bootstrap and the live
 endpoint remain unimplemented. Whole-driver readiness remains false.**

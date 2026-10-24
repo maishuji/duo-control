@@ -240,6 +240,24 @@ class ControlledDriver:
         finally:
             self._lock.release()
 
+    def start_observations(self):
+        """Start the bound read-only producer once, without holding the driver lock.
+
+        Returns False when no producer is bound, the lifetime is closing, or the
+        producer has already started/stopped. Close races are serialized by the
+        producer's permanent admission gate: either startup is refused or close
+        stops the newly started worker before it can run another tick.
+        """
+        owner = self._observation_owner
+        producer = owner.producer if owner is not None else None
+        if producer is None:
+            return False
+        try:
+            self._check_producer_admission()
+        except SliceRefused:
+            return False
+        return producer.start()
+
     def _advance_runtime(self, *, activity=False):
         # An event can return all scalar state to its previous values at the same
         # clock tick; a distinct revision still invalidates pre-read observations.
