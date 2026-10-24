@@ -51,7 +51,8 @@ class ObservationProducerTests(unittest.TestCase):
         self.owner = FakeOwner()
         self.read_calls = []
         self.read_action = None
-        self.sample = SourceReadings(Reading.ON, Reading.OFF, captured_at=99)
+        self.sample = SourceReadings(Reading.ON, Reading.OFF, captured_at=99,
+                                     conflicting_keys_down=0)
         self.producers = []
         self.releases = []
         self.threads = []
@@ -122,6 +123,7 @@ class ObservationProducerTests(unittest.TestCase):
         self.assertIs(observation.mode, State.ENABLED)
         self.assertIs(observation.system_numlock, Reading.ON)
         self.assertIs(observation.touchpad_enabled, Reading.OFF)
+        self.assertEqual(observation.conflicting_keys_down, 0)
         self.assertIs(policy, self.owner.policy)
         self.assertEqual(now, 100)
         self.assertEqual(producer.metrics.ticks_started, 1)

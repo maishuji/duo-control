@@ -30,7 +30,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         if enabled:
             ns["numlock"] = True  # Trusted fixture bookkeeping, not saved flags.
             b.dispatcher.reconcile_from_trusted_driver(State.ENABLED, b.dispatcher.query().generation)
-        self.sample = SourceReadings(Reading.ON, Reading.ON, 100)
+        self.sample = SourceReadings(Reading.ON, Reading.ON, 100, conflicting_keys_down=0)
         self.read_action = None
         self.reads = []
 
@@ -69,7 +69,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         b, _, _, _, _, producer = self.bound()
         self.assertEqual(self.reads, [])
         read_started = Event()
-        sample = SourceReadings(Reading.OFF, Reading.ON, 100)
+        sample = SourceReadings(Reading.OFF, Reading.ON, 100, conflicting_keys_down=0)
         self.read_action = lambda: (read_started.set(), sample)[1]
         self.assertTrue(b.start_observations())
         self.assertFalse(b.start_observations())

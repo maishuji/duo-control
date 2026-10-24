@@ -15,6 +15,31 @@ from .source_identity import DeviceIdentity
 
 
 @dataclass(frozen=True, slots=True)
+class ConflictEvidence:
+    """All-keyboard held-key count bound to one exact selected lifetime/inventory."""
+
+    instance: str
+    lifetime: str
+    devices: tuple[DeviceIdentity, ...]
+    keys_down: int
+    captured_at: float
+
+    def __post_init__(self):
+        if type(self.instance) is not str or not self.instance:
+            raise ValueError("nonempty verified driver instance required")
+        if type(self.lifetime) is not str or not self.lifetime:
+            raise ValueError("nonempty verified selected lifetime required")
+        if (type(self.devices) is not tuple or not self.devices
+                or any(type(device) is not DeviceIdentity for device in self.devices)
+                or len(set(self.devices)) != len(self.devices)):
+            raise ValueError("nonempty unique keyboard identity inventory required")
+        if type(self.keys_down) is not int or self.keys_down < 0:
+            raise ValueError("nonnegative exact held-key count required")
+        if not _finite_time(self.captured_at):
+            raise ValueError("finite nonnegative evidence timestamp required")
+
+
+@dataclass(frozen=True, slots=True)
 class SourceEvidence:
     """One read-only status value and its verified driver/lifetime identity."""
 
@@ -48,7 +73,9 @@ class IdentityBoundObservationReader:
 
     def __init__(self, identity, keyboard_device: DeviceIdentity,
                  touchpad_device: DeviceIdentity, read_system_numlock: Callable,
-                 read_touchpad: Callable, *, clock: Callable[[], float]):
+                 read_touchpad: Callable, *, clock: Callable[[], float],
+                 conflict_devices: tuple[DeviceIdentity, ...] | None = None,
+                 read_conflicts: Callable | None = None):
         if (type(identity) is not tuple or len(identity) != 2
                 or any(type(value) is not str or not value for value in identity)):
             raise ValueError("explicit (instance, selected lifetime) identity required")
@@ -61,6 +88,14 @@ class IdentityBoundObservationReader:
         self._identity = identity
         self._devices = (keyboard_device, touchpad_device)
         self._readers = (read_system_numlock, read_touchpad)
+        if conflict_devices is not None and (type(conflict_devices) is not tuple or not conflict_devices
+                or any(type(device) is not DeviceIdentity for device in conflict_devices)
+                or len(set(conflict_devices)) != len(conflict_devices)):
+            raise ValueError("exact unique physical keyboard inventory required")
+        if read_conflicts is not None and not callable(read_conflicts):
+            raise TypeError("conflict reader must be callable")
+        self._conflict_devices = conflict_devices
+        self._read_conflicts = read_conflicts
         self._clock = clock
 
     def _error(self):
@@ -85,4 +120,18 @@ class IdentityBoundObservationReader:
         timeout = _wait_time(timeout, positive=True)
         numlock, numlock_at = self._read(self._readers[0], self._devices[0], timeout)
         touchpad, touchpad_at = self._read(self._readers[1], self._devices[1], timeout)
-        return SourceReadings(numlock, touchpad, min(numlock_at, touchpad_at))
+        conflicts = None
+        conflict_at = None
+        if self._read_conflicts is not None and self._conflict_devices is not None:
+            try:
+                evidence = self._read_conflicts(timeout=timeout)
+                if (type(evidence) is ConflictEvidence
+                        and (evidence.instance, evidence.lifetime) == self._identity
+                        and evidence.devices == self._conflict_devices):
+                    conflicts, conflict_at = evidence.keys_down, evidence.captured_at
+            except Exception:  # noqa: BLE001 -- Missing conflict evidence stays unknown.
+                pass
+        timestamps = (numlock_at, touchpad_at)
+        if conflict_at is not None:
+            timestamps += (conflict_at,)
+        return SourceReadings(numlock, touchpad, min(timestamps), conflicts)

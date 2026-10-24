@@ -84,10 +84,14 @@ class SourceReadings:
     system_numlock: Reading
     touchpad_enabled: Reading
     captured_at: float
+    conflicting_keys_down: int | None = None
 
     def __post_init__(self):
         if type(self.system_numlock) is not Reading or type(self.touchpad_enabled) is not Reading:
             raise TypeError("explicit Reading pair required")
+        if (self.conflicting_keys_down is not None
+                and (type(self.conflicting_keys_down) is not int or self.conflicting_keys_down < 0)):
+            raise ValueError("conflicting key count must be unknown or a nonnegative exact integer")
         _time(self.captured_at)
 
 
@@ -343,7 +347,8 @@ class ObservationProducer:
         observation = replace(seed, sequence=sequence,
                               captured_at=min(seed.captured_at, sample.captured_at),
                               system_numlock=sample.system_numlock,
-                              touchpad_enabled=sample.touchpad_enabled)
+                              touchpad_enabled=sample.touchpad_enabled,
+                              conflicting_keys_down=sample.conflicting_keys_down)
         with self._mutex:
             if self._stop.is_set():
                 return TickResult.CLOSED

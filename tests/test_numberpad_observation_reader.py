@@ -3,6 +3,7 @@ import unittest
 from integrations.numberpad.observation_policy import Reading
 from integrations.numberpad.observation_producer import SourceReadings
 from integrations.numberpad.observation_reader import (
+    ConflictEvidence,
     IdentityBoundObservationReader,
     SourceEvidence,
 )
@@ -33,10 +34,11 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
         return SourceEvidence(source_identity[0], source_identity[1],
                               source or self.keyboard, reading, captured_at)
 
-    def reader(self, read_numlock, read_touchpad, *, clock=lambda: 11):
+    def reader(self, read_numlock, read_touchpad, *, read_conflicts=None, clock=lambda: 11):
         return IdentityBoundObservationReader(
             self.identity, self.keyboard, self.touchpad,
             read_numlock, read_touchpad, clock=clock,
+            conflict_devices=(self.keyboard,), read_conflicts=read_conflicts,
         )
 
     def test_returns_only_evidence_bound_to_expected_identity(self):
@@ -76,6 +78,30 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
         result = reader(timeout=0.25)
         self.assertIs(result.system_numlock, Reading.ON)
         self.assertIs(result.touchpad_enabled, Reading.ERROR)
+
+    def test_conflict_evidence_is_bound_to_complete_keyboard_inventory(self):
+        evidence = ConflictEvidence(*self.identity, (self.keyboard,), 2, 8)
+        reader = self.reader(
+            lambda timeout: self.evidence(Reading.ON, 9),
+            lambda timeout: self.evidence(Reading.ON, 10, source=self.touchpad),
+            read_conflicts=lambda timeout: evidence,
+        )
+
+        sample = reader(timeout=0.25)
+        self.assertEqual(sample.conflicting_keys_down, 2)
+        self.assertEqual(sample.captured_at, 8)
+
+    def test_unknown_or_wrong_inventory_conflicts_never_become_all_clear(self):
+        correct = ConflictEvidence(*self.identity, (self.keyboard,), 0, 10)
+        wrong = ConflictEvidence(*self.identity, (self.touchpad,), 0, 10)
+        for conflict, expected in ((None, None), (wrong, None), (correct, 0)):
+            reader = self.reader(
+                lambda timeout: self.evidence(Reading.ON, 9),
+                lambda timeout: self.evidence(Reading.ON, 10, source=self.touchpad),
+                read_conflicts=lambda timeout, conflict=conflict: conflict,
+            )
+            with self.subTest(conflict=conflict):
+                self.assertEqual(reader(timeout=0.25).conflicting_keys_down, expected)
 
     def test_source_failure_is_isolated_as_error(self):
         def fail(timeout):
