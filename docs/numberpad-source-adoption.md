@@ -274,6 +274,31 @@ All **422 pure Python tests** passed. No whole driver, installed setting, servic
 physical input or hardware transition was exercised. Existing private candidate
 artifacts were not overwritten or upgraded by this work.
 
+## Pinned numeric movement and memory lookup
+
+`controlled_source.rewrite_recognizers(source_bytes)` is an explicit extension
+of the 15-definition selected artifact. It emits 24 verified definitions,
+including nine additional shape-pinned helpers: event/chord checks, memory-only
+keysym lookup, numeric cell lookup, tracking-ID bookkeeping, key replacement and
+movement recognition. `rewrite_selected()` retains its previous refusal surface.
+Both return inert GPLv2 bytes, with no imports, bootstrap or deployment API.
+
+Assignments and movement releases use the same owner lock and acknowledged
+per-slot ledger boundary. Numeric key rotation and both immediate/deferred press
+preferences remain available; failed release retains old ownership/assignment.
+Tracking ID zero is treated as a live contact, not an end/reset. Empty cells and
+out-of-grid lookup remain absence. Unresolved text/Unicode and lazy legacy keymap
+initialization explicitly refuse; they cannot rebuild uinput or load a layout.
+No user option is silently disabled to make this test pass.
+
+On 2026-10-24, 14 synthetic tests passed on Python 3.11 and 3.13. The optional
+exact-source smoke additionally ran the 24-definition derivative with fake
+resources, real numeric lookup/movement helpers, both press policies, tracking
+ID zero and an X/Y numeric listener stream. The old 32 selected-source regression
+groups still pass. The zero-ID reset regression failed before its correction.
+Remaining icon/slide/timer helpers in this smoke are explicitly stand-ins, **not
+adoption evidence**; whole-driver readiness stays refused.
+
 ## Immutable configuration and quiescent reload
 
 `configuration.parse_configuration()` converts at most 16 KiB of explicit legacy

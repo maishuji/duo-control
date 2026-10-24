@@ -4,9 +4,10 @@ PYTHONPATH=.:tests python3 -B tests/numberpad_controlled_source_smoke.py
 
 Reads only numberpad.py through the existing bounded SHA-256 reader. No config,
 .env, live settings, services, devices, local upstream tree or candidate access.
-Executes ONLY fifteen extracted/rewritten definitions after AST structural checks.
-The resulting derivative is GPL-v2, NOT deployable and never written to disk.
-Recognizer/layout helper stand-ins below are NOT adoption of those source owners.
+Executes ONLY fifteen selected definitions and an opt-in 24-definition numeric
+recognizer derivative after AST structural checks. Both stay in memory, GPL-v2
+and NONDEPLOYABLE. Remaining icon/slide/layout inputs still use explicit stand-ins;
+only the nine pinned numeric movement/memory lookup helpers are additionally adopted.
 """
 
 import ast
@@ -55,6 +56,67 @@ def dependencies(ns):
                  "abs_mt_slot_y_init_values", "abs_mt_slot_y_values", "abs_mt_slot_y_previous_values"):
         ns[name] = SlotArray([0, 0])
     ns["abs_mt_slot_numpad_key"] = SlotArray(ns["abs_mt_slot_numpad_key"])
+
+
+def recognizer_checks(original, transport):
+    from test_numberpad_source_recognizers import memory_dependencies
+
+    artifact = controlled_source.rewrite_recognizers(original)
+    tree = ast.parse(artifact.source_bytes)
+    expected = {"_send_transport", "enable_transport", "disable_transport",
+                *dict(controlled_source.SELECTED_SHAPES), *dict(controlled_source.AUXILIARY_SHAPES),
+                *dict(controlled_source.RECOGNIZER_SHAPES),
+                *(f"_{name}_transport" for name, _ in controlled_source.AUXILIARY_SHAPES)}
+    assert len(tree.body) == 24 and {n.name for n in tree.body} == expected
+    assert all(type(n) is ast.FunctionDef and not n.decorator_list for n in tree.body)
+    assert not any(isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)) for n in ast.walk(tree))
+    assert not artifact.deployable
+    harness = ControlledDriverTests()
+    try:
+        for deferred in (0, 1):
+            binding, ns, ui, bus, settings = harness.runtime(
+                artifact=artifact, transport_artifact=transport)
+            memory_dependencies(binding, ns)
+            # Reinstall the pinned helpers AFTER fake resource/memory setup so
+            # no lookup/movement/tracking stand-in can satisfy these assertions.
+            exec(compile(tree, "<24 exact definitions; fake resources only>", "exec"), ns)
+            binding.resynchronize((-1, -1), current_slot=0)
+            ns["press_key_when_is_done_untouch"] = deferred
+            ns["abs_mt_slot_numpad_key"][0] = None
+            before = tuple(ns["abs_mt_slot_x_values"])
+            ns["set_tracking_id"](0)
+            assert tuple(ns["abs_mt_slot_x_values"]) == before
+            ns["abs_mt_slot_numpad_key"][0] = binding._codes[79]
+            if not deferred:
+                ns["pressed_numpad_key"]()
+            ns["abs_mt_slot_x_values"][0] = 150
+            ns["is_not_finger_moved_to_another_key"]()
+            assert binding.ledger.owned_keys == {80}
+            ns["unpressed_numpad_key"]()
+            assert not binding.ledger.owned_keys
+            assert [batch[0] for batch in ui.batches] == [
+                (1, 79, 1), (1, 79, 0), (1, 80, 1), (1, 80, 0)]
+            assert not bus.values and not settings
+
+        binding, ns, ui, bus, settings = harness.runtime(
+            artifact=artifact, transport_artifact=transport)
+        memory_dependencies(binding, ns)
+        exec(compile(tree, "<24 exact definitions; fake resources only>", "exec"), ns)
+        binding.resynchronize((-1, -1), current_slot=0)
+        harness.run_stream(binding, ns, [
+            event(3, 57, 0), event(3, 53, 50), event(3, 54, 50), event(0, 0, 0),
+            event(1, 325, 1), event(3, 53, 150), event(3, 54, 60),
+            event(1, 325, 0), event(3, 57, -1), event(0, 0, 0),
+        ])
+        assert [batch[0] for batch in ui.batches] == [
+            (1, 79, 1), (1, 79, 0), (1, 80, 1), (1, 80, 0)]
+        assert not binding.ledger.owned_keys
+        assert not binding.observe().ownership_ready and not binding.observe().mode3_profile_ready
+        assert not bus.values and not settings
+    finally:
+        harness.doCleanups()
+    print("PASS: 24 exact definitions; real numeric lookup, tracking-zero, rotation and X/Y listener path")
+    print(f"recognizers_sha256={artifact.sha256}")
 
 
 def main():
@@ -202,6 +264,7 @@ def main():
         assert bus.events.index(("exit", 4)) < bus.events.index(("xinput", "set-prop", "1"))
     finally:
         harness.doCleanups()
+    recognizer_checks(original, transport)
     assert original == prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
                                         controlled_source.SOURCE_SHA256)
     print(f"PASS: {len(regressions)} exact rewritten-listener/auxiliary/ownership/shutdown regression groups")

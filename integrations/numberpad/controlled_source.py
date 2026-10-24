@@ -7,6 +7,8 @@ idle/wake/brightness helpers; slide binding and move-to-another-key paths refuse
 layout and timer dependencies still belong to the owner; this is NOT their
 adoption or permission to execute the original module to obtain them.
 
+rewrite_recognizers explicitly adds pinned memory-only movement/lookup helpers;
+rewrite_selected keeps its original refusal surface and fifteen definitions.
 Config/pollers/lifecycle/keymap listeners and the remaining source helpers are
 not adopted. ControlledDriver consequently never asserts whole-source ownership
 or MODE3 readiness. In particular do not load this into the installed driver.
@@ -33,6 +35,17 @@ AUXILIARY_SHAPES = (
     ("increase_brightness", "4853af398ab15a97bb7a39480d4b77c52c9e033e5ddd685f6c1ff20affa999db"),
     ("cancel_idle_numpad", "f8fc96a4438d9776a7729ca4d676479df8dd467c0d01c755171633ba27e00f62"),
     ("idle_numpad", "905fd122d352a3d261bbd89ed33e7a8bd02d7c5ca98ce4a32e739b0910507148"),
+)
+RECOGNIZER_SHAPES = (
+    ("get_keysym_name_associated_to_evdev_key_reflecting_current_layout", "4e10a5f0097f6aff0a1289a85d63b6abea77ce4ef9343edd50fb8b5931d52dab"),
+    ("get_evdev_key_for_char", "6c2936c8d9081c946f274e269b54e38d28b97381ed365a0bb5e291b18e8a2849"),
+    ("isEvent", "ad3d4c5d016b5facda407a5c048448def5fb82be1c3279808fef93df413c87db"),
+    ("isEventList", "fcff5dca8375ec03b9ecf10bf3e4b67d7c96d723b73179c5054406daef12a2ef"),
+    ("set_tracking_id", "6177a878d4924ae167b20b70363056a54b1c706a84bedc52c3fa098c06c213d4"),
+    ("replaced_numpad_key", "a8366811f562fe3c9b3493855af7567ac657212c81a30ce5427b5bf23f1faca5"),
+    ("get_evdev_key_for_numpad_layout_key", "041ef7b05b8434a120288012da6b96db46b145d9971bc4801e57190963869434"),
+    ("get_touched_key", "0669f97140d629df143d569ad843273e2c20608a06cbb276a06df09b1625f070"),
+    ("is_not_finger_moved_to_another_key", "ffc8db2b56b19a8fee0f4789bb74b34abd65f9533c0fe6b871d64c9f6495a4a1"),
 )
 _REFUSED_CALLS = {
     "use_bindings_for_touchpad_left_icon_slide_function",
@@ -118,8 +131,82 @@ class _SelectedRewrite(ast.NodeTransformer):
         return node
 
 
-def _selected(tree):
-    expected = dict((*SELECTED_SHAPES, *AUXILIARY_SHAPES))
+class _RecognizerRewrite(_SelectedRewrite):
+    """Opt-in movement adoption; no lazy layout loading or Unicode fallback."""
+
+    def __init__(self):
+        super().__init__()
+        self.function = None
+
+    def visit_FunctionDef(self, node):
+        previous, self.function = self.function, node.name
+        try:
+            self.generic_visit(node)
+            if node.name == "get_evdev_key_for_numpad_layout_key":
+                # Empty cells remain empty. Unresolved text must not silently fall
+                # through to None or reach the legacy Unicode/uinput-reset chain.
+                empty = ast.parse("if numpad_layout_key is None:\n    return None").body[0]
+                globals_ = [n for n in node.body if isinstance(n, ast.Global)]
+                body = [n for n in node.body if not isinstance(n, ast.Global)]
+                node.body = globals_ + [empty] + body + [ast.Expr(value=_call(
+                    "refuse_path", ast.Constant("unresolved layout/Unicode key")))]
+            return node
+        finally:
+            self.function = previous
+
+    def visit_Compare(self, node):
+        # Linux tracking ID zero is a live contact, not the release sentinel -1.
+        # Both comparisons are shape-pinned; the second is the independently
+        # authored test original's inverse spelling of the same legacy mistake.
+        if (self.function == "set_tracking_id" and type(node.left) is ast.Name
+                and node.left.id == "value" and len(node.ops) == 1
+                and len(node.comparators) == 1 and isinstance(node.comparators[0], ast.Constant)
+                and type(node.comparators[0].value) is int and node.comparators[0].value == 0):
+            if type(node.ops[0]) is ast.Gt:
+                node.ops[0] = ast.GtE()
+            elif type(node.ops[0]) is ast.LtE:
+                node.ops[0] = ast.Lt()
+        return self.generic_visit(node)
+
+    def visit_Return(self, node: ast.Return):
+        self.generic_visit(node)
+        if self.function != "get_evdev_key_for_numpad_layout_key":
+            return node
+        if node.value is None:
+            raise transport.ExtractionError("unexpected empty numeric lookup return")
+        # Evaluate a lookup exactly once, before validating its numeric result.
+        guard = ast.parse(
+            "if not (isEvent(_recognized_key) or isEventList(_recognized_key)):\n"
+            "    _controlled.refuse_path('unresolved layout/Unicode key')"
+        ).body[0]
+        return [ast.Assign(targets=[ast.Name(id="_recognized_key", ctx=ast.Store())],
+                           value=node.value), guard,
+                ast.Return(value=ast.Name(id="_recognized_key", ctx=ast.Load()))]
+
+    def visit_Call(self, node):
+        if type(node.func) is ast.Name:
+            if node.func.id == "is_not_finger_moved_to_another_key":
+                return self.generic_visit(node)
+            if node.func.id in {
+                "set_defaults_keysym_name_associated_to_evdev_key_reflecting_current_layout",
+                "get_events_for_unicode_char", "reset_udev_device", "enable_key",
+            }:
+                return ast.copy_location(_call("refuse_path", ast.Constant(node.func.id)), node)
+        if (type(node.func) is ast.Attribute and type(node.func.value) is ast.Name
+                and node.func.value.id == "xkb" and node.func.attr == "keysym_from_name"):
+            return ast.copy_location(_call("refuse_path", ast.Constant("Unicode keysym fallback")), node)
+        return super().visit_Call(node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
+        if self.function == "get_touched_key":
+            # Out-of-grid is ordinary absence, not an input/transport failure.
+            self.generic_visit(node)
+            return node
+        return super().visit_ExceptHandler(node)
+
+
+def _selected(tree, additional_shapes=()):
+    expected = dict((*SELECTED_SHAPES, *AUXILIARY_SHAPES, *additional_shapes))
     found = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in expected:
@@ -128,6 +215,8 @@ def _selected(tree):
                 raise transport.ExtractionError("selected definition identity/shape mismatch")
             if node.decorator_list or node.returns or any(arg.annotation for arg in node.args.args):
                 raise transport.ExtractionError("selected definition-time effects refused")
+            if node.name in dict(additional_shapes):
+                transport._definition(node, [arg.arg for arg in node.args.args])
             found[node.name] = copy.deepcopy(node)
     if found.keys() != expected.keys():
         raise transport.ExtractionError("missing selected definitions")
@@ -221,23 +310,17 @@ def _listener_wake_first(loop):
     loop.body = [wake] + [n for n in loop.body if n is not wake]
 
 
-def rewrite_selected(source: bytes) -> SelectedArtifact:
-    """Verify exact original and emit ONLY selected rewritten definitions as bytes.
-
-    No path/pin override or execution hook. Source drift fails closed. The emitted
-    fifteen definitions require an explicit `_controlled` binding and owner-supplied
-    memory/pure dependencies; acquiring those by executing the whole driver is
-    forbidden. Ordinary tests independently repin synthetic originals internally.
-    """
+def _rewrite_selected(source: bytes, *, recognizers=False) -> SelectedArtifact:
+    additional_shapes = RECOGNIZER_SHAPES if recognizers else ()
     if (type(source) is not bytes or len(source) > prep.MAX_SOURCE_BYTES
             or hashlib.sha256(source).hexdigest() != SOURCE_SHA256):
         raise transport.ExtractionError("selected source SHA-256 identity mismatch")
     try:
-        functions = _selected(ast.parse(source.decode("utf-8")))
+        functions = _selected(ast.parse(source.decode("utf-8")), additional_shapes)
         artifact = transport.extract_transport(source)
         prepared = {n.name: n for n in ast.parse(prep.transform(source)).body
                     if type(n) is ast.FunctionDef and n.name in dict(AUXILIARY_SHAPES)}
-        rewrite = _SelectedRewrite()
+        rewrite = _RecognizerRewrite() if recognizers else _SelectedRewrite()
         emitted = []
         for name, function in functions.items():
             if name in dict(AUXILIARY_SHAPES):
@@ -297,12 +380,40 @@ def rewrite_selected(source: bytes) -> SelectedArtifact:
             "# strip config persistence and pre-wake state changes; no post-I/O fallback.\n"
             "# NOT deployable: config/pollers/layout/lifecycle/other helpers unadopted.\n"
         )
+        if recognizers:
+            header += (
+                "# Opt-in: pinned numeric movement and memory-only lookup definitions adopted.\n"
+                "# Lazy keymap initialization, Unicode/remap and direct input writers refused.\n"
+                "# Options unchanged; remaining recognizers and whole-profile readiness unadopted.\n"
+            )
         result = (header + ast.unparse(tree) + "\n").encode()
         auxiliary_names = {f"_{name}_transport" for name, _ in AUXILIARY_SHAPES}
         auxiliary_shapes = tuple((n.name, prep._shape_sha256(n)) for n in ast.parse(result).body
                                  if type(n) is ast.FunctionDef and n.name in auxiliary_names)
         return SelectedArtifact(result, hashlib.sha256(result).hexdigest(),
-                                artifact.provenance, (*SELECTED_SHAPES, *AUXILIARY_SHAPES),
+                                artifact.provenance,
+                                (*SELECTED_SHAPES, *AUXILIARY_SHAPES, *additional_shapes),
                                 auxiliary_shapes)
     except (SyntaxError, UnicodeError) as error:
         raise transport.ExtractionError("invalid selected source") from error
+
+
+def rewrite_selected(source: bytes) -> SelectedArtifact:
+    """Emit the original fifteen pinned definitions, with movement still refused.
+
+    No path/pin override, imports or execution. The owner supplies memory and pure
+    dependencies without executing the whole original module.
+    """
+    return _rewrite_selected(source)
+
+
+def rewrite_recognizers(source: bytes) -> SelectedArtifact:
+    """Explicitly emit selected definitions plus nine pinned memory-only helpers.
+
+    Uses the same owner mutation/assignment gates; no runtime binding or readiness
+    change. Owner-verified keymap/geometry/codes must already exist. Resolved
+    numeric symbols, chords, rotation and both press policies are retained;
+    unresolved Unicode and lazy keymap initialization refuse without callbacks.
+    Remaining icon/slide/timer dependencies are NOT adopted. No I/O occurs here.
+    """
+    return _rewrite_selected(source, recognizers=True)
