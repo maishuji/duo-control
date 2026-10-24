@@ -291,7 +291,10 @@ writes, full driver adoption and hardware behavior remain untested by this step.
 
 The [selected real-source binding](numberpad-source-adoption.md#selected-real-source-binding)
 now routes the extracted listener, press/release and reset definitions through
-contact/frame and owned-key accounting under the shared lock. These paths have
+contact/frame and owned-key accounting under the shared lock. Selected source
+idle/wake/brightness paths also use that boundary, with runtime-only post-ack
+commits, no persistence claims, and no idle while contacts/owned keys remain.
+These paths have
 exact-source fake acceptance, including per-slot release and interrupted close.
 The binding deliberately refuses public control readiness because the remaining
 owners below are not adopted. The installed source and private candidate are

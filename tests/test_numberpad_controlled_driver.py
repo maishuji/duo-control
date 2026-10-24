@@ -62,9 +62,13 @@ def unpressed_numpad_key(replaced_by_key=None):
         set_none_to_current_mt_slot()
 
 def listen_touchpad_events():
-    global abs_mt_slot_value, unsupported_abs_mt_slot
+    global abs_mt_slot_value, unsupported_abs_mt_slot, is_idled, last_event_time
     try:
         for e in d_t.events():
+            last_event_time = time()
+            if is_idled:
+                is_idled = False
+                cancel_idle_numpad()
             if e.type.value == 3 and e.code.value == 47:
                 abs_mt_slot_value = e.value
             if e.type.value == 3 and e.code.value == 57:
@@ -76,6 +80,9 @@ def listen_touchpad_events():
                     pressed_numpad_key()
                 elif e.value == 0:
                     unpressed_numpad_key()
+            if e.code.value == 5 and is_pressed_touchpad_top_left_icon() and takes_top_left_icon_touch_longer_then_set_up_activation_time():
+                increase_brightness()
+                continue
             if e.code.value == 5:
                 local_numlock_pressed()
                 continue
@@ -89,7 +96,7 @@ def listen_touchpad_events():
                 local_numlock_pressed()
                 continue
             if e.code.value == 9:
-                cancel_idle_numpad()
+                use_bindings_for_touchpad_left_icon_slide_function()
             if e.code.value == 10:
                 pressed_numpad_key()
             if e.code.value == 11:
@@ -103,7 +110,31 @@ def listen_touchpad_events():
         for e in dev.sync(True):
             pass
 '''
-SYNTHETIC = TRANSPORT + SELECTED
+# Independently authored policies for the additional source extraction. The wake
+# original is already supplied by TRANSPORT; no upstream module is vendored.
+AUXILIARY = b'''
+def increase_brightness():
+    global brightness
+    if brightness + 1 >= len(backlight_levels):
+        brightness = 0
+    else:
+        brightness += 1
+    config_set(CONFIG_LAST_BRIGHTNESS, backlight_levels[brightness])
+    send_value_to_touchpad_via_i2c(backlight_levels[brightness])
+
+def idle_numpad():
+    global brightness
+    if len(backlight_levels):
+        idle_brightness_level_index = int(idle_brightness / (100 / len(backlight_levels)))
+        if idle_brightness_level_index > 0:
+            send_value_to_touchpad_via_i2c(backlight_levels[idle_brightness_level_index - 1])
+        else:
+            send_value_to_touchpad_via_i2c("0x00")
+    else:
+        send_value_to_touchpad_via_i2c("0x00")
+    config_set(CONFIG_IDLED, True)
+'''
+SYNTHETIC = TRANSPORT + AUXILIARY + SELECTED
 
 
 class Code:
@@ -208,6 +239,9 @@ class ControlledDriverTests(unittest.TestCase):
             (source, "SELECTED_SHAPES", tuple((n.name, prep._shape_sha256(n))
                 for n in ast.parse(SYNTHETIC).body if isinstance(n, ast.FunctionDef)
                 and n.name in dict(source.SELECTED_SHAPES))),
+            (source, "AUXILIARY_SHAPES", tuple((n.name, prep._shape_sha256(n))
+                for n in ast.parse(SYNTHETIC).body if isinstance(n, ast.FunctionDef)
+                and n.name in dict(source.AUXILIARY_SHAPES))),
         ):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -244,6 +278,9 @@ class ControlledDriverTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, output, b"")
 
         ns.update(numlock=enabled, enabled_touchpad_pointer=3, udev=uinput,
+                  is_idled=False, idle_brightness=50, last_event_time=0, time=lambda: 100.0,
+                  is_pressed_touchpad_top_left_icon=lambda: False,
+                  takes_top_left_icon_touch_longer_then_set_up_activation_time=lambda: True,
                   abs_mt_slot_value=0, abs_mt_slot_numpad_key=SlotArray([key, None]),
                                     isEventList=lambda value: isinstance(value, list),
                                     isEvent=lambda value: isinstance(value, Code),
@@ -263,7 +300,7 @@ class ControlledDriverTests(unittest.TestCase):
         ns["_controlled"] = binding
         tree = ast.parse(artifact.source_bytes)
         self.assertTrue(all(type(node) is ast.FunctionDef for node in tree.body))
-        exec(compile(tree, "<synthetic selected definitions only>", "exec"), ns)
+        exec(compile(tree, "<selected definitions only; fake dependencies>", "exec"), ns)
         self.addCleanup(binding.close, 1)
         binding.resynchronize((-1, -1), current_slot=1)
         return binding, ns, uinput, bus, commands
@@ -277,6 +314,523 @@ class ControlledDriverTests(unittest.TestCase):
         listener_dependencies(ns)
         binding.resynchronize((-1, -1), current_slot=0)
         return binding, ns, ui, bus, settings
+
+    def assert_idle_refused_without_mutation(self, binding, ns, ui, bus):
+        before = (ns["brightness"], ns["is_idled"], ns["last_event_time"],
+                  tuple(ns["abs_mt_slot_numpad_key"]), tuple(ns["abs_mt_slot_x_values"]),
+                  binding.ledger.owned_keys, tuple(ui.batches))
+        snapshot = binding.dispatcher.query()
+        with self.assertRaises(SliceRefused):
+            ns["idle_numpad"]()
+        self.assertEqual((ns["brightness"], ns["is_idled"], ns["last_event_time"],
+                          tuple(ns["abs_mt_slot_numpad_key"]), tuple(ns["abs_mt_slot_x_values"]),
+                          binding.ledger.owned_keys, tuple(ui.batches)), before)
+        self.assertFalse(bus.events)
+        self.assertFalse(binding._faulted)
+        self.assertFalse(binding.adapter.uncertain)
+        self.assertEqual(binding.dispatcher.query(), snapshot)
+
+    def test_aux_idle_refuses_owned_downs_until_source_release_acknowledges(self):
+        b, ns, ui, bus, _ = self.numeric_runtime()
+        self.assertEqual(b.contacts.active_contacts, 0)
+        ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+        ns["pressed_numpad_key"]()
+        self.assertEqual(b.ledger.owned_keys, {79})
+        self.assert_idle_refused_without_mutation(b, ns, ui, bus)
+        ns["unpressed_numpad_key"]()
+        self.assertFalse(b.ledger.owned_keys)
+        self.assertEqual(ui.batches[-1], ((1, 79, 0), (0, 0, 0)))
+        ns["idle_numpad"]()
+        self.assertTrue(ns["is_idled"])
+        self.assertEqual(bus.values, [0])
+        self.assertFalse(b._faulted)
+
+    def test_aux_idle_refuses_active_contacts_and_pending_up_until_real_report(self):
+        b, ns, ui, bus, _ = self.numeric_runtime()
+        def events():
+            yield from [event(3, 57, 100), event(0, 0, 0)]
+            self.assertEqual(b.contacts.active_contacts, 1)
+            self.assertFalse(b.ledger.owned_keys)
+            self.assert_idle_refused_without_mutation(b, ns, ui, bus)
+            yield event(3, 57, -1)
+            self.assertIsNone(b.contacts.active_contacts)
+            self.assertFalse(b.contacts.requires_resynchronization)
+            self.assert_idle_refused_without_mutation(b, ns, ui, bus)
+            yield event(0, 0, 0)
+            self.assertEqual(b.contacts.active_contacts, 0)
+            ns["idle_numpad"]()
+            self.assertTrue(ns["is_idled"])
+        self.run_stream(b, ns, events())
+        self.assertEqual(bus.values, [0])
+        self.assertFalse(b._faulted)
+
+    def test_aux_idle_refuses_dirty_or_lost_contacts_without_fault_or_stale_commit(self):
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                b, ns, ui, bus, _ = self.numeric_runtime()
+                with b.event(event(3, 47, -1 if lost else 0)):
+                    pass
+                self.assertIsNone(b.contacts.active_contacts)
+                self.assertEqual(b.contacts.requires_resynchronization, lost)
+                self.assert_idle_refused_without_mutation(b, ns, ui, bus)
+                with b.event(event(0, 0, 0)):
+                    pass
+                if lost:
+                    self.assertIsNone(b.contacts.active_contacts)
+                    self.assert_idle_refused_without_mutation(b, ns, ui, bus)
+                    b.resynchronize((-1, -1), current_slot=0)
+                self.assertEqual(b.contacts.active_contacts, 0)
+                ns["idle_numpad"]()
+                self.assertEqual(bus.values, [0])
+                self.assertTrue(ns["is_idled"])
+                self.assertFalse(b._faulted)
+
+    def test_aux_idle_does_not_write_while_key_release_ack_is_pending(self):
+        b, ns, ui, bus, _ = self.numeric_runtime()
+        ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+        ns["pressed_numpad_key"]()
+        ui.started.clear()
+        ui.block = True
+        failures = []
+        def release():
+            try:
+                ns["unpressed_numpad_key"]()
+            except BaseException as error:
+                failures.append(error)
+        worker = Thread(target=release)
+        worker.start()
+        try:
+            self.assertTrue(ui.started.wait(1))
+            with self.assertRaises(SliceRefused):
+                ns["idle_numpad"]()
+            self.assertFalse(bus.events)
+            self.assertFalse(ns["is_idled"])
+            self.assertFalse(b._faulted)
+        finally:
+            ui.resume.set()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(failures)
+        self.assertFalse(b.ledger.owned_keys)
+        ns["idle_numpad"]()
+        self.assertEqual(bus.values, [0])
+        self.assertTrue(ns["is_idled"])
+
+    def test_aux_wake_and_brightness_do_not_require_all_up_or_empty_ledger(self):
+        for contact_state in ("active", "dirty", "lost"):
+            with self.subTest(contact_state=contact_state):
+                b, ns, _, bus, _ = self.numeric_runtime()
+                b.resynchronize((100, -1), current_slot=0)
+                ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+                ns["pressed_numpad_key"]()
+                if contact_state != "active":
+                    with b.event(event(3, 47, -1 if contact_state == "lost" else 0)):
+                        pass
+                ns.update(backlight_levels=["0x03", "0x07"], brightness=0)
+                ns["increase_brightness"]()
+                self.assertEqual(ns["brightness"], 1)
+                # Owner-supplied legacy idle state: wake must remain available
+                # even when the newly guarded idle path could not create it.
+                ns["is_idled"] = True
+                ns["cancel_idle_numpad"]()
+                self.assertFalse(ns["is_idled"])
+                self.assertEqual(bus.values, [7, 7])
+                self.assertEqual(b.ledger.owned_keys, {79})
+                self.assertFalse(b._faulted)
+                b.ledger.release_keys(frozenset({79}))
+
+    def test_aux_listener_failed_wake_preserves_idled_and_legacy_state(self):
+        b, ns, ui, bus, _ = self.numeric_runtime()
+        ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+        ns["pressed_numpad_key"]()
+        ns["is_idled"], ns["last_event_time"] = True, 73
+        bus.failure_at, bus.phase = 1, "write"
+        before = tuple(ns["abs_mt_slot_numpad_key"])
+        with self.assertRaises(OSError):
+            self.run_stream(b, ns, [event(1, 325, 0)])
+        self.assertTrue(ns["is_idled"], "failed wake must not publish awake")
+        self.assertEqual(ns["last_event_time"], 73)
+        self.assertEqual(tuple(ns["abs_mt_slot_numpad_key"]), before)
+        self.assertEqual(b.ledger.owned_keys, {79})
+        self.assertEqual(len(ui.batches), 1)
+
+    def test_aux_empty_table_idle_then_listener_event_wakes_with_pre_io_default(self):
+        for levels in ([], ()):
+            for index_kind, index in (("missing", None), ("value", None), ("value", 0),
+                                      ("value", -1), ("value", 99), ("value", 1 << 200)):
+                with self.subTest(levels=levels, index_kind=index_kind, index=index):
+                    b, ns, ui, bus, settings = self.numeric_runtime()
+                    ns["backlight_levels"] = levels
+                    if index_kind == "missing":
+                        ns.pop("brightness")
+                    else:
+                        ns["brightness"] = index
+                    step = bus.step
+                    def inspect(phase):
+                        # Includes context exit: awake is published only AFTER
+                        # all phases of the one wake write acknowledge.
+                        self.assertIs(ns["is_idled"], bus.attempts == 2)
+                        step(phase)
+                    bus.step = inspect
+                    send = ui.send_events
+                    def numeric(events):
+                        self.assertFalse(ns["is_idled"])
+                        self.assertEqual(bus.values, [0, 1])
+                        return send(events)
+                    ui.send_events = numeric
+                    ns["idle_numpad"]()
+                    self.assertTrue(ns["is_idled"])
+                    self.assertEqual(bus.values, [0])
+                    self.run_stream(b, ns, [event(3, 57, 100), event(0, 0, 0),
+                        event(1, 325, 1), event(3, 57, -1), event(1, 325, 0), event(0, 0, 0)])
+                    self.assertEqual(bus.values, [0, 1])
+                    self.assertEqual(bus.attempts, 2)
+                    self.assertFalse(ns["is_idled"])
+                    self.assertEqual(len(ui.batches), 2)
+                    self.assertFalse(b.ledger.owned_keys)
+                    self.assertFalse(b._faulted)
+                    self.assertFalse(settings)
+                    self.assertEqual("brightness" in ns, index_kind != "missing")
+                    if index_kind != "missing":
+                        self.assertEqual(ns["brightness"], index)
+                    with self.assertRaises(SliceRefused):
+                        ns["increase_brightness"]()
+                    self.assertEqual(bus.attempts, 2)
+
+    def test_aux_empty_table_wake_failures_never_retry_or_process_numeric(self):
+        for phase in ("open", "enter", "encode", "write", "exit"):
+            for absent_index in (False, True):
+                with self.subTest(phase=phase, absent_index=absent_index):
+                    b, ns, ui, bus, _ = self.numeric_runtime()
+                    ns["backlight_levels"] = []
+                    if absent_index:
+                        ns.pop("brightness")
+                    ns["idle_numpad"]()
+                    ns["last_event_time"] = 73
+                    fields = tuple(ns["abs_mt_slot_numpad_key"])
+                    coordinates = tuple(ns["abs_mt_slot_x_values"])
+                    bus.failure_at, bus.phase = 2, phase
+                    with self.assertRaises(OSError) as raised:
+                        self.run_stream(b, ns, [event(1, 325, 0)])
+                    self.assertIs(raised.exception, bus.error)
+                    self.assertEqual(bus.attempts, 2)
+                    self.assertEqual(bus.values, [0, 1] if phase in ("write", "exit") else [0])
+                    self.assertTrue(ns["is_idled"])
+                    self.assertEqual(ns["last_event_time"], 73)
+                    self.assertEqual(tuple(ns["abs_mt_slot_numpad_key"]), fields)
+                    self.assertEqual(tuple(ns["abs_mt_slot_x_values"]), coordinates)
+                    self.assertEqual("brightness" in ns, not absent_index)
+                    self.assertFalse(ui.batches)
+                    self.assertFalse(b.ledger.owned_keys)
+                    self.assertTrue(b._faulted)
+                    with self.assertRaises(SliceRefused):
+                        ns["pressed_numpad_key"]()
+                    self.assertFalse(ui.batches)
+
+    def test_aux_empty_table_wake_rejects_unsafe_indices_without_callbacks(self):
+        class IndexProbe:
+            calls = 0
+            def __index__(self):
+                self.calls += 1
+                raise AssertionError("index callback must never run")
+        class IndexSubclass(int):
+            pass
+        probe = IndexProbe()
+        for levels in ([], ["0x03"]):
+            for index in (True, False, 0.0, "0", [], {}, IndexSubclass(0), probe):
+                b, ns, _, bus, _ = self.numeric_runtime()
+                ns.update(backlight_levels=levels, brightness=index, is_idled=True)
+                with self.assertRaises(SliceRefused):
+                    ns["cancel_idle_numpad"]()
+                self.assertTrue(ns["is_idled"])
+                self.assertFalse(bus.events)
+                self.assertFalse(b._faulted)
+        self.assertEqual(probe.calls, 0)
+
+    def test_aux_successful_helpers_select_then_commit_runtime_only(self):
+        b, ns, ui, bus, settings = self.numeric_runtime()
+        ns.update(backlight_levels=["0x01", "0x03", "0x07", "0x0f"], brightness=1)
+        expected_state = [1, False]
+        step = bus.step
+        def inspect(phase):
+            self.assertEqual([ns["brightness"], ns["is_idled"]], expected_state)
+            step(phase)
+        bus.step = inspect
+        ns["idle_numpad"]()
+        self.assertTrue(ns["is_idled"])
+        expected_state[:] = [1, True]
+        ns["cancel_idle_numpad"]()
+        self.assertFalse(ns["is_idled"])
+        expected_state[:] = [1, False]
+        ns["increase_brightness"]()
+        self.assertEqual(ns["brightness"], 2)
+        ns["brightness"] = 3
+        expected_state[:] = [3, False]
+        ns["increase_brightness"]()
+        self.assertEqual(ns["brightness"], 0)
+        self.assertEqual(bus.values, [3, 3, 7, 1])
+        self.assertFalse(ui.batches)
+        self.assertFalse(settings)
+        self.assertFalse(b.observe().ownership_ready)
+        self.assertFalse(b.observe().mode3_profile_ready)
+        self.assertEqual(b.dispatcher.query().generation, 0)
+
+    def test_aux_invalid_parameters_refuse_without_io_or_terminal_fault(self):
+        cases = [(name, field, value) for name in ("increase_brightness", "cancel_idle_numpad")
+                 for field, value in (("brightness", -1), ("brightness", True), ("brightness", 99),
+                                      ("brightness", None))]
+        cases.append(("increase_brightness", "backlight_levels", []))
+        cases += [(name, field, value) for name in ("increase_brightness", "cancel_idle_numpad", "idle_numpad")
+                  for field, value in (("backlight_levels", None), ("backlight_levels", "0x03"),
+                                       ("backlight_levels", ["bad-byte"]), ("backlight_levels", ["0x100"]),
+                                       ("is_idled", 1), ("numlock", False))]
+        cases += [("idle_numpad", "idle_brightness", value)
+                  for value in (-1, 101, 10 ** 1000, True, "50", float("nan"), float("inf"))]
+        for name, field, value in cases:
+            with self.subTest(name=name, field=field, value=value):
+                b, ns, _, bus, _ = self.numeric_runtime()
+                ns[field] = value
+                before = ns["brightness"], ns["is_idled"]
+                with self.assertRaises(SliceRefused):
+                    ns[name]()
+                self.assertEqual((ns["brightness"], ns["is_idled"]), before)
+                self.assertFalse(bus.events)
+                self.assertFalse(b._faulted)
+                self.assertFalse(b.adapter.uncertain)
+
+    def test_aux_transport_failures_have_no_fallback_or_stale_commit(self):
+        for name in ("increase_brightness", "cancel_idle_numpad", "idle_numpad"):
+            for phase in ("open", "enter", "encode", "write", "exit"):
+                with self.subTest(name=name, phase=phase):
+                    b, ns, ui, bus, _ = self.numeric_runtime()
+                    ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+                    # Accepted idle can only have an empty ledger. Wake and
+                    # brightness still exercise held-key recovery on failure.
+                    owns_key = name != "idle_numpad"
+                    if owns_key:
+                        ns["pressed_numpad_key"]()
+                    ns["is_idled"] = name == "cancel_idle_numpad"
+                    before = ns["brightness"], ns["is_idled"]
+                    bus.failure_at, bus.phase = 1, phase
+                    with self.assertRaises(OSError) as raised:
+                        ns[name]()
+                    self.assertIs(raised.exception, bus.error)
+                    self.assertEqual(bus.attempts, 1)
+                    self.assertEqual((ns["brightness"], ns["is_idled"]), before)
+                    self.assertEqual(b.ledger.owned_keys, {79} if owns_key else set())
+                    self.assertEqual(len(ui.batches), int(owns_key))
+                    self.assertTrue(b._faulted)
+                    with self.assertRaises(SliceRefused):
+                        ns["pressed_numpad_key"]()
+                    b.ledger.release_keys(frozenset({79}) if owns_key else frozenset())
+                    self.assertFalse(b.ledger.owned_keys)
+
+    def test_aux_listener_failed_wake_blocks_numeric_at_every_transport_phase(self):
+        for phase in ("open", "enter", "encode", "write", "exit"):
+            b, ns, ui, bus, _ = self.numeric_runtime()
+            ns["is_idled"], ns["last_event_time"] = True, 73
+            before = tuple(ns["abs_mt_slot_numpad_key"])
+            bus.failure_at, bus.phase = 1, phase
+            with self.assertRaises(OSError):
+                self.run_stream(b, ns, [event(1, 325, 1)])
+            self.assertTrue(ns["is_idled"])
+            self.assertEqual(ns["last_event_time"], 73)
+            self.assertEqual(tuple(ns["abs_mt_slot_numpad_key"]), before)
+            self.assertFalse(ui.batches)
+            self.assertEqual(bus.attempts, 1)
+            self.assertTrue(b._faulted)
+
+    def test_aux_real_listener_wakes_before_numeric_and_adopts_brightness_site(self):
+        b, ns, ui, bus, settings = self.numeric_runtime()
+        ns.update(is_idled=True, backlight_levels=["0x03", "0x07"], brightness=0)
+        send = ui.send_events
+        def traced(events):
+            self.assertFalse(ns["is_idled"])
+            bus.events.append(("numeric",))
+            return send(events)
+        ui.send_events = traced
+        self.run_stream(b, ns, [event(3, 57, 100), event(0, 0, 0), event(1, 325, 1),
+                               event(3, 57, -1), event(1, 325, 0), event(0, 0, 0)])
+        self.assertLess(bus.events.index(("exit", 1)), bus.events.index(("numeric",)))
+        self.assertEqual(bus.values, [3])
+        b.resynchronize((-1, -1), current_slot=0)
+        ns.update(is_pressed_touchpad_top_left_icon=lambda: True,
+                  takes_top_left_icon_touch_longer_then_set_up_activation_time=lambda: True,
+                  top_left_icon_brightness_func_disabled=False)
+        self.run_stream(b, ns, [event(4, 5, 0)])
+        self.assertEqual((ns["brightness"], bus.values), (1, [3, 7]))
+        self.assertFalse(settings)
+
+    def test_aux_reserved_command_is_harmless_refusal_and_listener_does_not_continue(self):
+        b, ns, ui, bus, _ = self.numeric_runtime()
+        entered, finish = Event(), Event()
+        def callback(result):
+            entered.set()
+            finish.wait(2)
+        b.submit(False, b.dispatcher.instance, 0, callback)
+        self.assertTrue(entered.wait(1))
+        ns["is_idled"], ns["last_event_time"] = True, 73
+        try:
+            generation = b.dispatcher.query().generation
+            with self.assertRaises(SliceRefused):
+                self.run_stream(b, ns, [event(1, 325, 1)])
+            self.assertTrue(ns["is_idled"])
+            self.assertEqual(ns["last_event_time"], 73)
+            self.assertFalse(b._faulted)
+            self.assertFalse(ui.batches)
+            self.assertFalse(bus.events)
+            self.assertEqual(b.dispatcher.query().generation, generation)
+        finally:
+            finish.set()
+        with b.dispatcher._condition:
+            self.assertTrue(b.dispatcher._condition.wait_for(lambda: b.dispatcher._job is None, 1))
+        self.assertFalse(bus.events)  # No backlog/retry after the command finishes.
+        ns["cancel_idle_numpad"]()
+        self.assertFalse(ns["is_idled"])
+
+    def test_aux_active_transport_prevents_command_reservation_and_keeps_queries_responsive(self):
+        b, ns, _, bus, _ = self.numeric_runtime()
+        started, resume = Event(), Event()
+        failures = []
+        step = bus.step
+        def blocked(phase):
+            step(phase)
+            if phase == "write":
+                started.set()
+                if not resume.wait(2):
+                    raise AssertionError("fake auxiliary barrier timed out")
+        bus.step = blocked
+        def auxiliary():
+            try:
+                ns["idle_numpad"]()
+            except BaseException as error:
+                failures.append(error)
+        worker = Thread(target=auxiliary)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(1))
+            for submit in (b.submit, b.dispatcher.submit):
+                results = []
+                def callback(result):
+                    self.assertFalse(b._owns_lock())
+                    results.append(result)
+                result = submit(False, b.dispatcher.instance, 0, callback)
+                self.assertIsNotNone(result)
+                assert result is not None
+                self.assertEqual(result.outcome, Outcome.BUSY)
+                self.assertEqual(results, [result])
+                self.assertEqual(b.dispatcher.query().generation, 0)
+                self.assertFalse(b.dispatcher.query().busy)
+        finally:
+            resume.set()
+            worker.join(2)
+        self.assertFalse(failures)
+        self.assertTrue(ns["is_idled"])
+
+    def test_aux_idle_percentage_boundaries_preserve_the_source_policy(self):
+        for levels, percent, expected in (
+            (["0x01", "0x03", "0x07", "0x0f"], 0, 0),
+            (["0x01", "0x03", "0x07", "0x0f"], 24.9, 0),
+            (["0x01", "0x03", "0x07", "0x0f"], 25, 1),
+            (["0x01", "0x03", "0x07", "0x0f"], 100, 15),
+            (["0x03"], 99, 0), (["0x03"], 100, 3), ([], 50, 0),
+        ):
+            with self.subTest(levels=levels, percent=percent):
+                _, ns, _, bus, _ = self.numeric_runtime()
+                ns.update(backlight_levels=levels, idle_brightness=percent)
+                ns["idle_numpad"]()
+                self.assertEqual(bus.values, [expected])
+                self.assertTrue(ns["is_idled"])
+                self.assertEqual(ns["brightness"], 0)
+
+    def test_aux_running_mode3_command_does_not_queue_auxiliary_io(self):
+        b, ns, _, bus, _ = self.numeric_runtime()
+        started, resume, done = Event(), Event(), Event()
+        results = []
+        step = bus.step
+        def blocked(phase):
+            step(phase)
+            if phase == "write":
+                started.set()
+                if not resume.wait(2):
+                    raise AssertionError("fake MODE3 barrier timed out")
+        bus.step = blocked
+        def complete_test_observer():
+            return replace(b.observe(), ownership_ready=True, mode3_profile_ready=True)
+        with mock.patch.object(b.adapter, "_hooks", replace(b.hooks(), observe=complete_test_observer)):
+            b.submit(False, b.dispatcher.instance, 0, lambda result: record_result(results, done, result))
+            try:
+                self.assertTrue(started.wait(1))
+                for name in ("idle_numpad", "cancel_idle_numpad", "increase_brightness"):
+                    with self.assertRaises(SliceRefused):
+                        ns[name]()
+                self.assertEqual(bus.attempts, 1)
+                self.assertFalse(b._faulted)
+                self.assertTrue(b.dispatcher.query().busy)
+            finally:
+                resume.set()
+            self.assertTrue(done.wait(1))
+        self.assertEqual(results[0].outcome, Outcome.APPLIED_UNVERIFIED)
+        self.assertEqual(bus.values, [0])
+        self.assertFalse(ns["numlock"])
+        self.assertFalse(ns["is_idled"])
+        self.assertFalse(b._faulted)
+
+    def test_aux_closing_keeps_inflight_ack_and_release_only_recovery(self):
+        b, ns, _, bus, _ = self.numeric_runtime()
+        ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)
+        ns["pressed_numpad_key"]()
+        # Imported legacy idle state may still need waking with a held key.
+        # The selected idle path itself now refuses to create that situation.
+        ns["is_idled"] = True
+        started, resume = Event(), Event()
+        errors = []
+        step = bus.step
+        def blocked(phase):
+            step(phase)
+            if phase == "write":
+                started.set()
+                if not resume.wait(2):
+                    raise AssertionError("fake closing auxiliary barrier timed out")
+        bus.step = blocked
+        def auxiliary():
+            try:
+                ns["cancel_idle_numpad"]()
+            except BaseException as error:
+                errors.append(error)
+        worker = Thread(target=auxiliary)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(1))
+            self.assertFalse(b.close(0))
+            for name in ("idle_numpad", "cancel_idle_numpad", "increase_brightness"):
+                with self.assertRaises(SliceRefused):
+                    ns[name]()
+            self.assertEqual(bus.attempts, 1)
+            self.assertFalse(b.dispatcher.query().busy)
+        finally:
+            resume.set()
+            worker.join(2)
+        self.assertFalse(errors)
+        self.assertFalse(ns["is_idled"])  # Reflect the in-flight acknowledged wake.
+        self.assertTrue(b.close(1))
+        self.assertEqual(b.ledger.owned_keys, {79})
+        b.ledger.release_keys(frozenset({79}))
+        self.assertFalse(b.slot_owned_keys[0])
+
+    def test_aux_command_immediate_callback_runs_unlocked_and_can_use_auxiliary(self):
+        b, ns, _, bus, _ = self.numeric_runtime()
+        results = []
+        def callback(result):
+            self.assertFalse(b._owns_lock())
+            ns["idle_numpad"]()
+            results.append(result)
+        result = b.dispatcher.submit(True, b.dispatcher.instance, 0, callback)
+        assert result is not None
+        self.assertEqual(result.outcome, Outcome.UNCHANGED)
+        self.assertEqual(results, [result])
+        self.assertEqual(bus.values, [0])
+        self.assertEqual(b.dispatcher.callback_failures, 0)
 
     def test_listener_numeric_repetition_down_up_does_not_inject_an_extra_release(self):
         b, ns, ui, _, _ = self.numeric_runtime()
@@ -795,9 +1349,32 @@ class ControlledDriverTests(unittest.TestCase):
 
     def test_unadopted_side_effect_branch_is_an_explicit_refusal(self):
         b, ns, ui, bus, commands = self.runtime()
-        with self.assertRaisesRegex(SliceRefused, "cancel_idle_numpad"):
+        with self.assertRaisesRegex(SliceRefused, "use_bindings_for_touchpad_left_icon_slide_function"):
             self.run_stream(b, ns, [event(4, 9, 0)])
         self.assertEqual((ui.batches, bus.values, commands), ([], [], []))
+
+    def test_aux_source_and_prepared_shape_drift_fail_before_execution(self):
+        for name, _ in source.AUXILIARY_SHAPES:
+            tree = ast.parse(SYNTHETIC)
+            function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            function.body.append(ast.Pass())
+            changed = ast.unparse(ast.fix_missing_locations(tree)).encode()
+            with mock.patch.object(source, "SOURCE_SHA256", hashlib.sha256(changed).hexdigest()), \
+                    mock.patch.object(transport, "extract_transport", side_effect=AssertionError("shape check first")), \
+                    self.assertRaises(transport.ExtractionError):
+                source.rewrite_selected(changed)
+        prepared = prep.transform(SYNTHETIC)
+        tree = ast.parse(prepared)
+        wake = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cancel_idle_numpad")
+        lookup = wake.body[1]
+        assert isinstance(lookup, ast.Try)
+        fallback = lookup.handlers[0].body[0]
+        assert isinstance(fallback, ast.Assign)
+        fallback.value = ast.Constant("0x02")
+        changed = ast.unparse(ast.fix_missing_locations(tree)).encode()
+        with mock.patch.object(prep, "transform", side_effect=[prepared, changed]), \
+                self.assertRaisesRegex(transport.ExtractionError, "prepared wake selection shape"):
+            source.rewrite_selected(SYNTHETIC)
 
     def test_artifact_pin_structure_license_and_no_whole_source_execution(self):
         artifact = source.rewrite_selected(SYNTHETIC)
@@ -805,7 +1382,19 @@ class ControlledDriverTests(unittest.TestCase):
         self.assertIn(b"NOT deployable", artifact.source_bytes)
         tree = ast.parse(artifact.source_bytes)
         self.assertFalse(any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(tree)))
-        self.assertEqual(len(tree.body), 9)
+        self.assertEqual(len(tree.body), 15)
+        self.assertEqual(artifact.selected_original_shapes, (*source.SELECTED_SHAPES, *source.AUXILIARY_SHAPES))
+        auxiliary_names = {f"_{name}_transport" for name, _ in source.AUXILIARY_SHAPES}
+        self.assertEqual(dict(artifact.auxiliary_transport_shapes),
+                         {n.name: prep._shape_sha256(n) for n in tree.body
+                                                   if isinstance(n, ast.FunctionDef) and n.name in auxiliary_names})
+        for function in tree.body:
+            if isinstance(function, ast.FunctionDef) and function.name in auxiliary_names:
+                self.assertFalse(any(isinstance(n, ast.Global) for n in ast.walk(function)))
+                assigned = {n.id for n in ast.walk(function)
+                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+                self.assertFalse(assigned & {"brightness", "is_idled"})
+                self.assertNotIn("config_set", {n.id for n in ast.walk(function) if isinstance(n, ast.Name)})
         self.assertNotIn("local_numlock_pressed", {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
         with self.assertRaises(transport.ExtractionError):
             source.rewrite_selected(SYNTHETIC + b"# drift")

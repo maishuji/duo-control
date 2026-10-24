@@ -2,8 +2,8 @@
 
 Only the pinned transport, key press/release, legacy slot resets and touch listener
 are emitted. No imports, initialization, settings, installer or execution API.
-The listener retains recognition/coordinate logic, but refuses unadopted idle,
-brightness, slide binding and move-to-another-key paths. Its external recognizer,
+The listener retains recognition/coordinate logic and adopts runtime-only
+idle/wake/brightness helpers; slide binding and move-to-another-key paths refuse. Its external recognizer,
 layout and timer dependencies still belong to the owner; this is NOT their
 adoption or permission to execute the original module to obtain them.
 
@@ -14,8 +14,8 @@ or MODE3 readiness. In particular do not load this into the installed driver.
 
 import ast
 import copy
-from dataclasses import dataclass
 import hashlib
+from dataclasses import dataclass
 
 from . import prepare_driver as prep
 from . import source_transport as transport
@@ -29,8 +29,12 @@ SELECTED_SHAPES = (
     ("unpressed_numpad_key", "72e21514d1b3e21854791f96fb2bdfa576656a1003b368ccbe852e96c2ec947f"),
     ("listen_touchpad_events", "253fbf31341488d504f8fcc6ee3bfc633cbc32728ce25eeeb9c418b194f72fdc"),
 )
+AUXILIARY_SHAPES = (
+    ("increase_brightness", "4853af398ab15a97bb7a39480d4b77c52c9e033e5ddd685f6c1ff20affa999db"),
+    ("cancel_idle_numpad", "f8fc96a4438d9776a7729ca4d676479df8dd467c0d01c755171633ba27e00f62"),
+    ("idle_numpad", "905fd122d352a3d261bbd89ed33e7a8bd02d7c5ca98ce4a32e739b0910507148"),
+)
 _REFUSED_CALLS = {
-    "cancel_idle_numpad", "increase_brightness",
     "use_bindings_for_touchpad_left_icon_slide_function",
     "is_not_finger_moved_to_another_key", "pressed_pointer_button",
     "grab_current_slot", "ungrab_current_slot", "grab", "ungrab",
@@ -45,6 +49,7 @@ class SelectedArtifact:
     sha256: str
     provenance: transport.Provenance
     selected_original_shapes: tuple[tuple[str, str], ...]
+    auxiliary_transport_shapes: tuple[tuple[str, str], ...]
     deployable: bool = False
 
 
@@ -114,7 +119,7 @@ class _SelectedRewrite(ast.NodeTransformer):
 
 
 def _selected(tree):
-    expected = dict(SELECTED_SHAPES)
+    expected = dict((*SELECTED_SHAPES, *AUXILIARY_SHAPES))
     found = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in expected:
@@ -129,11 +134,98 @@ def _selected(tree):
     return found
 
 
+class _AuxiliarySend(ast.NodeTransformer):
+    def __init__(self, *, selection_only=False):
+        self.selection_only = selection_only
+
+    def visit_Expr(self, node):
+        if (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "send_value_to_touchpad_via_i2c"):
+            if node.value.keywords or len(node.value.args) != 1:
+                raise transport.ExtractionError("unexpected auxiliary transport signature")
+            value = copy.deepcopy(node.value.args[0])
+            if self.selection_only:
+                return ast.Assign(targets=[ast.Name(id="brightness_value", ctx=ast.Store())], value=value)
+            return ast.Expr(value=_call("auxiliary_send", value))
+        return self.generic_visit(node)
+
+
+def _auxiliary_definitions(original, prepared):
+    """Derive concrete selection/one-write functions, without state/config writes."""
+    function = copy.deepcopy(original)
+    function.name = f"_{original.name}_transport"
+    if original.name == "increase_brightness":
+        choices = [n for n in original.body if isinstance(n, ast.If)]
+        if len(choices) != 1:
+            raise transport.ExtractionError("unexpected brightness selection")
+        choice = copy.deepcopy(choices[0])
+        if (len(choice.body) != 1 or type(choice.body[0]) is not ast.Assign
+                or len(choice.orelse) != 1 or type(choice.orelse[0]) is not ast.AugAssign):
+            raise transport.ExtractionError("unexpected brightness index computation")
+        increment = choice.orelse[0]
+        choice.body[0].targets = [ast.Name(id="_next_brightness", ctx=ast.Store())]
+        choice.orelse = [ast.Assign(targets=[ast.Name(id="_next_brightness", ctx=ast.Store())],
+            value=ast.BinOp(left=ast.Name(id="brightness", ctx=ast.Load()),
+                            op=increment.op, right=increment.value))]
+        send = original.body[-1]
+        if (type(send) is not ast.Expr or type(send.value) is not ast.Call
+                or type(send.value.func) is not ast.Name
+                or send.value.func.id != "send_value_to_touchpad_via_i2c"):
+            raise transport.ExtractionError("unexpected brightness send")
+        selected = copy.deepcopy(send.value.args[0])
+        for node in ast.walk(selected):
+            if type(node) is ast.Name and node.id == "brightness":
+                node.id = "_next_brightness"
+        function.body = [choice,
+            ast.Assign(targets=[ast.Name(id="brightness_value", ctx=ast.Store())], value=selected),
+            prep._validate_brightness("brightness_value"),
+            ast.Expr(value=_call("auxiliary_send", ast.Name(id="brightness_value", ctx=ast.Load()))),
+            ast.Return(value=ast.Name(id="_next_brightness", ctx=ast.Load()))]
+    elif original.name == "cancel_idle_numpad":
+        if prep._shape_sha256(prepared) != dict(transport._PREPARED_SHAPES)[original.name]:
+            raise transport.ExtractionError("prepared wake selection shape mismatch")
+        # prep moves the write OUTSIDE the lookup/fallback try. Binding validation
+        # keeps nonempty-table indices strict and admits only absent/None/exact-int
+        # indices for the empty-table pre-I/O 0x01 default. No transport failure
+        # can be caught by this lookup fallback.
+        if (type(prepared.body[1]) is not ast.Try or type(prepared.body[2]) is not ast.Expr):
+            raise transport.ExtractionError("unexpected prepared wake selection")
+        function.body = [_AuxiliarySend().visit(copy.deepcopy(n)) for n in prepared.body[1:3]]
+    else:
+        choices = [n for n in original.body if isinstance(n, ast.If)]
+        if len(choices) != 1:
+            raise transport.ExtractionError("unexpected idle selection")
+        selection = _AuxiliarySend(selection_only=True).visit(copy.deepcopy(choices[0]))
+        function.body = [selection, prep._validate_brightness("brightness_value"),
+            ast.Expr(value=_call("auxiliary_send", ast.Name(id="brightness_value", ctx=ast.Load())))]
+    # Preserve the actual source entrypoint, but its acknowledged bookkeeping is
+    # now runtime-only and owned by the binding, never a config persistence claim.
+    wrapper = copy.deepcopy(original)
+    wrapper.body = [ast.Return(value=_call(original.name))]
+    return wrapper, function
+
+
+def _listener_wake_first(loop):
+    wakes = [n for n in loop.body if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Name) and n.test.id == "is_idled"]
+    if len(wakes) != 1:
+        raise transport.ExtractionError("expected one reviewed listener wake branch")
+    wake = wakes[0]
+    if (len(wake.body) != 2 or wake.orelse
+            or ast.dump(wake.body[0]) != ast.dump(ast.parse("is_idled = False").body[0])
+            or ast.dump(wake.body[1]) != ast.dump(ast.parse("cancel_idle_numpad()").body[0])):
+        raise transport.ExtractionError("unexpected listener pre-wake mutation")
+    wake.body = wake.body[1:]
+    # Wake precedes last_event_time AND every recognizer/key/coordinate mutation.
+    # Failure aborts the listener without clearing legacy state or injecting keys.
+    loop.body = [wake] + [n for n in loop.body if n is not wake]
+
+
 def rewrite_selected(source: bytes) -> SelectedArtifact:
     """Verify exact original and emit ONLY selected rewritten definitions as bytes.
 
     No path/pin override or execution hook. Source drift fails closed. The emitted
-    nine definitions require an explicit `_controlled` binding and owner-supplied
+    fifteen definitions require an explicit `_controlled` binding and owner-supplied
     memory/pure dependencies; acquiring those by executing the whole driver is
     forbidden. Ordinary tests independently repin synthetic originals internally.
     """
@@ -143,14 +235,21 @@ def rewrite_selected(source: bytes) -> SelectedArtifact:
     try:
         functions = _selected(ast.parse(source.decode("utf-8")))
         artifact = transport.extract_transport(source)
+        prepared = {n.name: n for n in ast.parse(prep.transform(source)).body
+                    if type(n) is ast.FunctionDef and n.name in dict(AUXILIARY_SHAPES)}
         rewrite = _SelectedRewrite()
+        emitted = []
         for name, function in functions.items():
+            if name in dict(AUXILIARY_SHAPES):
+                emitted.extend(_auxiliary_definitions(function, prepared[name]))
+                continue
             if name == "listen_touchpad_events":
                 loops = [n for n in ast.walk(function) if isinstance(n, ast.For)
                          and ast.dump(n.iter) == ast.dump(ast.parse("d_t.events()", mode="eval").body)]
                 if len(loops) != 1:
                     raise transport.ExtractionError("expected one real selected-device event loop")
                 loop = loops[0]
+                _listener_wake_first(loop)
                 loop.iter = _call("stream", loop.iter)
                 body = rewrite.visit(ast.Module(body=loop.body, type_ignores=[])).body
                 loop.body = [ast.With(items=[ast.withitem(context_expr=_call(
@@ -175,11 +274,11 @@ def rewrite_selected(source: bytes) -> SelectedArtifact:
                     guard.keywords = [ast.keyword(arg="require_contacts", value=ast.Constant(True))]
                 function.body = globals_ + [ast.With(items=[ast.withitem(
                     context_expr=guard, optional_vars=None)], body=body)]
-                functions[name] = function
+            emitted.append(function)
         if rewrite.gesture_arguments != [False, True, False, False] or rewrite.sends < 2:
             raise transport.ExtractionError("selected gesture/emission sites changed")
         tree = ast.fix_missing_locations(ast.Module(
-            body=ast.parse(artifact.source_bytes).body + list(functions.values()), type_ignores=[]))
+            body=ast.parse(artifact.source_bytes).body + emitted, type_ignores=[]))
         if any(isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.AsyncFunctionDef))
                for n in ast.walk(tree)):
             raise transport.ExtractionError("unexpected executable construct in selected definitions")
@@ -194,10 +293,16 @@ def rewrite_selected(source: bytes) -> SelectedArtifact:
             "# Changes: extract transport and selected input/reset/listener definitions;\n"
             "# slot-owned ledger sends and precise assignments; propagate errors; captured\n"
             "# gestures; refuse unadopted side effects; require explicit drop recovery.\n"
-            "# NOT deployable: config/pollers/idle/lifecycle/other helpers unadopted.\n"
+            "# Runtime-only auxiliary selection/writes; commit only after acknowledgment;\n"
+            "# strip config persistence and pre-wake state changes; no post-I/O fallback.\n"
+            "# NOT deployable: config/pollers/layout/lifecycle/other helpers unadopted.\n"
         )
         result = (header + ast.unparse(tree) + "\n").encode()
+        auxiliary_names = {f"_{name}_transport" for name, _ in AUXILIARY_SHAPES}
+        auxiliary_shapes = tuple((n.name, prep._shape_sha256(n)) for n in ast.parse(result).body
+                                 if type(n) is ast.FunctionDef and n.name in auxiliary_names)
         return SelectedArtifact(result, hashlib.sha256(result).hexdigest(),
-                                artifact.provenance, SELECTED_SHAPES)
+                                artifact.provenance, (*SELECTED_SHAPES, *AUXILIARY_SHAPES),
+                                auxiliary_shapes)
     except (SyntaxError, UnicodeError) as error:
         raise transport.ExtractionError("invalid selected source") from error

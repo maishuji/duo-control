@@ -7,7 +7,8 @@ importing/executing the original module. No global keyboard listener exists.
 
 This slice really binds selected sends, contacts, gestures, MODE3 hooks and
 bookkeeping. It NEVER asserts all-producer ownership/profile readiness: config,
-pollers, idle, lifecycle and other recognizer helpers are still unadopted. Public
+pollers, lifecycle and other recognizer helpers are still unadopted. Selected
+idle/wake/brightness updates are runtime-only, never persistence acknowledgments. Public
 commands therefore refuse without transport/settings mutation. There is no
 readiness=True switch. Known-on system NumLock remains an activation prerequisite;
 this API never synthesizes it. No exclusive grab or pointer-profile change.
@@ -17,12 +18,13 @@ all writes complete, raise on partial failure. A final SYN_REPORT is the flush;
 there is no invented asynchronous acknowledgment or physical delivery claim.
 """
 
+import math
 from _thread import RLock
 from contextlib import contextmanager
 from dataclasses import dataclass
-from threading import Event
+from threading import Event, current_thread
 
-from .controller import Controller, State, TappingPolicy
+from .controller import Controller, Outcome, Result, State, TappingPolicy
 from .dispatcher import Dispatcher
 from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
@@ -32,6 +34,55 @@ from .x11_tapping import X11TappingAdapter
 
 class SliceRefused(RuntimeError):
     """Selected source path is unavailable; never retry a possibly partial send."""
+
+
+class _AuxiliaryRefused(SliceRefused):
+    """Owner-side auxiliary admission/parameter refusal before a transport attempt."""
+
+
+class _SelectedDispatcher(Dispatcher):
+    """Make command reservation atomic with selected auxiliary/input admission.
+
+    A busy mutation lock means an immediate BUSY decision, not a queued command.
+    Only the nonblocking reservation runs under the owner RLock. Immediate user
+    delivery is deferred until unlock; an accepted worker also waits for unlock
+    before delivering. No hardware I/O, recipient callback or join holds this gate.
+    """
+
+    def __init__(self, controller, owner):
+        self._owner = owner
+        super().__init__(controller)
+
+    def submit(self, enabled, instance, generation, callback):
+        if not callable(callback):
+            raise TypeError("callback must be callable")
+        owner = self._owner
+        if owner._owns_lock():
+            raise SliceRefused("submit outside the driver mutation lock")
+        if owner._producer_closing.is_set():
+            result = Result(Outcome.REFUSED, "Selected producer lifetime is closing", self.query())
+            self._deliver(callback, result)
+            return result
+        if not owner._lock.acquire(blocking=False):
+            result = Result(Outcome.BUSY, "Selected source mutation is in progress", self.query())
+            self._deliver(callback, result)
+            return result
+        unlocked, caller = Event(), current_thread()
+        def deliver_after_unlock(result):
+            if current_thread() is not caller:
+                unlocked.wait()
+                callback(result)
+        try:
+            if owner._auxiliary_active:
+                result = Result(Outcome.BUSY, "Selected auxiliary mutation is in progress", self.query())
+            else:
+                result = super().submit(enabled, instance, generation, deliver_after_unlock)
+        finally:
+            owner._lock.release()
+            unlocked.set()
+        if result is not None:
+            self._deliver(callback, result)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +158,7 @@ class ControlledDriver:
 
     missing_owners = (
         "config reload/persistence", "NumLock and touchpad pollers",
-        "idle/wake/brightness", "layout/keymap listeners", "shutdown/hotplug lifecycle",
+        "idle scheduling producer", "layout/keymap listeners", "shutdown/hotplug lifecycle",
         "remaining recognizer helpers and non-selected uinput producers",
     )
 
@@ -129,6 +180,7 @@ class ControlledDriver:
         self._producer_closing = Event()
         self._slot_keys = [set() for _ in range(selection.slot_count)]
         self._closing = self._faulted = self._command_active = False
+        self._auxiliary_active = self._auxiliary_attempted = False
         self._baseline = None
         self._dirty = False
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
@@ -138,7 +190,7 @@ class ControlledDriver:
                                          lifetime_id=selection.lifetime, runner=xinput_runner)
         self.adapter = Mode3DriverAdapter(self.hooks(), mutation_lock=mutation_lock)
         controller = Controller(self, self.observe().state, tapping_policy=TappingPolicy.DRIVER_MODE3)
-        self.dispatcher = Dispatcher(controller)
+        self.dispatcher = _SelectedDispatcher(controller, self)
 
     def _validate_codes(self, codes):
         if type(codes) is not dict or not codes:
@@ -166,7 +218,8 @@ class ControlledDriver:
 
     def _check_mutation(self):
         self._check_producer_admission()
-        if (self._closing or self._faulted or self.ledger.faulted or self.ledger.closing
+        if (self._closing or self._faulted or self._auxiliary_active
+                or self.ledger.faulted or self.ledger.closing
                 or not self._identity_valid() or self.adapter.uncertain or self.adapter.closing):
             raise SliceRefused("selected source lifetime is closed, faulted or changed")
 
@@ -183,8 +236,15 @@ class ControlledDriver:
             self._check_mutation()
             if require_contacts and (self.contacts.requires_resynchronization or self._baseline is None):
                 raise SliceRefused("numeric emission requires coherent contact resynchronization")
+            if require_contacts and self._memory.get("is_idled") is True:
+                raise _AuxiliaryRefused("numeric processing requires an acknowledged wake")
             try:
                 yield
+            except _AuxiliaryRefused:
+                # A failed wake admission must abort this listener, not continue
+                # numeric processing or pretend zero-effect refusal lost hardware.
+                # Attempted auxiliary I/O already latches its own terminal fault.
+                raise
             except BaseException:
                 self._faulted = True
                 self.contacts.invalidate()
@@ -251,6 +311,7 @@ class ControlledDriver:
             if type(enabled) is not bool:
                 raise TypeError("enabled must be bool")
             self._memory["numlock"] = enabled  # Memory only; never config_set.
+            self._memory["is_idled"] = False
 
     def _set_tapping(self, enabled):
         with self._lock:
@@ -281,6 +342,114 @@ class ControlledDriver:
             raise SliceRefused("submit outside the driver mutation lock")
         self._check_producer_admission()
         return self.dispatcher.submit(enabled, instance, generation, callback)
+
+    @staticmethod
+    def _validate_auxiliary_byte(value):
+        if type(value) is not str or not 0 <= int(value, 16) <= 255:
+            raise ValueError("brightness must be a hexadecimal byte string")
+
+    def _validate_auxiliary_parameters(self, name):
+        m = self._memory
+        if m.get("numlock") is not True or type(m.get("is_idled")) is not bool:
+            raise ValueError("auxiliary writes require enabled mode and known runtime idle state")
+        levels = m.get("backlight_levels")
+        if not isinstance(levels, (list, tuple)) or type(levels) not in (list, tuple) or len(levels) > 256:
+            raise ValueError("backlight_levels must be a bounded explicit list/tuple")
+        for value in levels:
+            self._validate_auxiliary_byte(value)
+        if name != "idle_numpad":
+            index = m.get("brightness")
+            if name == "cancel_idle_numpad" and not levels:
+                # Preserve prep's PRE-I/O 0x01 selection for hardware without a
+                # level table. Missing/None/exact ints safely fail that lookup;
+                # reject objects/subclasses before Python can invoke __index__.
+                if index is not None and type(index) is not int:
+                    raise ValueError("empty-table wake requires an absent/None or exact integer index")
+            elif type(index) is not int or not 0 <= index < len(levels):
+                raise ValueError("brightness must be a valid explicit runtime index")
+        else:
+            # Idle must not create a wake prerequisite while a release is still
+            # owed. None includes both pending frames and lost contact knowledge;
+            # only the gate's authoritative all-up count permits this write.
+            if self.contacts.active_contacts != 0 or self.ledger.owned_keys:
+                raise ValueError("idle requires authoritative all-up contacts and an empty owned-key ledger")
+            percent = m.get("idle_brightness")
+            if (not isinstance(percent, (int, float)) or type(percent) not in (int, float)
+                    or not 0 <= percent <= 100 or not math.isfinite(percent)):
+                raise ValueError("idle_brightness must be a finite percentage in 0..100")
+        if name == "increase_brightness" and m["is_idled"]:
+            raise ValueError("wake before changing runtime brightness")
+
+    def _run_auxiliary(self, name):
+        # No backlog behind hardware/input/commands. Listener calls are reentrant
+        # on the SAME RLock, while independent callers get a harmless busy refusal.
+        try:
+            self._check_producer_admission()
+        except SliceRefused as error:
+            raise _AuxiliaryRefused(str(error)) from error
+        if not self._lock.acquire(blocking=False):
+            raise _AuxiliaryRefused("selected source mutation is busy")
+        try:
+            try:
+                self._check_mutation()
+            except SliceRefused as error:
+                raise _AuxiliaryRefused(str(error)) from error
+            if self._command_active or self.dispatcher.query().busy:
+                raise _AuxiliaryRefused("command is reserved/running; auxiliary request discarded")
+            self._auxiliary_active, self._auxiliary_attempted = True, False
+            try:
+                self._validate_auxiliary_parameters(name)
+                result = self._memory[f"_{name}_transport"]()
+                if name == "increase_brightness":
+                    if type(result) is not int or not 0 <= result < len(self._memory["backlight_levels"]):
+                        raise RuntimeError("auxiliary brightness selection did not acknowledge its index")
+                    self._memory["brightness"] = result
+                else:
+                    if result is not None:
+                        raise RuntimeError("auxiliary transport did not acknowledge completion")
+                    self._memory["is_idled"] = name == "idle_numpad"
+                # These are solely runtime commits AFTER acknowledged transport.
+                # No config persistence/reload writer has been adopted or invoked.
+            except BaseException as error:
+                if self._auxiliary_attempted:
+                    self._faulted = True
+                    self.contacts.invalidate()
+                    self._baseline = None
+                    raise
+                if isinstance(error, (SliceRefused, ValueError, TypeError, LookupError, NameError)):
+                    raise _AuxiliaryRefused(f"auxiliary refused before transport: {error}") from error
+                raise
+            finally:
+                self._auxiliary_active = self._auxiliary_attempted = False
+        finally:
+            self._lock.release()
+
+    def auxiliary_send(self, value):
+        """One concrete source-derived send, with an explicit mutation boundary.
+
+        Called only by the selected transport definitions under _run_auxiliary.
+        Errors after attempting transport are terminal, never fallback candidates.
+        """
+        if not self._owns_lock() or not self._auxiliary_active or self._auxiliary_attempted:
+            raise SliceRefused("auxiliary send requires one active serialized operation")
+        self._check_producer_admission()
+        self._validate_auxiliary_byte(value)
+        self._auxiliary_attempted = True
+        result = self._memory["_send_transport"](value)
+        if result is not None:
+            raise RuntimeError("source transport did not acknowledge completion")
+
+    def increase_brightness(self):
+        """Cycle the pinned brightness policy; commit its index after one write."""
+        return self._run_auxiliary("increase_brightness")
+
+    def cancel_idle_numpad(self):
+        """Restore a table level or preselect 0x01 for an empty table, then publish awake."""
+        return self._run_auxiliary("cancel_idle_numpad")
+
+    def idle_numpad(self):
+        """Idle only at authoritative all-up with no owned keys; commit after acknowledgment."""
+        return self._run_auxiliary("idle_numpad")
 
     def _prune_slot_keys(self):
         # Explicit ledger recovery may acknowledge releases while this source

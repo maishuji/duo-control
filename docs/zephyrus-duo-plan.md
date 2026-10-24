@@ -866,7 +866,11 @@ Implement in small, passing, separately reviewable steps:
    now also rewrites real input/reset/listener definitions to use acknowledged
    owned-key accounting and captured all-up gesture intents. Exact-source fake
    regressions cover per-slot releases, contact loss and interrupted/bounded
-   close; public readiness remains deliberately refused. Whole-driver adoption
+   close. Selected idle/wake/brightness helpers now use acknowledged runtime-only
+   state under the same lock; idle waits for all-up and resolved owned keys,
+   and failed wake cannot clear state or inject numeric input. Scheduling,
+   persistence and other source owners remain unadopted, so public readiness
+   remains deliberately refused. Whole-driver adoption
    remains gated:
    mode-3 pointer behavior must be retained, gestures currently occur
    while contacts are down, and config/input-lifetime/shutdown paths must join

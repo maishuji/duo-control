@@ -156,8 +156,9 @@ clearing recognizer slots is never a substitute.
 ## Selected real-source binding
 
 `controlled_source.rewrite_selected(source_bytes)` verifies the pinned original
-and emits **nine definitions only**: the three transport functions plus the real
-press/release, slot-reset and selected touch-listener definitions. The returned
+and emits **15 selected definitions**: three mode-transition transport functions,
+three auxiliary transport functions and their guarded entrypoints, plus the real
+press/release, slot-reset and touch-listener definitions. The returned
 `SelectedArtifact` is an in-memory GPLv2 derivative with `deployable=False`.
 There are no imports, whole-module initialization, installer or execution API.
 
@@ -194,6 +195,41 @@ The selected rewritten paths now:
   not aborted mid-hook. Repeated close can finish after progress; resources and
   unresolved keys remain available for explicit owner recovery.
 
+### Runtime-only idle, wake and brightness
+
+The selected source now also adopts `increase_brightness`, `cancel_idle_numpad`
+and `idle_numpad`, with reviewed original AST pins and concrete derived transport.
+Their guarded entrypoints use the same driver lock as mode commands and input.
+Selection/index/hex-byte/percentage validation happens before transport; runtime
+`brightness` and `is_idled` commit only after acknowledgment. Source configuration
+writes are removed, not falsely acknowledged as persisted settings.
+
+The real listener wakes **before any legacy event bookkeeping**. Failed wake
+retains idle/key/slot state, gates subsequent numeric processing, and never
+falls back to another write after a transport failure. An empty brightness table
+can idle with `0x00` and wake with the prepared **pre-I/O** `0x01` default. Empty-
+table wake accepts only the supported missing/None/built-in integer index cases;
+custom index objects cannot execute during lookup. Nonempty tables retain strict
+index validation, and brightness cycling still refuses an empty table.
+
+Idle additionally requires authoritative all-up contacts and an empty owned-key
+ledger. Active, dirty or lost contact knowledge and in-progress key release refuse
+before I/O, without faulting the lifetime or committing idle state. Wake and the
+brightness gesture do not require contacts up. This prevents an accepted idle
+from later stranding a held key when wake is temporarily unavailable.
+
+There is no backlog behind mode work or selected mutations. Reserved/running mode
+commands exclude auxiliary I/O. Mode submission returns busy rather than reserving
+behind an occupied selected-mutation lock; recipient callbacks remain outside it
+and errors are contained. Transport-attempt failures terminally gate the selected
+lifetime and retain recovery resources, without fallback, retry or stale commits.
+
+On 2026-10-24, the expanded binding suite passed 54 tests. Exact-source acceptance
+passed 32 regression groups, including the formerly failing empty-table
+idle→listener→wake cycle, pre-ack idle clearing, held-input idle admission and every
+auxiliary transport failure phase. These are runtime-only selected paths: idle
+scheduling and configuration persistence are not adopted by these functions.
+
 ### Deliberately refused owners
 
 This binding **does not assert whole-driver ownership or mode-3 readiness**.
@@ -201,7 +237,7 @@ Public control commands therefore refuse without tapping or transport mutation.
 There is no production switch to set readiness `True`.
 
 Still missing are configuration reload/persistence, NumLock/touchpad pollers,
-idle/wake/brightness, layout listeners, whole-driver shutdown/hotplug and the
+idle scheduling, layout listeners, whole-driver shutdown/hotplug and the
 remaining recognizer/helper/non-selected input producers. Selected branches that
 would call unadopted side-effect helpers explicitly refuse rather than invoking
 unchecked legacy code. The binding's selected shutdown gate is not adoption of
@@ -219,10 +255,12 @@ python3 -B -m unittest discover -s tests -p 'test_numberpad_controlled_driver.py
 PYTHONPATH=.:tests python3 -B tests/numberpad_controlled_source_smoke.py
 ```
 
-On 2026-10-24, 33 synthetic binding tests passed on Python 3.11 and 3.13. The
-optional check evaluated only the nine verified definitions with fake I²C,
-XInput, uinput and recognizer dependencies. It passed 12 exact-listener/ownership/
-shutdown regressions, plus AST, gesture/refusal and mode-3 ordering checks.
+On 2026-10-24, the initial binding passed 33 synthetic tests and 12 exact-source
+regressions. After auxiliary adoption, the suite passed 54 synthetic tests and
+32 exact-source regression groups on Python 3.11 and 3.13. The optional check
+evaluates only the 15 verified definitions with fake I²C, XInput, uinput and
+recognizer dependencies, plus structural, gesture/refusal and mode-3 ordering
+checks.
 
 Independent review first reproduced duplicate keyup, cross-slot release, stale
 contact knowledge and interrupted shutdown defects. Regression tests failed
@@ -232,7 +270,7 @@ and disable/release while shutdown begins. The test-only complete observer used
 to exercise mode-3 transport/settings is explicitly not the production binding's
 readiness evidence.
 
-All **401 pure Python tests** passed. No whole driver, installed setting, service,
+All **422 pure Python tests** passed. No whole driver, installed setting, service,
 physical input or hardware transition was exercised. Existing private candidate
 artifacts were not overwritten or upgraded by this work.
 

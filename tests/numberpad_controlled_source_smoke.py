@@ -4,7 +4,7 @@ PYTHONPATH=.:tests python3 -B tests/numberpad_controlled_source_smoke.py
 
 Reads only numberpad.py through the existing bounded SHA-256 reader. No config,
 .env, live settings, services, devices, local upstream tree or candidate access.
-Executes ONLY nine extracted/rewritten definitions after AST structural checks.
+Executes ONLY fifteen extracted/rewritten definitions after AST structural checks.
 The resulting derivative is GPL-v2, NOT deployable and never written to disk.
 Recognizer/layout helper stand-ins below are NOT adoption of those source owners.
 """
@@ -64,11 +64,21 @@ def main():
     transport = source_transport.extract_transport(original)
     tree = ast.parse(artifact.source_bytes)
     expected = {"_send_transport", "enable_transport", "disable_transport",
-                *dict(controlled_source.SELECTED_SHAPES)}
-    assert len(tree.body) == 9 and {n.name for n in tree.body if isinstance(n, ast.FunctionDef)} == expected
+                *dict(controlled_source.SELECTED_SHAPES), *dict(controlled_source.AUXILIARY_SHAPES),
+                *(f"_{name}_transport" for name, _ in controlled_source.AUXILIARY_SHAPES)}
+    assert len(tree.body) == 15 and {n.name for n in tree.body if isinstance(n, ast.FunctionDef)} == expected
     assert all(type(n) is ast.FunctionDef and not n.decorator_list for n in tree.body)
     assert not any(isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)) for n in ast.walk(tree))
     assert not artifact.deployable
+    assert artifact.selected_original_shapes == (*controlled_source.SELECTED_SHAPES, *controlled_source.AUXILIARY_SHAPES)
+    auxiliary_names = {f"_{name}_transport" for name, _ in controlled_source.AUXILIARY_SHAPES}
+    assert dict(artifact.auxiliary_transport_shapes) == {
+        n.name: prep._shape_sha256(n) for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name in auxiliary_names}
+    for function in tree.body:
+        if isinstance(function, ast.FunctionDef) and function.name in auxiliary_names:
+            assert not any(isinstance(n, ast.Global) for n in ast.walk(function))
+            assert not any(isinstance(n, ast.Name) and n.id == "config_set" for n in ast.walk(function))
 
     # Reuse ONLY the fake dependency builder, not synthetic pin patches or setUp.
     harness = ControlledDriverTests()
@@ -91,6 +101,26 @@ def main():
             "test_cross_slot_shared_chord_ownership_is_refused_before_io",
             "test_reset_all_partial_release_preserves_every_slot_bookkeeping",
             "test_wait_interruption_remains_primary_if_internal_gate_also_raises",
+            "test_aux_listener_failed_wake_preserves_idled_and_legacy_state",
+            "test_aux_idle_refuses_owned_downs_until_source_release_acknowledges",
+            "test_aux_idle_refuses_active_contacts_and_pending_up_until_real_report",
+            "test_aux_idle_refuses_dirty_or_lost_contacts_without_fault_or_stale_commit",
+            "test_aux_idle_does_not_write_while_key_release_ack_is_pending",
+            "test_aux_wake_and_brightness_do_not_require_all_up_or_empty_ledger",
+            "test_aux_empty_table_idle_then_listener_event_wakes_with_pre_io_default",
+            "test_aux_empty_table_wake_failures_never_retry_or_process_numeric",
+            "test_aux_empty_table_wake_rejects_unsafe_indices_without_callbacks",
+            "test_aux_successful_helpers_select_then_commit_runtime_only",
+            "test_aux_invalid_parameters_refuse_without_io_or_terminal_fault",
+            "test_aux_transport_failures_have_no_fallback_or_stale_commit",
+            "test_aux_listener_failed_wake_blocks_numeric_at_every_transport_phase",
+            "test_aux_real_listener_wakes_before_numeric_and_adopts_brightness_site",
+            "test_aux_reserved_command_is_harmless_refusal_and_listener_does_not_continue",
+            "test_aux_active_transport_prevents_command_reservation_and_keeps_queries_responsive",
+            "test_aux_idle_percentage_boundaries_preserve_the_source_policy",
+            "test_aux_running_mode3_command_does_not_queue_auxiliary_io",
+            "test_aux_closing_keeps_inflight_ack_and_release_only_recovery",
+            "test_aux_command_immediate_callback_runs_unlocked_and_can_use_auxiliary",
         )
         for name in regressions:
             try:
@@ -174,7 +204,7 @@ def main():
         harness.doCleanups()
     assert original == prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
                                         controlled_source.SOURCE_SHA256)
-    print(f"PASS: {len(regressions)} exact rewritten-listener/ownership/shutdown regressions")
+    print(f"PASS: {len(regressions)} exact rewritten-listener/auxiliary/ownership/shutdown regression groups")
     print("PASS: exact-source AST, listener/gesture/dispatcher refusal, key/release/reset and MODE3 hooks")
     print(f"original_sha256={artifact.provenance.source_sha256}")
     print(f"selected_sha256={artifact.sha256}")
