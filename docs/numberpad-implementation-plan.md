@@ -214,9 +214,10 @@ suite has 577 passing tests on Python 3.11 and 3.13, including eight new reader
 contract tests. See the
 [source-adoption evidence](numberpad-source-adoption.md) for exact limits.
 
-Next: concrete OS-backed identity-verified read-only providers and actual
-exclusion of legacy configuration/polling owners; complete remaining recognizer/
-layout adoption,
+Next: implement concrete read-only providers only after supplying verified
+keyboard-event and touchpad sysfs/XInput identity lifetimes; then replace/exclude
+legacy configuration and polling owners. Complete remaining recognizer/layout
+adoption,
 bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually

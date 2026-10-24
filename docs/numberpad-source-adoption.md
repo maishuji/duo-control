@@ -390,6 +390,28 @@ providers still need a reviewed source API, bounded I/O, and replacement/hotplug
 identity validation. No legacy poller is redirected or excluded by this adapter;
 whole-driver readiness remains false.
 
+### Pinned-source reader audit — 2026-10-25
+
+A read-only `sha256sum` of `/usr/share/asus-numberpad-driver/numberpad.py`
+returned `c0c368decc84af0e2209a45baaab9295b5c20d2f2eff23ca3fa8a3fc1557237f`,
+matching the source pin above. Static `grep`/`sed` inspection (no module import or
+execution) found that `get_system_numlock()` opens `/dev/input/eventN` and reads
+`EV_LED.LED_NUML`; startup chooses the first parsed keyboard event advertising
+that LED in `/proc/bus/input/devices`. Touchpad polling calls
+`is_device_enabled(touchpad_name)`, which tries QDBus and GSettings before
+`xinput --list-props`; its legacy XInput error fallback reports enabled. The
+pollers run on separate loops, and inactivity uses wall-clock `time()` in the
+legacy path.
+
+This identifies source behaviors but does not justify copying them as providers:
+the selected `Selection` carries neither an actual keyboard event-node identity
+nor a verified relationship between the touchpad's XInput ID and physical sysfs
+lifetime. An event number or XInput name alone can be reused or ambiguous. The
+replacement still needs a read-only identity source for both devices, bounded
+status queries with fail-closed error semantics, and explicit exclusion of the
+legacy pollers before activation. No device node was opened and no command altered
+settings or hardware during this audit.
+
 ## Observation consumption in the selected owner
 
 `ControlledDriver.bind_observations(reader, ...)` now installs exactly one
