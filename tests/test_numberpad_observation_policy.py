@@ -397,6 +397,23 @@ class ObservationPolicyTests(unittest.TestCase):
         self.assert_action(Action.DISABLE, huge, replace(policy, disable_due_inactivity_time=1e307),
                            now=1e308)
 
+    def test_evidence_valid_is_typed_and_distinct_from_a_policy_action(self):
+        evaluator = Evaluator()
+        busy = replace(self.observation, busy=True)
+        decision = self.evaluate(busy, evaluator=evaluator)
+        self.assertIs(decision.action, Action.NONE)
+        self.assertIs(decision.evidence_valid, True)
+        self.assertIs(self.evaluate(busy, evaluator=evaluator).evidence_valid, False)
+        self.assertIs(self.evaluate(replace(busy, captured_at=101)).evidence_valid, False)
+        self.assertIs(self.evaluate(replace(busy, epoch=replace(self.epoch, generation=5))).evidence_valid, False)
+
+    def test_runtime_revision_is_an_exact_nonwrapping_uint64(self):
+        for value in (-1, True, 1.0, 1 << 64):
+            with self.assertRaises((TypeError, ValueError)):
+                replace(self.observation, runtime_revision=value)
+        self.assertEqual(replace(self.observation, runtime_revision=(1 << 64) - 1).runtime_revision,
+                         (1 << 64) - 1)
+
     def test_values_are_immutable(self):
         decision = self.evaluate()
         self.assertIsInstance(decision, Decision)

@@ -205,8 +205,16 @@ not reasons to stop safe implementation and fake-backed tests earlier in the pla
 
 ## Current checkpoint
 
-The plan is fixed; implementation starts with steps 1 and 2. Their initial parser
-and evaluator work can proceed in parallel, but runtime/source integration and
-commits are separate ordered steps. All later gates remain open until their
-actual checks pass. The final feature is the usable experimental control, not a
-set of individually green helpers.
+Implemented slices: immutable parsing and quiescent runtime reload; detached
+policy and stoppable scheduling; selected-owner observation consumption with
+atomic command-reservation revalidation; nine pinned numeric movement/lookup
+helpers and an actual fake-backed X/Y listener path. The current pure suite has
+567 passing tests on Python 3.11 and 3.13. See the
+[source-adoption evidence](numberpad-source-adoption.md) for exact limits.
+
+Next: concrete identity-bound read-only providers and actual exclusion of legacy
+configuration/polling owners; complete remaining recognizer/layout adoption,
+bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
+step gate or later deployment gate is closed merely by the slices above. The
+final feature remains the usable experimental control, not a set of individually
+green helpers.

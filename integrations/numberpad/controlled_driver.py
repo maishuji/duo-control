@@ -21,15 +21,20 @@ there is no invented asynchronous acknowledgment or physical delivery claim.
 
 import math
 from _thread import RLock
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from threading import Event, current_thread
+from time import monotonic
 
 from .configuration import DriverConfiguration, validate_configuration
 from .controller import Controller, Outcome, Result, State, TappingPolicy
-from .dispatcher import MAX_GENERATION, Dispatcher
+from .dispatcher import MAX_GENERATION, Callback, Dispatcher
 from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
+from .observation_policy import _finite_time
+from .observation_producer import ObservationProducer
+from .observation_runtime import SelectedObservationOwner
 from .owned_keys import MAX_BATCH_CHANGES, KeyChange, OwnedKeyLedger, OwnedKeysError
 from .x11_tapping import X11TappingAdapter
 
@@ -55,7 +60,12 @@ class _SelectedDispatcher(Dispatcher):
         self._owner = owner
         super().__init__(controller)
 
-    def submit(self, enabled, instance, generation, callback):
+    def submit(self, enabled, instance, generation, callback: Callback):
+        return self._submit_checked(enabled, instance, generation, callback)
+
+    def _submit_checked(self, enabled, instance, generation, callback: Callback, *, preflight=None):
+        # The observation owner supplies a bounded memory-only check, evaluated
+        # under the actual reservation gate, not on an earlier admission lease.
         if not callable(callback):
             raise TypeError("callback must be callable")
         owner = self._owner
@@ -77,6 +87,8 @@ class _SelectedDispatcher(Dispatcher):
         try:
             if owner._auxiliary_active:
                 result = Result(Outcome.BUSY, "Selected auxiliary mutation is in progress", self.query())
+            elif preflight is not None and not preflight():
+                result = Result(Outcome.REFUSED, "Observation changed before command reservation", self.query())
             else:
                 result = super().submit(enabled, instance, generation, deliver_after_unlock)
         finally:
@@ -160,12 +172,12 @@ class ControlledDriver:
 
     missing_owners = (
         "config reload orchestration/persistence", "NumLock and touchpad pollers",
-        "idle scheduling producer", "layout/keymap listeners", "shutdown/hotplug lifecycle",
+        "legacy poller/idle producer exclusion", "layout/keymap listeners", "shutdown/hotplug lifecycle",
         "remaining recognizer helpers and non-selected uinput producers",
     )
 
     def __init__(self, memory, *, mutation_lock, selection: Selection, key_codes,
-                 syn_report, input_event, xinput_runner):
+                 syn_report, input_event, xinput_runner, clock: Callable[[], float] = monotonic):
         if not isinstance(mutation_lock, RLock):
             raise TypeError("use the existing driver RLock")
         if type(memory) is not dict or type(selection) is not Selection:
@@ -187,6 +199,12 @@ class ControlledDriver:
         self._dirty = False
         self._configuration = None
         self._configuration_revision = 0
+        if not callable(clock):
+            raise TypeError("explicit trusted monotonic clock required")
+        self._clock: Callable[[], float] = clock
+        self._last_activity_at: float | None = None
+        self._runtime_revision = 0
+        self._observation_owner = None
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
             slot_count=selection.slot_count, reports_touch=selection.reports_touch)
         self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
@@ -195,6 +213,47 @@ class ControlledDriver:
         self.adapter = Mode3DriverAdapter(self.hooks(), mutation_lock=mutation_lock)
         controller = Controller(self, self.observe().state, tapping_policy=TappingPolicy.DRIVER_MODE3)
         self.dispatcher = _SelectedDispatcher(controller, self)
+
+    def bind_observations(self, reader, *, interval=0.5, read_timeout=0.25,
+                          max_observation_age=1.0):
+        """Install one read-only producer lifetime, without starting it or I/O.
+
+        The selected source's time helper must use this same monotonic clock.
+        No installed poller is replaced here; a complete candidate must exclude
+        legacy producers and supply actual bounded, identity-bound source reads.
+        Once bound, stale source knowledge never falls back to legacy Booleans.
+        """
+        self._check_producer_admission()
+        if not self._lock.acquire(blocking=False):
+            raise SliceRefused("selected source mutation is busy")
+        try:
+            self._check_mutation()
+            if self._configuration is None or self._observation_owner is not None:
+                raise SliceRefused("configuration and a single observation owner are required")
+            owner = SelectedObservationOwner(self, max_observation_age=max_observation_age)
+            producer = ObservationProducer(owner, reader, instance=self.dispatcher.instance,
+                lifetime=self.selection.lifetime, clock=self._clock, interval=interval,
+                read_timeout=read_timeout)
+            owner.producer = producer
+            self._observation_owner = owner
+            return producer
+        finally:
+            self._lock.release()
+
+    def _advance_runtime(self, *, activity=False):
+        # An event can return all scalar state to its previous values at the same
+        # clock tick; a distinct revision still invalidates pre-read observations.
+        if self._runtime_revision == MAX_GENERATION:
+            self._faulted = True
+            raise SliceRefused("runtime observation revision exhausted")
+        if activity:
+            now = self._clock()
+            if (not _finite_time(now) or (self._last_activity_at is not None
+                                         and now < self._last_activity_at)):
+                self._faulted = True
+                raise SliceRefused("invalid or backwards activity clock")
+            self._last_activity_at = now
+        self._runtime_revision += 1
 
     @property
     def configuration_revision(self):
@@ -251,8 +310,8 @@ class ControlledDriver:
                 raise SliceRefused("configuration requires idle disabled mode, healthy empty ledger and authoritative all-up")
             if expected_revision != self._configuration_revision:
                 raise SliceRefused("stale configuration revision; refresh required")
-            if self._configuration_revision == MAX_GENERATION:
-                raise SliceRefused("configuration revision exhausted")
+            if self._configuration_revision == MAX_GENERATION or self._runtime_revision == MAX_GENERATION:
+                raise SliceRefused("configuration/runtime revision exhausted")
             if detached.multitouch and self.selection.slot_count < 2:
                 raise SliceRefused("multitouch requires at least two physical selected slots")
             if current.generation == MAX_GENERATION:
@@ -264,6 +323,7 @@ class ControlledDriver:
             self._memory.update(namespace)
             self._configuration = detached
             self._configuration_revision = revision
+            self._advance_runtime()
             self.contacts.invalidate()
             self._baseline = None
             return revision
@@ -350,7 +410,8 @@ class ControlledDriver:
                            and committed is not None)
             return DriverObservation(state=state, ownership_ready=False,
                 mode3_profile_ready=False, input_ready=input_ready,
-                system_numlock=self._memory.get("_controlled_system_numlock"),
+                system_numlock=(self._observation_owner.system_numlock() if self._observation_owner is not None
+                                else self._memory.get("_controlled_system_numlock")),
                 active_contacts=(None if self.contacts.requires_resynchronization else
                                                  self._baseline if committed is None else committed),
                 owned_keys_down=len(self.ledger.owned_keys),
@@ -370,6 +431,8 @@ class ControlledDriver:
     def _enable(self):
         with self._lock:
             self._check_hook()
+            if self._observation_owner is not None and self._observation_owner.system_numlock() is not True:
+                raise SliceRefused("NumLock observation expired before enable transport")
             return self._memory["enable_transport"]()
 
     def _disable(self):
@@ -390,6 +453,7 @@ class ControlledDriver:
                 raise TypeError("enabled must be bool")
             self._memory["numlock"] = enabled  # Memory only; never config_set.
             self._memory["is_idled"] = False
+            self._advance_runtime()
 
     def _set_tapping(self, enabled):
         with self._lock:
@@ -486,6 +550,7 @@ class ControlledDriver:
                     if result is not None:
                         raise RuntimeError("auxiliary transport did not acknowledge completion")
                     self._memory["is_idled"] = name == "idle_numpad"
+                self._advance_runtime()
                 # These are solely runtime commits AFTER acknowledged transport.
                 # No config persistence/reload writer has been adopted or invoked.
             except BaseException as error:
@@ -604,6 +669,7 @@ class ControlledDriver:
                     raise OwnedKeysError("release/repeat requires ownership in the emitting slot")
                 elif change.value == 0:
                     down.remove(change.code)
+            self._advance_runtime(activity=True)
             # Publish every possible press BEFORE the sink can write. Keep this
             # conservative set on partial send/flush failure, just like the ledger.
             self._slot_keys[slot] = potential
@@ -686,6 +752,7 @@ class ControlledDriver:
         intent = None
         with self.mutation():
             normalized = _normalized(event)
+            self._advance_runtime(activity=normalized[0] in (1, 3, 4))
             report = normalized == (EV_SYN, SYN_REPORT, 0)
             if not report:
                 self._feed(normalized)
@@ -734,6 +801,7 @@ class ControlledDriver:
             self.contacts.resynchronize(tracking_ids, current_slot=current_slot, touch=touch)
             self._baseline = self.contacts.active_contacts
             self._dirty = False
+            self._advance_runtime()
 
     def replace_keymap(self, uinput, key_codes):
         """Rebind selected input only after closed/empty old ledger and no command.
@@ -760,6 +828,7 @@ class ControlledDriver:
             self._memory["udev"] = uinput
             self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=self._lock)
             self._slot_keys = [set() for _ in range(self.selection.slot_count)]
+            self._advance_runtime()
             self.contacts.invalidate()
             self._baseline = None
 
@@ -794,8 +863,10 @@ class ControlledDriver:
         The thread-safe producer Event is checked before and after each selected
         producer lock acquisition. It does NOT abort accepted transition hooks or
         cancel in-flight I/O. timeout bounds only the dispatcher wait;
-        internal gates are then attempted with NONBLOCKING lock acquisition. False
-        means worker completion and/or gate finalization is still pending; repeat
+        internal gates are then attempted with NONBLOCKING lock acquisition.
+        A bound observation producer is stopped with zero additional wait; its
+        pending reader/consumer also makes this return False. False
+        means worker/producer completion and/or gate finalization is pending; repeat
         close after progress. No extra waiter thread, resource destruction, input
         release or tapping cleanup. Explicit ledger release-only recovery remains
         available after quiescence, including after interrupted/partial closure.
@@ -805,7 +876,11 @@ class ControlledDriver:
         self._producer_closing.set()
         primary = None
         finalized = False
+        observations_stopped = True
         try:
+            if self._observation_owner is not None:
+                producer = self._observation_owner.producer
+                observations_stopped = producer is None or producer.stop(0)
             stopped = self.dispatcher.close(timeout)
         except BaseException as error:
             primary = error
@@ -822,4 +897,4 @@ class ControlledDriver:
                     primary.add_note("Internal close gate finalization also failed; retry close")
                 except BaseException:  # noqa: BLE001, S110 -- Never mask the primary interruption.
                     pass
-        return stopped and finalized
+        return stopped and finalized and observations_stopped

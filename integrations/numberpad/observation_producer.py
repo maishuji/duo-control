@@ -21,18 +21,19 @@ consume as well. No successful tick asserts any ControlledDriver readiness.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from fractions import Fraction
 from threading import TIMEOUT_MAX, Event, Lock, Thread, current_thread
 from typing import Protocol
 
-from .observation_policy import Epoch, Observation, Policy, Reading
+from .observation_policy import Decision, Epoch, Observation, Policy, Reading
 
 MAX_SEQUENCE = (1 << 64) - 1
 
 
-def _time(value):
+def _time(value: float) -> float:
     if type(value) not in (int, float):
         raise TypeError("finite nonnegative built-in int/float required")
     try:
@@ -44,7 +45,7 @@ def _time(value):
     return value
 
 
-def _wait_time(value, *, positive=False):
+def _wait_time(value: float, *, positive=False) -> float:
     value = _time(value)
     if value > TIMEOUT_MAX or (positive and value == 0):
         raise ValueError("duration must fit threading waits and be positive when required")
@@ -97,7 +98,7 @@ class Owner(Protocol):
         """Detach coherent memory and policy; no source reads or hardware I/O."""
         ...
 
-    def consume(self, observation: Observation, policy: Policy, now: float) -> None:
+    def consume(self, observation: Observation, policy: Policy, now: float) -> Decision | None:
         """Revalidate, evaluate and consume once, without retry or cached intent."""
         ...
 
@@ -152,7 +153,7 @@ class ObservationProducer:
     """
 
     def __init__(self, owner: Owner, reader: Reader, *, instance: str, lifetime: str,
-                 clock, interval: float, read_timeout: float, initial_sequence: int = 0):
+                 clock: Callable[[], float], interval: float, read_timeout: float, initial_sequence: int = 0):
         if not callable(getattr(owner, "capture", None)) or not callable(getattr(owner, "consume", None)):
             raise TypeError("explicit owner capture/consume callbacks required")
         if not callable(reader) or not callable(clock):
@@ -282,7 +283,7 @@ class ObservationProducer:
     def _clock_value(self):
         try:
             value = _time(self._clock())
-        except BaseException:
+        except BaseException:  # noqa: BLE001 -- Contain injected clock interrupts; never retain tracebacks.
             self._increment("clock_errors")
             return None
         with self._mutex:
@@ -297,7 +298,7 @@ class ObservationProducer:
             context = self._owner.capture()
             if type(context) is not OwnerContext:
                 raise TypeError("capture must return an immutable OwnerContext")
-        except BaseException:
+        except BaseException:  # noqa: BLE001 -- Owner errors cannot kill the sole producer worker.
             self._increment("capture_errors")
             return TickResult.FAILED
         if self._stop.is_set():
@@ -319,7 +320,7 @@ class ObservationProducer:
             sample = self._reader(seed.epoch, timeout=self._read_timeout)
             if type(sample) is not SourceReadings:
                 raise TypeError("reader must return detached SourceReadings")
-        except BaseException:
+        except BaseException:  # noqa: BLE001 -- Failed knowledge stays ERROR, including reader interruption.
             self._increment("read_errors")
             failed_read = True
             sample = SourceReadings(Reading.ERROR, Reading.ERROR, started)
@@ -350,7 +351,7 @@ class ObservationProducer:
             # until callback completion, but NEVER run owner code under our lock.
         try:
             self._owner.consume(observation, context.policy, now)
-        except BaseException:
+        except BaseException:  # noqa: BLE001 -- Do not retry or kill the worker after an uncertain mutation.
             self._increment("consume_errors")
             return TickResult.FAILED
         self._increment("ticks_consumed")

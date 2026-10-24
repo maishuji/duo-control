@@ -372,6 +372,44 @@ priority, delayed readers, stop interruption, worker uniqueness and no-backlog
 scheduling. These modules alone **do not wire actual NumLock/touchpad readers,
 replace legacy poller bodies or establish production readiness**.
 
+## Observation consumption in the selected owner
+
+`ControlledDriver.bind_observations(reader, ...)` now installs exactly one
+producer/`SelectedObservationOwner` after configuration, without reads, threads
+or autostart. It captures actual memory and current policy before reads, then
+checks the current epoch, activity, counts, awake state and runtime revision at
+consumption. A runtime revision detects even an event that leaves scalar values
+unchanged at the same clock tick. Matching rejected observations remain single-use.
+
+Mode intents additionally revalidate under the dispatcher's actual nonblocking
+reservation gate. Reload, activity, expiry or close between evaluation and
+reservation discards the intent, without refreshing/retrying it. Idle goes through
+the existing acknowledged auxiliary path while the owner still holds admission;
+disable policy wins over idle, even when a mode request is refused. Polling and
+saved `last_event_time` never establish or refresh trusted activity. Only actual
+admitted selected events/input update it, using the same injected monotonic clock.
+
+Once bound, NumLock knowledge comes only from accepted, current-lifetime fresh
+observations. It does not fall back to the legacy Boolean. Command completion,
+configuration changes and expiry retire eligibility; activation rechecks knowledge
+before transport. This does not synthesize system NumLock or provide the original
+driver's system-NumLock side effects. An actual source integration must document
+that compatibility boundary rather than silently promise parity.
+
+Close gates source admission and the bound producer. A blocked reader makes close
+return pending without destroying resources; its late result is discarded. An
+already-admitted auxiliary I/O may finish and publish its acknowledgment. Provider
+I/O and producer waits never hold the mutation lock.
+
+On 2026-10-24, 15 synthetic runtime tests and 38 evaluator tests passed. The full
+567-test Python suite passed on Python 3.11 and 3.13; the existing private-bus smoke
+and exact-source smoke also passed, including all 15 observation runtime cases
+using the pinned source's extracted auxiliary functions. Tests cover delayed-read reload/activity,
+scalar ABA, reservation races, unknown/stale knowledge, physical contacts/keys,
+close during a read and failed idle without retry. **Actual read-only source
+providers, original producer exclusion, complete lifecycle/bootstrap and the live
+endpoint remain unimplemented. Whole-driver readiness remains false.**
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the

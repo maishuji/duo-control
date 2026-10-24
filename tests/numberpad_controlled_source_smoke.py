@@ -119,6 +119,21 @@ def recognizer_checks(original, transport):
     print(f"recognizers_sha256={artifact.sha256}")
 
 
+def observation_checks(artifact, transport):
+    from test_numberpad_observation_runtime import ObservationRuntimeTests
+
+    harness = ObservationRuntimeTests()
+    harness.acceptance_artifact = artifact
+    harness.acceptance_transport = transport
+    tests = sorted(name for name in dir(harness) if name.startswith("test_"))
+    try:
+        for name in tests:
+            getattr(harness, name)()
+    finally:
+        harness.doCleanups()
+    print(f"PASS: {len(tests)} selected-owner observation/runtime cases with exact-source auxiliaries")
+
+
 def main():
     original = prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
                                  controlled_source.SOURCE_SHA256)
@@ -265,6 +280,7 @@ def main():
     finally:
         harness.doCleanups()
     recognizer_checks(original, transport)
+    observation_checks(artifact, transport)
     assert original == prep._read_pinned(prep.DEFAULT_SOURCE, prep.MAX_SOURCE_BYTES,
                                         controlled_source.SOURCE_SHA256)
     print(f"PASS: {len(regressions)} exact rewritten-listener/auxiliary/ownership/shutdown regression groups")

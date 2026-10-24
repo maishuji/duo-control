@@ -138,8 +138,10 @@ class Observation:
     means an acknowledged runtime wake, not merely a requested wake.
 
     Unknown counts are None. In particular capability reports_touch=False is
-    not evidence of zero contacts. The parent must map authoritative all-up
+    is not evidence of zero contacts. The parent must map authoritative all-up
     knowledge, not bool-to-int coercion or an empty legacy coordinate array.
+    runtime_revision captures owner memory/activity changes, even at identical
+    timestamps; only the parent can compare it at actual mutation admission.
     """
 
     epoch: Epoch
@@ -154,11 +156,13 @@ class Observation:
     owned_keys_down: int | None = None
     conflicting_keys_down: int | None = None
     last_activity_at: float | None = None
+    runtime_revision: int = 0
 
     def __post_init__(self):
         if type(self.epoch) is not Epoch or type(self.mode) is not State:
             raise TypeError("explicit Epoch and runtime State required")
         _revision(self.sequence, "sequence")
+        _revision(self.runtime_revision, "runtime_revision")
         _time(self.captured_at, "captured_at")
         if self.last_activity_at is not None:
             _time(self.last_activity_at, "last_activity_at")
@@ -177,13 +181,18 @@ class Observation:
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """One captured intent; it never advances mode, idle or activity memory."""
+    """One captured intent; it never advances mode, idle or activity memory.
+
+    evidence_valid means matching epoch/policy/sequence and accepted times, not
+    mutation eligibility or source authentication. NONE can carry valid evidence.
+    """
 
     action: Action
     epoch: Epoch
     sequence: int
     captured_at: float
     reason: str
+    evidence_valid: bool = False
 
     @property
     def desired_enabled(self) -> bool | None:
@@ -227,9 +236,11 @@ class Evaluator:
                 or type(current) is not Epoch):
             raise TypeError("explicit Observation, Policy and current Epoch required")
 
+        evidence_valid = False
+
         def decision(action, reason):
             return Decision(action, observation.epoch, observation.sequence,
-                            observation.captured_at, reason)
+                            observation.captured_at, reason, evidence_valid)
 
         def skip(reason):
             return decision(Action.NONE, reason)
@@ -260,6 +271,7 @@ class Evaluator:
 
         # Rejected times cannot poison the next capture's clock validation.
         self._last_now, self._last_capture = now, observation.captured_at
+        evidence_valid = True
         if observation.busy:
             return skip("Driver is busy; tick discarded")
         if observation.mode is State.UNKNOWN:
