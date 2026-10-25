@@ -212,12 +212,13 @@ class _ObserverProcess(Protocol):
 
 
 class X11MappingNotifyListener:
-    """Own an isolated observer process that reports keyboard MappingNotify only.
+    """Own an isolated observer process for core and XKB map notifications.
 
-    The child makes no XSelectInput request and subscribes to no keypresses. Xlib
-    can terminate a process on display I/O loss, so the protocol listener is
-    isolated from the driver. It reports fixed markers only; snapshots remain a
-    separate operation and must be retired if this listener fails.
+    The child selects only ``XkbMapNotify`` in addition to accepting the core
+    ``MappingNotify`` broadcast. It subscribes to no keypress, state, control, LED
+    or window events. Xlib can terminate a process on display I/O loss, so the
+    protocol listener is isolated from the driver. It reports fixed markers only;
+    snapshots remain separate and must be retired if this listener fails.
     """
 
     _MODULE = "integrations.numberpad.x11_keymap_listener"

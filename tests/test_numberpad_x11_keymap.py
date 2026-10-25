@@ -120,6 +120,12 @@ class X11MappingListenerTests(unittest.TestCase):
         event.mapping.count = 1
         event.type = 2
         self.assertFalse(x11_listener._is_relevant_mapping(event))
+        event.type = 85
+        event.xkb.xkb_type = 1
+        self.assertTrue(x11_listener._is_relevant_mapping(event, 85))
+        event.xkb.xkb_type = 2
+        self.assertFalse(x11_listener._is_relevant_mapping(event, 85))
+        self.assertFalse(x11_listener._is_relevant_mapping(event, 86))
         self.assertEqual(ctypes.sizeof(event), ctypes.sizeof(ctypes.c_long) * 24)
 
     class Process:
