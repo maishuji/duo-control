@@ -116,17 +116,19 @@ replacement failure, device-ID reuse, unsupported helper reachability and actual
 rewritten definitions with fake inputs.
 
 **Current resume point (2026-10-25):** a pinned upstream source review identified
-static layout data for the target GX650RX: upstream commit
-`0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2` maps touchpad ID `04F3:31F7` to
-`gx551`; its 5×4 key grid and left/right 20-unit offsets are now represented as
-an immutable, bounded, inert profile with focused tests. This does not resolve
-runtime geometry or keymap: the upstream driver reads ABS_X/ABS_Y ranges from its
-selected touchpad and resolves keysyms from the active X11/Wayland keymap, which
-can change during a session. Next, bind these inputs to the selected owner and
-lifetime, require identity-matched axis/keymap snapshots, and test profile/keymap
-replacement with held contacts and owned keys. Until that lifecycle exists, do not
-publish this profile into an input writer or enable icon/slide paths. No installed
-settings were read and no upstream code was executed.
+GX650RX profile `04F3:31F7` → `gx551` at commit
+`0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2`; its 5×4 grid and left/right 20-unit
+offsets are a bounded immutable profile. `LinuxTouchpadGeometryProvider` now reads
+`EVIOCGABS_X/Y` through a read-only fd, checks character-device/dev_t and the exact
+selected identity before and after the ioctls, then calculates the grid bounds and
+cell dimensions. Five fake-backed tests cover success, identity drift, error paths
+and refusal when offsets consume the axis. This is not yet bound to `ControlledDriver`
+or actual selected owner lifecycle. The dynamic active X11/Wayland keymap and its
+change notifications are still unowned. Next, introduce an identity/lifetime-bound
+keymap snapshot and safe mapping replacement; combine both runtime inputs under one
+owner and test held contacts/owned keys through replacement and recovery. Do not
+publish this profile into an input writer or enable icon/slide paths. No host axis
+ioctl, installed settings or upstream code execution was performed.
 
 ## 4. Complete bootstrap, resynchronization and shutdown
 
@@ -244,15 +246,16 @@ receiving an event; input ioctls and the full upstream module were not run. The
 rewritten derivative remains nondeployable until later candidate assembly and
 acceptance.
 
-Milestone 2 implementation is complete. For milestone 3, a pinned upstream
-GX650RX→`gx551` static profile is now identified and represented as bounded inert
-data. The remaining trust boundary is runtime: selected-device ABS axis ranges and
-the active X11/Wayland keymap must be acquired, identity-bound, and refreshed under
-one owner lifetime. Keep icon/slide and other unsupported paths refused until that
-lifecycle and held-input replacement recovery are implemented. No installed
-settings were read and no upstream code was executed. Milestone 4 still needs a
-complete isolated candidate and proof of poller exclusion through runtime, identity
-loss and shutdown. Preserve the known-NumLock activation prerequisite and do not
-retain the unsafe legacy synthetic-toggle path. No complete step gate or later
-deployment gate is closed merely by these slices. The final feature remains the
-usable experimental control, not a set of individually green helpers.
+Milestone 2 implementation is complete. For milestone 3, the pinned GX650RX→`gx551`
+profile is represented as bounded inert data and an identity-revalidating read-only
+ABS-axis geometry provider has fake-backed coverage. It is not yet composed into the
+selected `ControlledDriver` lifetime. Active X11/Wayland keymap acquisition/change
+and safe replacement with held contacts/owned keys remain. Keep icon/slide and other
+unsupported paths refused until those owners and recovery are implemented. No host
+axis ioctl, installed settings or upstream code execution was performed. Milestone 4
+still needs a complete isolated candidate and proof of poller exclusion through
+runtime, identity loss and shutdown. Preserve the known-NumLock activation
+prerequisite and do not retain the unsafe legacy synthetic-toggle path. No complete
+step gate or later deployment gate is closed merely by these slices. The final
+feature remains the usable experimental control, not a set of individually green
+helpers.

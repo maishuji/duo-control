@@ -325,6 +325,28 @@ this module. The profile is not yet published to the recognizer or a writer; ico
 and slide paths remain refused. No upstream code or host input stream was executed
 for this source review.
 
+### Read-only ABS-axis geometry provider
+
+`integrations/numberpad/linux_geometry.py` adds
+`LinuxTouchpadGeometryProvider`. It opens only the selected event path with
+`O_RDONLY|O_NONBLOCK|O_CLOEXEC`, verifies the opened character device's `dev_t`,
+queries `EVIOCGABS_X` and `EVIOCGABS_Y`, re-resolves the selected sysfs identity,
+and closes the fd in `finally`. It applies the pinned profile's horizontal offsets
+and the upstream default zero vertical offsets, then derives row/column cell sizes.
+The result carries the caller's runtime instance/lifetime, selected device identity,
+profile and capture time. It consumes no events and performs no writes. The timeout
+is only an admission bound: Linux input ioctls are synchronous and cannot be forcibly
+cancelled.
+
+Five fake-backed tests passed on Python 3.11 and 3.13, including both ranges,
+identity change before/during query, `dev_t` mismatch, invalid axis spans, ioctl
+errors and invalid timeouts. The full suite passed **633 tests** on each version and
+the selected-source smoke passed. This provider is not yet installed into the
+`ControlledDriver` lifetime, and no host axis ioctl was run. It does not capture or
+resolve the active X11/Wayland keymap, handle keymap change notifications, resync
+contacts, or authorize recognizer use. The profile and geometry remain inert until
+those owners are composed.
+
 ## Immutable configuration and quiescent reload
 
 `configuration.parse_configuration()` converts at most 16 KiB of explicit legacy
