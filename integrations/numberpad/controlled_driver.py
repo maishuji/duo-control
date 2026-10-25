@@ -198,9 +198,10 @@ class ControlledDriver:
     """
 
     missing_owners = (
-        "config reload orchestration/persistence", "NumLock and touchpad pollers",
-        "legacy poller/idle producer exclusion", "layout/keymap listeners", "shutdown/hotplug lifecycle",
-        "remaining recognizer helpers and non-selected uinput producers",
+        "config reload orchestration/persistence",
+        "complete selected source/event-stream execution and drain recovery",
+        "restart/reselection ownership after retired lifetimes",
+        "remaining unsupported recognizer helpers and non-selected uinput producers",
     )
 
     def __init__(self, memory, *, mutation_lock, selection: Selection, key_codes,

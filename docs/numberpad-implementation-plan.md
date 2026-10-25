@@ -181,6 +181,24 @@ transport/input errors, blocked readers/writers, shutdown interruption, repeated
 close and restart identity. Isolated fake-backed full-candidate execution belongs
 to step 7; do not import the full installed module on the host for convenience.
 
+**Implementation progress (2026-10-25, approximately 80%):** an identity-bound
+`LinuxTypeBContactProvider` now brackets current-slot and optional BTN_TOUCH reads
+with repeated full tracking-ID vectors, rejects observed concurrent change and
+commits through `ControlledDriver.recover_contacts()` only after selected-lifetime
+validation. Production controller state starts UNKNOWN. Initial preferences can load
+without inventing mode, and DISABLED is reconciled only after acknowledged release,
+disable transport, tapping-ON readback and memory commit; any attempted failure is
+terminally uncertain. `SelectedLifecycleOwner` stops admission, waits for bounded
+quiescence, releases owned keys once, retains uinput after failure for explicit
+recovery, and retires input last. Layout teardown now waits for producer/dispatcher
+quiescence. `SelectedRuntimeBootstrap` sequences configuration, coherent all-up
+recovery, mode establishment, layout, monitored observations and legacy-poller
+exclusion, then derives readiness from the completed owner instead of a Boolean.
+Six hundred eighty-six tests pass on Python 3.11/3.13. Remaining work is complete
+selected event-stream execution and drain recovery, restart/reselection ownership,
+a broader per-stage startup failure matrix, and config reload/persistence ownership.
+The bootstrap remains nondeployable and does not authorize host or hardware use.
+
 ## 5. Acknowledged endpoint, independent CLI and GUI
 
 **Implement**
