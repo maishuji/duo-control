@@ -609,26 +609,34 @@ executed, and is not a package or deployment artifact. The hook is not yet
 connected to a real selected owner, so this does **not** establish poller
 exclusion in the installed driver.
 
-## Active keymap acquisition investigation — 2026-10-25
+## Active X11 keymap mapping investigation — 2026-10-25
 
-Python module probes on Python 3.11 and 3.13 found no `xkbcommon`, `Xlib`,
-`pywayland`, `evdev` or `libevdev` bindings. Native library lookup finds
-`libxkbcommon.so.0`, `libX11.so.6` and `libwayland-client.so.0`; it does not prove
-that the project has a safe, initialized connection or a usable mapping contract.
-Utilities `xkbcomp`, `xmodmap` and `xinput` are installed, but were not run against
-the active session.
+The pinned [`numberpad.py`](https://github.com/asus-linux-drivers/asus-numberpad-driver/blob/0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2/numberpad.py)
+uses Xlib `keysym_to_keycode`, checks keycode levels 0–3, converts each X11
+keycode to the Linux input code by subtracting 8, and uses `Shift_L`/`Alt_R` for
+levels 1–3. Its X11 listener reacts to `MappingNotify`, refreshes the keyboard
+mapping, and reloads the key assignments. This source evidence is pinned; none of
+the full upstream driver was executed.
 
-A text-oriented X11 utility must not be assumed to produce Linux evdev codes with
-correct semantics or a reliable generation. On Wayland, a client receives a keymap
-fd and keymap-change event through its compositor connection; there is no safe
-session-global query that can be bound to this driver's lifetime without owning
-that client/protocol integration. Consequently no current provider can truthfully
-claim to represent the active keymap. Next work must first identify an existing
-owner of the active X11/Wayland display connection or explicitly constrain the
-supported backend, then define a bounded immutable snapshot and generation handoff.
-Until that boundary and replacement recovery are tested, geometry and keymap stay
-inert and no recognizer writer is enabled. No package was installed, no native
-library loaded, and no display/session API, event stream or hardware was accessed.
+The active X11 session was queried read-only with `/usr/bin/xmodmap -pke` and
+`-pm` (3-second bounds). A strict, inert parser/resolver now lives in
+`integrations/numberpad/x11_keymap.py`. It retains X11 keycodes as a distinct type
+of evidence, resolves only first-four-level symbols, applies the pinned source's
+level-to-modifier rule, and returns detached Linux EV_KEY integer tuples. Six
+fake-backed tests passed on Python 3.11 and 3.13. In the current X11 session the
+parser resolved all 17 unique GX650RX profile symbols; AZERTY entries such as
+`slash` and `1` correctly include Shift, while `Num_Lock` resolved to EV_KEY 69.
+This is a local-session observation, not a general layout guarantee.
+
+This is only a parser and a read-only smoke: keymap and modifier data are fetched
+by separate utility requests, so they are not an atomic snapshot. The module has
+no display/session identity, monotonic generation, `MappingNotify` listener,
+quiescence or replacement contract, and it is not bound to `ControlledDriver`.
+A bounded single-owner X11 capture/listener and stale-generation rejection remain
+a necessary next step. Wayland remains deferred: its keymap arrives through the
+compositor client and keymap event, so it requires a separately owned backend.
+No keypress event was read; no setting, package, event device or hardware was
+modified or accessed.
 
 ## Adoption boundary
 

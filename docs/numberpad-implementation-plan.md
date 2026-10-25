@@ -130,17 +130,19 @@ owner and test held contacts/owned keys through replacement and recovery. Do not
 publish this profile into an input writer or enable icon/slide paths. No host axis
 ioctl, installed settings or upstream code execution was performed.
 
-**Keymap acquisition boundary (2026-10-25):** local Python XKB/X11/Wayland
-bindings are absent, although native `libxkbcommon`, `libX11` and
-`libwayland-client` are discoverable. Availability is not an ownership contract.
-An X11 textual keymap dump does not by itself establish the required evdev mapping
-or a change generation. Wayland keymap state is delivered to a compositor client
-with a keymap-change event, not exposed as a safe global query. Before implementing
-a native adapter, identify the actual component that owns/receives those display
-protocol events, its shutdown/lifetime coupling, and how keysyms map to accepted
-Linux input codes. Tests must fake the acquisition boundary and prove stale
-snapshots cannot publish after generation/lifetime change. Do not capture user
-keystrokes or install dependencies just to probe the session.
+**X11 keymap mapping progress (2026-10-25):** pinned source review confirms the
+Xlib lookup, keycode-minus-eight conversion, levels 0–3 modifier rules and
+`MappingNotify` refresh behavior. Current-session read-only `xmodmap` output proves
+all 17 GX650RX symbols resolve through the strict inert parser, with six fake-backed
+tests on Python 3.11/3.13. This is not yet an atomic or identity-bound snapshot:
+`-pke` and `-pm` are separate requests, there is no `MappingNotify` listener or
+runtime generation, and no owner/lifecycle integration. Next build a bounded X11
+capture/listener with a single managed display connection; fail closed on display
+loss, malformed/inconsistent map, or stale generation, and test map replacement
+while contacts/owned keys are present before wiring to the input writer. Do not
+capture keystrokes. Keep Wayland as a separate later backend requiring its own
+compositor-client keymap and keymap-event ownership; do not install bindings just
+to probe it.
 
 ## 4. Complete bootstrap, resynchronization and shutdown
 
