@@ -195,8 +195,10 @@ quiescence. `SelectedRuntimeBootstrap` sequences configuration, coherent all-up
 recovery, mode establishment, layout, monitored observations and legacy-poller
 exclusion, then derives readiness from the completed owner instead of a Boolean.
 Six hundred eighty-six tests pass on Python 3.11/3.13. Remaining work is complete
-selected event-stream execution and drain recovery, restart/reselection ownership,
-a broader per-stage startup failure matrix, and config reload/persistence ownership.
+selected event-stream execution beyond the recovery boundary, restart/reselection
+ownership, a broader per-stage startup failure matrix, and config reload/persistence
+ownership. The recovery boundary now requires an owner-confirmed complete drain
+before consuming a type-B snapshot.
 The bootstrap remains nondeployable and does not authorize host or hardware use.
 
 ## 5. Acknowledged endpoint, independent CLI and GUI
