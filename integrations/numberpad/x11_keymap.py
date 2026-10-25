@@ -12,10 +12,12 @@ import os
 import re
 import selectors
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event, Lock
 from time import monotonic
+from typing import BinaryIO, Protocol, cast
 
 from .source_identity import DeviceIdentity
 from .x11_tapping import XINPUT_QUERY_TIMEOUT_MAX
@@ -198,6 +200,156 @@ class X11RuntimeKeymapSnapshot:
     captured_at: float
 
 
+class _ObserverProcess(Protocol):
+    stdin: BinaryIO | None
+    stdout: BinaryIO | None
+
+    def poll(self) -> int | None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    def kill(self) -> None: ...
+
+
+class X11MappingNotifyListener:
+    """Own an isolated observer process that reports keyboard MappingNotify only.
+
+    The child makes no XSelectInput request and subscribes to no keypresses. Xlib
+    can terminate a process on display I/O loss, so the protocol listener is
+    isolated from the driver. It reports fixed markers only; snapshots remain a
+    separate operation and must be retired if this listener fails.
+    """
+
+    _MODULE = "integrations.numberpad.x11_keymap_listener"
+    _MAX_MESSAGE = 16
+    _MAX_BUFFER = 64
+
+    def __init__(self, display: str, *, spawn=None):
+        if (type(display) is not str or not display or len(display) > 256
+                or not display.isprintable() or any(char.isspace() for char in display)):
+            raise ValueError("one explicit printable X11 display name required")
+        if spawn is not None and not callable(spawn):
+            raise TypeError("X11 observer process factory must be callable")
+        self._display = display
+        self._spawn: Callable[..., _ObserverProcess] = cast(
+            Callable[..., _ObserverProcess], subprocess.Popen if spawn is None else spawn)
+        self._process: _ObserverProcess | None = None
+        self._selector: selectors.BaseSelector | None = None
+        self._buffer = bytearray()
+        self._started = False
+        self._closed = False
+
+    def start(self, *, timeout: float = 1.0) -> None:
+        """Start the isolated listener and require its fixed READY handshake."""
+        self._validate_timeout(timeout)
+        if self._started or self._closed:
+            raise X11KeymapError("X11 MappingNotify listener cannot be restarted")
+        argv = (sys.executable, "-B", "-m", self._MODULE, "--display", self._display)
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        process = self._spawn(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            shell=False, close_fds=True, start_new_session=True, bufsize=0, env=env,
+        )
+        self._process = process
+        try:
+            if process.stdin is None or process.stdout is None:
+                raise X11KeymapError("X11 observer pipes were not created")
+            self._selector = selectors.DefaultSelector()
+            os.set_blocking(process.stdout.fileno(), False)
+            self._selector.register(process.stdout, selectors.EVENT_READ)
+            message = self._read_message(monotonic() + float(timeout))
+            if message != b"READY":
+                raise X11KeymapError("X11 observer did not acknowledge READY")
+            self._started = True
+        finally:
+            if not self._started:
+                self.close()
+
+    def wait_for_change(self, *, timeout: float = 0.25) -> bool:
+        """Return on one keymap change, or false if the bounded wait expires."""
+        self._validate_timeout(timeout)
+        if not self._started or self._closed:
+            raise X11KeymapError("X11 MappingNotify listener is not active")
+        message = self._read_message(monotonic() + float(timeout), allow_timeout=True)
+        if message is None:
+            return False
+        if message != b"MAPPING":
+            raise X11KeymapError("X11 observer sent an unknown protocol marker")
+        return True
+
+    @staticmethod
+    def _validate_timeout(timeout) -> None:
+        if type(timeout) not in (int, float):
+            raise ValueError("listener timeout must be a positive bounded number")
+        try:
+            valid = math.isfinite(timeout) and 0 < timeout <= XINPUT_QUERY_TIMEOUT_MAX
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError("listener timeout must be positive and within the X11 limit")
+
+    def _read_message(self, deadline: float, *, allow_timeout: bool = False) -> bytes | None:
+        process, selector = self._process, self._selector
+        if process is None or selector is None or process.stdout is None:
+            raise X11KeymapError("X11 observer process is not available")
+        while True:
+            separator = self._buffer.find(b"\n")
+            if separator >= 0:
+                if separator > self._MAX_MESSAGE:
+                    raise X11KeymapError("X11 observer protocol marker is oversized")
+                message = bytes(self._buffer[:separator])
+                del self._buffer[:separator + 1]
+                return message
+            if len(self._buffer) > self._MAX_MESSAGE:
+                raise X11KeymapError("X11 observer protocol buffer is oversized")
+            if process.poll() is not None:
+                raise X11KeymapError("X11 observer process exited")
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                if allow_timeout:
+                    return None
+                raise X11KeymapError("X11 observer startup timed out")
+            ready = selector.select(remaining)
+            if not ready:
+                if allow_timeout:
+                    return None
+                raise X11KeymapError("X11 observer startup timed out")
+            chunk = os.read(process.stdout.fileno(), self._MAX_BUFFER + 1 - len(self._buffer))
+            if not chunk:
+                raise X11KeymapError("X11 observer closed its protocol stream")
+            self._buffer.extend(chunk)
+            if len(self._buffer) > self._MAX_BUFFER:
+                raise X11KeymapError("X11 observer protocol buffer is oversized")
+
+    def close(self) -> None:
+        """Stop the child and release owned pipes; no display mutation is issued."""
+        if self._closed:
+            return
+        self._closed = True
+        process = self._process
+        if process is None:
+            return
+        if process.stdin is not None:
+            try:
+                process.stdin.write(b"Q")
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
+            if self._selector is not None:
+                self._selector.close()
+
+
 class X11KeymapSnapshotProvider:
     """Bounded read-only xmodmap capture with consistency and content generations.
 
@@ -366,3 +518,130 @@ class X11KeymapSnapshotProvider:
         if not self._lock.acquire(timeout=self._MAX_TIMEOUT + 1.0):
             raise X11KeymapError("timed out waiting for the X11 snapshot to retire")
         self._lock.release()
+
+
+class _KeymapProvider(Protocol):
+    _display: str
+    _identity: tuple[str, str]
+    _keyboard: DeviceIdentity
+
+    def __call__(self, *, timeout: float = 1.0) -> X11RuntimeKeymapSnapshot: ...
+
+    def close(self) -> None: ...
+
+
+class _MappingListener(Protocol):
+    _display: str
+
+    def start(self, *, timeout: float = 1.0) -> None: ...
+
+    def wait_for_change(self, *, timeout: float = 0.25) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+class X11KeymapMonitor:
+    """Pair an isolated MappingNotify listener with a generation snapshot source.
+
+    A listener failure or snapshot inconsistency permanently retires both sides;
+    there is no stale-map fallback. This composes observations only and does not
+    quiesce contacts, replace an input resource, or claim driver readiness.
+    """
+
+    def __init__(self, provider: _KeymapProvider, listener: _MappingListener):
+        if (not callable(provider) or not callable(getattr(provider, "close", None))
+                or not all(callable(getattr(listener, name, None))
+                           for name in ("start", "wait_for_change", "close"))
+                or getattr(provider, "_display", None) != getattr(listener, "_display", None)):
+            raise TypeError("matching X11 snapshot provider and MappingNotify listener required")
+        self._provider: _KeymapProvider = provider
+        self._listener: _MappingListener = listener
+        self._current: X11RuntimeKeymapSnapshot | None = None
+        self._started = self._closed = False
+
+    @property
+    def current(self) -> X11RuntimeKeymapSnapshot:
+        if not self._started or self._closed or self._current is None:
+            raise X11KeymapError("X11 keymap monitor has no active snapshot")
+        return self._current
+
+    def start(self, *, timeout: float = 1.0) -> X11RuntimeKeymapSnapshot:
+        X11MappingNotifyListener._validate_timeout(timeout)
+        if self._started or self._closed:
+            raise X11KeymapError("X11 keymap monitor cannot be restarted")
+        complete = False
+        try:
+            self._listener.start(timeout=timeout)
+            snapshot = self._provider(timeout=timeout)
+            self._validate_snapshot(snapshot, previous=None)
+            self._current = snapshot
+            self._started = True
+            complete = True
+            return snapshot
+        finally:
+            if not complete:
+                self.close()
+
+    def next_snapshot(self, *, timeout: float = 0.25) -> X11RuntimeKeymapSnapshot | None:
+        X11MappingNotifyListener._validate_timeout(timeout)
+        if not self._started or self._closed or self._current is None:
+            raise X11KeymapError("X11 keymap monitor is not active")
+        complete = False
+        try:
+            if not self._listener.wait_for_change(timeout=timeout):
+                complete = True
+                return None
+            snapshot = self._provider(timeout=timeout)
+            self._validate_snapshot(snapshot, previous=self._current)
+            if snapshot.fingerprint == self._current.fingerprint:
+                complete = True
+                return None
+            self._current = snapshot
+            complete = True
+            return snapshot
+        finally:
+            if not complete:
+                self.close()
+
+    def _validate_snapshot(self, snapshot: X11RuntimeKeymapSnapshot, *,
+                            previous: X11RuntimeKeymapSnapshot | None) -> None:
+        if type(snapshot) is not X11RuntimeKeymapSnapshot:
+            raise X11KeymapError("snapshot provider returned the wrong result type")
+        if (type(snapshot.generation) is not int or snapshot.generation < 1
+                or type(snapshot.fingerprint) is not str
+                or re.fullmatch(r"[0-9a-f]{64}", snapshot.fingerprint) is None
+                or type(snapshot.keyboard) is not DeviceIdentity
+                or type(snapshot.keymap) is not X11KeymapSnapshot
+                or type(snapshot.captured_at) not in (int, float)):
+            raise X11KeymapError("snapshot provider returned malformed evidence")
+        try:
+            finite_time = math.isfinite(snapshot.captured_at)
+        except OverflowError:
+            finite_time = False
+        if not finite_time:
+            raise X11KeymapError("snapshot timestamp is non-finite")
+        if ((snapshot.instance, snapshot.lifetime, snapshot.keyboard, snapshot.display)
+                != (*self._provider._identity, self._provider._keyboard, self._provider._display)):
+            raise X11KeymapError("snapshot does not match the provider's selected runtime binding")
+        if previous is not None:
+            if ((snapshot.instance, snapshot.lifetime, snapshot.keyboard, snapshot.display)
+                    != (previous.instance, previous.lifetime, previous.keyboard, previous.display)):
+                raise X11KeymapError("X11 keymap snapshot crossed its selected runtime lifetime")
+            if (snapshot.generation < previous.generation
+                    or (snapshot.fingerprint == previous.fingerprint
+                        and snapshot.generation != previous.generation)
+                    or (snapshot.fingerprint != previous.fingerprint
+                        and snapshot.generation <= previous.generation)):
+                raise X11KeymapError("X11 keymap generation did not advance consistently")
+
+    def close(self) -> None:
+        """Permanently retire both listener and snapshot provider."""
+        if self._closed:
+            return
+        self._closed = True
+        self._started = False
+        self._current = None
+        try:
+            self._listener.close()
+        finally:
+            self._provider.close()

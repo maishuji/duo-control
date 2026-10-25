@@ -638,13 +638,25 @@ against the X server. The repeated requests narrow inconsistency but cannot make
 multiple X server requests atomic; a keymap that changes and returns to the same
 bytes between calls cannot be detected.
 
-This remains outside `ControlledDriver`. It has no persistent display-server
-connection identity, does not subscribe to `MappingNotify`, cannot retire itself
-on X server restart, and does not quiesce active contacts or owned keys before a
-new generation. The next step is a single-owner X11 connection/listener and
-fail-closed generation handoff, followed by safe replacement/resynchronization.
-Wayland remains deferred: its keymap arrives through the compositor client and
-keymap event, so it requires a separately owned backend. No keypress event was
+`X11MappingNotifyListener` now runs a child process with one Xlib connection. It
+selects no keyboard/window input events and reports only fixed READY/MAPPING
+markers for core keyboard or modifier `MappingNotify`; a fatal Xlib I/O failure is
+contained in the child. `X11KeymapMonitor` pairs this listener with the snapshot
+provider, publishes an initial map and then refreshes only after notifications.
+It permanently retires both components on provider/listener failure and never
+falls back to stale evidence. Nineteen fake-backed tests passed on Python 3.11 and
+3.13, including protocol filtering, generation changes and fail-closed retirement.
+A read-only real X11 start/wait/close smoke passed on `:0` for both interpreters;
+no MappingNotify occurred during the short wait. `Xvfb` is unavailable, so a real
+keymap-change event was not generated rather than mutating the user's desktop map.
+
+The monitor remains outside `ControlledDriver`. Its selected runtime/device
+identity is caller supplied and not authenticated against the X server; the map and
+modifier requests are still separate and not atomic. It does not yet feed geometry,
+quiesce active contacts or owned keys, or safely replace their resources. Next,
+compose the monitor and geometry under one owner and test replacement/resync with
+held input before exposing recognizers. Wayland remains deferred for later
+user-assisted validation through its compositor keymap event. No keypress event was
 read; no setting, package, event device or hardware was modified or accessed.
 
 ## Adoption boundary

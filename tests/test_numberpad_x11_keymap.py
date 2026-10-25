@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Strict parsing for read-only X11 keyboard-map snapshots."""
 
+import ctypes
+import io
+import os
 import subprocess
 import unittest
 from threading import Event, Thread
 from typing import cast
 
+from integrations.numberpad import x11_keymap_listener as x11_listener
 from integrations.numberpad.x11_keymap import (
     X11KeymapError,
     X11KeymapSnapshotProvider,
+    X11KeymapMonitor,
+    X11MappingNotifyListener,
     parse_xmodmap_snapshot,
 )
 
@@ -94,6 +100,159 @@ class X11KeymapParserTests(unittest.TestCase):
             parse_xmodmap_snapshot(cast(bytes, "keycode 10 = one"), MODIFIERS)
         with self.assertRaises(X11KeymapError):
             parse_xmodmap_snapshot(KEYMAP, MODIFIERS + b"x" * 65536)
+
+
+class X11MappingListenerTests(unittest.TestCase):
+    def test_xlib_event_layout_and_mapping_filter_exclude_key_events(self):
+        event = x11_listener._XEvent()
+
+        event.mapping.type = 34
+        event.mapping.request = 1
+        event.mapping.count = 1
+        self.assertTrue(x11_listener._is_relevant_mapping(event))
+        event.mapping.request = 0
+        self.assertTrue(x11_listener._is_relevant_mapping(event))
+        event.mapping.request = 2
+        self.assertFalse(x11_listener._is_relevant_mapping(event))
+        event.mapping.request = 1
+        event.mapping.count = 0
+        self.assertFalse(x11_listener._is_relevant_mapping(event))
+        event.mapping.count = 1
+        event.type = 2
+        self.assertFalse(x11_listener._is_relevant_mapping(event))
+        self.assertEqual(ctypes.sizeof(event), ctypes.sizeof(ctypes.c_long) * 24)
+
+    class Process:
+        def __init__(self, stdout, write_fd):
+            self.stdin = io.BytesIO()
+            self.stdout = stdout
+            self.write_fd = write_fd
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            if self.write_fd is not None:
+                os.close(self.write_fd)
+                self.write_fd = None
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    def factory(self, payload, calls):
+        def spawn(argv, **kwargs):
+            calls.append((argv, kwargs))
+            read_fd, write_fd = os.pipe()
+            if payload:
+                os.write(write_fd, payload)
+            return self.Process(os.fdopen(read_fd, "rb", buffering=0), write_fd)
+        return spawn
+
+    def test_accepts_only_ready_and_mapping_markers_without_event_subscription(self):
+        calls = []
+        listener = X11MappingNotifyListener(":0", spawn=self.factory(b"READY\nMAPPING\n", calls))
+        listener.start(timeout=0.5)
+        self.assertTrue(listener.wait_for_change(timeout=0.5))
+        self.assertFalse(listener.wait_for_change(timeout=0.01))
+        argv, options = calls[0]
+
+        self.assertEqual(argv[-2:], ("--display", ":0"))
+        self.assertNotIn("-event", argv)
+        self.assertIs(options["stdin"], subprocess.PIPE)
+        self.assertIs(options["stdout"], subprocess.PIPE)
+        self.assertIs(options["stderr"], subprocess.DEVNULL)
+        listener.close()
+        with self.assertRaises(X11KeymapError):
+            listener.wait_for_change(timeout=0.1)
+
+    def test_refuses_invalid_protocol_and_startup_timeout(self):
+        for payload in (b"NOPE\n", b""):
+            with self.subTest(payload=payload):
+                listener = X11MappingNotifyListener(":0", spawn=self.factory(payload, []))
+                with self.assertRaises(X11KeymapError):
+                    listener.start(timeout=0.01)
+                with self.assertRaises(X11KeymapError):
+                    listener.wait_for_change(timeout=0.1)
+
+    def test_rejects_invalid_display_and_timeout(self):
+        with self.assertRaises(ValueError):
+            X11MappingNotifyListener("bad display")
+        listener = X11MappingNotifyListener(":0", spawn=self.factory(b"READY\n", []))
+        with self.assertRaises(ValueError):
+            listener.start(timeout=0)
+
+
+class X11KeymapMonitorTests(unittest.TestCase):
+    class Listener:
+        def __init__(self, changes):
+            self._display = ":0"
+            self.changes = iter(changes)
+            self.closed = False
+
+        def start(self, *, timeout=1.0):
+            self.started = True
+
+        def wait_for_change(self, *, timeout=0.25):
+            return next(self.changes)
+
+        def close(self):
+            self.closed = True
+            self._closed = True
+
+    def setUp(self):
+        from integrations.numberpad.source_identity import DeviceIdentity
+        self.device = DeviceIdentity(
+            "/dev/input/event9", "/sys/devices/platform/keyboard", "selected keyboard",
+            3, 0x04F3, 0x31F7, 1234, 13, 73,
+        )
+
+    def provider(self, outputs):
+        values = iter(outputs)
+
+        def runner(argv, *, timeout, max_output_bytes):
+            return subprocess.CompletedProcess(argv, 0, next(values), b"")
+
+        return X11KeymapSnapshotProvider(
+            ("runtime-instance", "driver-lifetime"), self.device,
+            display=":0", runner=runner, clock=lambda: 20.0,
+        )
+
+    def test_consumes_mapping_change_and_publishes_only_new_consistent_generation(self):
+        initial = (KEYMAP, MODIFIERS, MODIFIERS, KEYMAP)
+        changed_map = KEYMAP.replace(b"first", b"other")
+        changed = (changed_map, MODIFIERS, MODIFIERS, changed_map)
+        provider = self.provider(initial + changed + initial)
+        listener = self.Listener((True, False))
+        monitor = X11KeymapMonitor(provider, listener)
+        first = monitor.start()
+        second = monitor.next_snapshot(timeout=0.5)
+        if second is None:
+            self.fail("mapping notification should publish the changed keymap")
+        self.assertEqual((first.generation, second.generation), (1, 2))
+        self.assertNotEqual(first.fingerprint, second.fingerprint)
+        self.assertIsNone(monitor.next_snapshot(timeout=0.1))
+        self.assertEqual(monitor.current.generation, 2)
+        monitor.close()
+        self.assertTrue(listener.closed)
+        with self.assertRaises(X11KeymapError):
+            _ = monitor.current
+
+    def test_retires_provider_and_listener_on_inconsistent_post_notification_snapshot(self):
+        changed_map = KEYMAP.replace(b"first", b"other")
+        invalid = (KEYMAP, MODIFIERS, MODIFIERS + b"shift Shift_L (0x32)\n", changed_map)
+        provider = self.provider((KEYMAP, MODIFIERS, MODIFIERS, KEYMAP) + invalid)
+        listener = self.Listener((True,))
+        monitor = X11KeymapMonitor(provider, listener)
+        monitor.start()
+        with self.assertRaises(X11KeymapError):
+            monitor.next_snapshot(timeout=0.5)
+        self.assertTrue(listener.closed)
+        self.assertTrue(provider._closing.is_set())
+        with self.assertRaises(X11KeymapError):
+            monitor.next_snapshot(timeout=0.1)
 
 
 class X11KeymapProviderTests(unittest.TestCase):

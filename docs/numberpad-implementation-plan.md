@@ -136,13 +136,16 @@ Xlib lookup, keycode-minus-eight conversion, levels 0–3 modifier rules and
 all 17 GX650RX symbols resolve through the strict inert parser, with thirteen fake-backed
 tests on Python 3.11/3.13. A bounded xmodmap capture repeats key and modifier
 queries around one another, rejects differing output, and fingerprints content
-into a local generation. This still is not atomic or X-server-authenticated:
-separate requests can miss a transient change, supplied owner identity is not
-verified, and there is no `MappingNotify` listener or driver lifecycle integration.
-Next build a bounded X11 capture/listener with a single managed display connection;
-fail closed on display loss, malformed/inconsistent map, or stale generation, and
-test map replacement while contacts/owned keys are present before wiring to the
-input writer. Do not capture keystrokes. Keep Wayland as a separate later backend requiring its own
+into a local generation. An isolated Xlib child now reports only core keyboard or
+modifier `MappingNotify` markers; a monitor refreshes after notifications and
+retires the source on failure. Fake marker tests and a read-only current-display
+start/stop smoke pass. This still is not atomic or X-server-authenticated:
+separate requests can miss a transient change and supplied owner identity is not
+verified. Next compose the listener/snapshot with touchpad geometry under one
+selected owner; fail closed on display loss, malformed/inconsistent map, or stale
+generation, and test map replacement while contacts/owned keys are present before
+wiring to the input writer. No keypresses are captured. A real notification test
+needs a disposable X server; do not mutate the user's active keyboard map. Do not capture keystrokes. Keep Wayland as a separate later backend requiring its own
 compositor-client keymap and keymap-event ownership; do not install bindings just
 to probe it.
 
