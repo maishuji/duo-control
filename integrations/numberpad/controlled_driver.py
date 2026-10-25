@@ -6,9 +6,9 @@ uinput lifetime and libevdev constructors/codes. Never obtain that memory by
 importing/executing the original module. No global keyboard listener exists.
 
 This slice really binds selected sends, contacts, gestures, MODE3 hooks and
-bookkeeping and owner-supplied runtime preferences. It NEVER asserts all-producer
-ownership/profile readiness: reload orchestration, persistence, pollers, lifecycle
-and other recognizer helpers are still unadopted. Selected
+bookkeeping and owner-supplied runtime preferences. Ownership/profile readiness is
+derived only from a completed SelectedRuntimeBootstrap and terminal lifecycle gates;
+there is no caller-supplied readiness switch. Selected
 idle/wake/brightness updates are runtime-only, never persistence acknowledgments. Public
 commands therefore refuse without transport/settings mutation. There is no
 readiness=True switch. Known-on system NumLock remains an activation prerequisite;
@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from threading import Event, current_thread
 from time import monotonic
+from typing import Protocol
 
 from .configuration import DriverConfiguration, validate_configuration
 from .controller import Controller, Outcome, Result, State, TappingPolicy
@@ -181,6 +182,11 @@ class _UinputSink:
         return None
 
 
+class _BootstrapOwner(Protocol):
+    @property
+    def ready(self) -> bool: ...
+
+
 class ControlledDriver:
     """One selected source/input lifetime and real MODE3 command runtime.
 
@@ -230,6 +236,7 @@ class ControlledDriver:
         self._layout_runtime: SelectedLayoutRuntime | None = None
         self._layout_snapshot: SelectedLayoutSnapshot | None = None
         self._layout_retired = Event()
+        self._bootstrap_owner: _BootstrapOwner | None = None
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
             slot_count=selection.slot_count, reports_touch=selection.reports_touch)
         self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
@@ -710,8 +717,12 @@ class ControlledDriver:
                            and not self._closing and not self._faulted
                            and not self.ledger.closing and not self.ledger.faulted
                            and committed is not None)
-            return DriverObservation(state=state, ownership_ready=False,
-                mode3_profile_ready=False, input_ready=input_ready,
+            bootstrap = self._bootstrap_owner
+            ready = (bootstrap is not None and bootstrap.ready
+                     and not self._producer_closing.is_set() and not self._closing
+                     and not self._faulted and not self.adapter.uncertain)
+            return DriverObservation(state=state, ownership_ready=ready,
+                mode3_profile_ready=ready, input_ready=input_ready,
                 system_numlock=(self._observation_owner.system_numlock() if self._observation_owner is not None
                                 else self._memory.get("_controlled_system_numlock")),
                 active_contacts=(None if self.contacts.requires_resynchronization else
