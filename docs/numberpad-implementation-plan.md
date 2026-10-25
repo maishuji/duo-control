@@ -115,17 +115,18 @@ not represented as working. No global keyboard recorder is introduced.
 replacement failure, device-ID reuse, unsupported helper reachability and actual
 rewritten definitions with fake inputs.
 
-**Current blocker / resume point (2026-10-25):** the nine pinned numeric movement
-and memory-lookup helpers are adopted and pass fake-backed X/Y tests, but there is
-no verified model layout/keymap input or owner-managed lifecycle to validate and
-publish it. Geometry and key mappings are model- and configuration-dependent; do
-not invent defaults, read installed settings, or enable the remaining icon/slide
-paths to make progress appear higher. Keep those paths refused. Resume this step
-when a reviewed profile source is available, or implement the separately gated
-owner/bootstrap first; then define bounded immutable profile validation and test
-replacement while contacts/keys are active, failed replacement, and coherent
-resynchronization. This blocker does not affect the existing driver or the passed
-synthetic numeric-path evidence.
+**Current resume point (2026-10-25):** a pinned upstream source review identified
+static layout data for the target GX650RX: upstream commit
+`0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2` maps touchpad ID `04F3:31F7` to
+`gx551`; its 5×4 key grid and left/right 20-unit offsets are now represented as
+an immutable, bounded, inert profile with focused tests. This does not resolve
+runtime geometry or keymap: the upstream driver reads ABS_X/ABS_Y ranges from its
+selected touchpad and resolves keysyms from the active X11/Wayland keymap, which
+can change during a session. Next, bind these inputs to the selected owner and
+lifetime, require identity-matched axis/keymap snapshots, and test profile/keymap
+replacement with held contacts and owned keys. Until that lifecycle exists, do not
+publish this profile into an input writer or enable icon/slide paths. No installed
+settings were read and no upstream code was executed.
 
 ## 4. Complete bootstrap, resynchronization and shutdown
 
@@ -243,15 +244,15 @@ receiving an event; input ioctls and the full upstream module were not run. The
 rewritten derivative remains nondeployable until later candidate assembly and
 acceptance.
 
-Milestone 2 implementation is complete. Milestone 3 is currently paused at the
-layout/keymap trust boundary: numeric movement and lookup are fake-tested, but no
-reviewed model profile or owner-managed publication lifecycle is available. Keep
-icon/slide and other unsupported paths refused; do not invent geometry or read
-installed settings. Resume with a verified profile source and add immutable bounded
-validation plus replacement/resynchronization tests, or implement the owner/bootstrap
-that will establish and own that profile. In parallel, milestone 4 still needs a
+Milestone 2 implementation is complete. For milestone 3, a pinned upstream
+GX650RX→`gx551` static profile is now identified and represented as bounded inert
+data. The remaining trust boundary is runtime: selected-device ABS axis ranges and
+the active X11/Wayland keymap must be acquired, identity-bound, and refreshed under
+one owner lifetime. Keep icon/slide and other unsupported paths refused until that
+lifecycle and held-input replacement recovery are implemented. No installed
+settings were read and no upstream code was executed. Milestone 4 still needs a
 complete isolated candidate and proof of poller exclusion through runtime, identity
 loss and shutdown. Preserve the known-NumLock activation prerequisite and do not
 retain the unsafe legacy synthetic-toggle path. No complete step gate or later
-deployment gate is closed merely by the slices above. The final feature remains
-the usable experimental control, not a set of individually green helpers.
+deployment gate is closed merely by these slices. The final feature remains the
+usable experimental control, not a set of individually green helpers.

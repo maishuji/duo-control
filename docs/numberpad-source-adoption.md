@@ -299,6 +299,32 @@ groups still pass. The zero-ID reset regression failed before its correction.
 Remaining icon/slide/timer helpers in this smoke are explicitly stand-ins, **not
 adoption evidence**; whole-driver readiness stays refused.
 
+## Pinned GX650RX static layout profile — 2026-10-25
+
+The exact pinned upstream commit
+[`0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2`](https://github.com/asus-linux-drivers/asus-numberpad-driver/tree/0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2)
+contains the public model inventory and layout files. At that commit,
+`laptop_touchpad_numberpad_layouts.csv` maps `04F3:31F7` to GX650RX and base
+layout `gx551` (Git blob `e786451fe3cbb5a4d7d1c030da31c5516138aa86`). The corresponding
+[`layouts/gx551.py`](https://github.com/asus-linux-drivers/asus-numberpad-driver/blob/0f3a17beb3f96a24fb5b4b56005d0b7d8313f3b2/layouts/gx551.py)
+blob (`4ea1f243647f44647ec9919c93d4debbd3ba2a32`) declares the 5×4 grid, left and
+right offsets of 20, and ignored-offset cell `(0, 0)`. These data are represented
+in `integrations/numberpad/layout_profile.py` as exact immutable tuples. Focused
+profile tests passed on Python 3.11 and 3.13. The profile module does not import
+or execute the upstream Python layout.
+
+The static file does **not** give the touchpad's absolute coordinate ranges or a
+fixed evdev key mapping. At the same upstream commit, `numberpad.py` reads the
+selected device's `ABS_X` and `ABS_Y` min/max values, applies layout offsets, then
+derives cell dimensions from the grid. It resolves keysyms against the current X11
+or Wayland keymap, and has separate keymap-change handling. Therefore `04F3:31F7`
+must still be matched by the selected live device identity; its axis snapshot and
+the active keymap need to be owned, identity-bound runtime inputs. They are not
+read from installed settings, fabricated by the static profile, or supplied by
+this module. The profile is not yet published to the recognizer or a writer; icon
+and slide paths remain refused. No upstream code or host input stream was executed
+for this source review.
+
 ## Immutable configuration and quiescent reload
 
 `configuration.parse_configuration()` converts at most 16 KiB of explicit legacy
