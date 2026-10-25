@@ -1130,6 +1130,16 @@ class ControlledDriver:
                         self._baseline = None
                         self._dirty = False
 
+    def recover_contacts_after_stream_loss(self, drain, provider, *, timeout=1.0):
+        """Require owner-confirmed lost-stream drain before contact resync."""
+        self._check_producer_admission()
+        if not callable(drain) or not callable(provider):
+            raise TypeError("callable stream drain and type-B snapshot provider required")
+        drained = drain(timeout=timeout)
+        if drained is not True:
+            raise SliceRefused("lost input stream was not completely drained")
+        return self.recover_contacts(provider, timeout=timeout)
+
     def recover_contacts(self, provider, *, timeout=1.0):
         """Acquire a coherent selected-device snapshot outside the mutation lock."""
         self._check_producer_admission()

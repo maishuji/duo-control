@@ -1153,6 +1153,28 @@ class ControlledDriverTests(unittest.TestCase):
             b.recover_contacts(lambda **kwargs: foreign)
         self.assertEqual(b.contacts.active_contacts, 1)
 
+    def test_stream_loss_requires_complete_drain_before_contact_recovery(self):
+        b, _, _, _, _ = self.runtime(enabled=False)
+        b.contacts.invalidate()
+        snapshot = TypeBContactSnapshot(
+            b.dispatcher.instance, b.selection.lifetime, b.selection.touchpad_device,
+            (-1, -1), 0, None, 10.0,
+        )
+        calls = []
+        with self.assertRaisesRegex(SliceRefused, "not completely drained"):
+            b.recover_contacts_after_stream_loss(
+                lambda **kwargs: calls.append(kwargs) or False,
+                lambda **kwargs: snapshot,
+            )
+        self.assertEqual(calls, [{"timeout": 1.0}])
+        self.assertTrue(b.contacts.requires_resynchronization)
+
+        recovered = b.recover_contacts_after_stream_loss(
+            lambda **kwargs: True, lambda **kwargs: snapshot, timeout=0.5)
+        self.assertIs(recovered, snapshot)
+        self.assertFalse(b.contacts.requires_resynchronization)
+        self.assertEqual(b.contacts.active_contacts, 0)
+
     def test_listener_lost_slot_or_tracking_skips_legacy_body_before_next_syn(self):
         for invalid in (event(3, 47, -1), event(3, 47, 2), event(3, 57, -2)):
             with self.subTest(code=invalid.code.value, value=invalid.value):
