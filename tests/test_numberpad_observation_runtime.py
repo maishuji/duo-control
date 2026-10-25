@@ -11,7 +11,11 @@ from integrations.numberpad.configuration import DriverConfiguration
 from integrations.numberpad.controller import State
 from integrations.numberpad.observation_policy import Action, Reading
 from integrations.numberpad.observation_producer import SourceReadings, TickResult
-from integrations.numberpad.observation_reader import ConflictEvidence, SourceEvidence
+from integrations.numberpad.observation_reader import (
+    ConflictEvidence,
+    IdentityLossError,
+    SourceEvidence,
+)
 
 
 class ObservationRuntimeTests(unittest.TestCase):
@@ -125,6 +129,26 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.assertEqual(reader(timeout=0.25),
                          SourceReadings(Reading.ON, Reading.OFF, 100, conflicting_keys_down=0))
         self.assertEqual(calls, [("keyboard", 0.25), ("touchpad", 0.25), ("conflicts", 0.25)])
+
+    def test_identity_loss_permanently_retires_selected_observation_lifetime(self):
+        b, _, _, _, _, producer = self.bound()
+        def lost(timeout):
+            raise IdentityLossError("keyboard replacement")
+        reader = b.make_observation_reader(
+            lost,
+            lambda timeout: SourceEvidence(
+                b.dispatcher.instance, b.selection.lifetime, b.selection.touchpad_device,
+                Reading.ON, 100),
+            conflict_devices=(b.selection.keyboard_device,),
+            read_conflicts=lambda timeout: ConflictEvidence(
+                b.dispatcher.instance, b.selection.lifetime,
+                (b.selection.keyboard_device,), 0, 100),
+        )
+        sample = reader(timeout=0.25)
+        self.assertIs(sample.system_numlock, Reading.ERROR)
+        self.assertTrue(b._producer_closing.is_set())
+        self.assertFalse(b.start_observations())
+        self.assertIs(producer.run_once(), TickResult.CLOSED)
 
     def test_policy_mode_request_stays_refused_until_whole_source_ready(self):
         b, ns, ui, bus, settings, producer = self.bound()

@@ -5,6 +5,7 @@ from integrations.numberpad.observation_producer import SourceReadings
 from integrations.numberpad.observation_reader import (
     ConflictEvidence,
     IdentityBoundObservationReader,
+    IdentityLossError,
     SourceEvidence,
 )
 from integrations.numberpad.source_identity import DeviceIdentity
@@ -102,6 +103,25 @@ class IdentityBoundObservationReaderTests(unittest.TestCase):
             )
             with self.subTest(conflict=conflict):
                 self.assertEqual(reader(timeout=0.25).conflicting_keys_down, expected)
+
+    def test_identity_loss_retires_owner_and_is_still_reported_as_error(self):
+        retired = []
+        def lost(timeout):
+            raise IdentityLossError("replacement")
+
+        reader = IdentityBoundObservationReader(
+            self.identity, self.keyboard, self.touchpad,
+            lost,
+            lambda timeout: self.evidence(Reading.ON, source=self.touchpad),
+            clock=lambda: 11, conflict_devices=(self.keyboard,),
+            read_conflicts=lambda timeout: None,
+            on_identity_lost=lambda: retired.append(True),
+        )
+        sample = reader(timeout=0.25)
+        self.assertIs(sample.system_numlock, Reading.ERROR)
+        self.assertIs(sample.touchpad_enabled, Reading.ON)
+        self.assertIsNone(sample.conflicting_keys_down)
+        self.assertEqual(retired, [True])
 
     def test_source_failure_is_isolated_as_error(self):
         def fail(timeout):

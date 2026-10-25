@@ -36,8 +36,8 @@ from .observation_policy import _finite_time
 from .observation_producer import ObservationProducer
 from .observation_reader import IdentityBoundObservationReader
 from .observation_runtime import SelectedObservationOwner
-from .source_identity import DeviceIdentity
 from .owned_keys import MAX_BATCH_CHANGES, KeyChange, OwnedKeyLedger, OwnedKeysError
+from .source_identity import DeviceIdentity
 from .x11_tapping import X11TappingAdapter
 
 
@@ -267,7 +267,20 @@ class ControlledDriver:
             (self.dispatcher.instance, self.selection.lifetime),
             self.selection.keyboard_device, self.selection.touchpad_device,
             read_system_numlock, read_touchpad, clock=self._clock,
-            conflict_devices=conflict_devices, read_conflicts=read_conflicts)
+            conflict_devices=conflict_devices, read_conflicts=read_conflicts,
+            on_identity_lost=self.retire_observations)
+
+    def retire_observations(self):
+        """Permanently stop admission when a bound provider detects identity loss.
+
+        This is a nonblocking retirement signal, not resource teardown or hotplug
+        recovery. The caller must still run close after the pending read unwinds.
+        """
+        self._producer_closing.set()
+        owner = self._observation_owner
+        producer = owner.producer if owner is not None else None
+        if producer is not None:
+            producer.stop(0)
 
     def start_observations(self):
         """Start the bound read-only producer once, without holding the driver lock.

@@ -10,7 +10,12 @@ from typing import Protocol
 
 from .observation_policy import Reading, _finite_time
 from .observation_producer import _wait_time
-from .observation_reader import ConflictEvidence, SourceEvidence
+from .observation_reader import (
+    ConflictEvidence,
+    IdentityBoundObservationReader,
+    IdentityLossError,
+    SourceEvidence,
+)
 from .source_identity import DeviceIdentity
 from .x11_tapping import (
     XINPUT_QUERY_TIMEOUT_MAX,
@@ -38,7 +43,7 @@ class InputIdentityResolver(Protocol):
         ...
 
 
-class InputIdentityError(RuntimeError):
+class InputIdentityError(IdentityLossError):
     """An event node cannot be tied to a stable, coherent sysfs identity."""
 
 
@@ -305,6 +310,43 @@ class LinuxNumLockStatusProvider:
                                   reading, captured_at)
         finally:
             self._close(fd)
+
+
+def make_linux_observation_reader(identity, keyboard_device: DeviceIdentity,
+                                  touchpad_device: DeviceIdentity, *, xinput_id: int,
+                                  xinput_name: str, clock: Callable[[], float],
+                                  resolver: InputIdentityResolver | None = None,
+                                  runner: Runner | None = None,
+                                  keyboard_inventory: LinuxPhysicalKeyboardInventory | None = None,
+                                  on_identity_lost: Callable[[], None] | None = None):
+    """Compose selected Linux status providers and a complete physical-key inventory.
+
+    Discovery is read-only and happens at this explicit factory call, never at
+    module import or driver construction. A caller must still own and retire the
+    returned reader with the selected lifetime and must exclude legacy pollers.
+    """
+    if (type(identity) is not tuple or len(identity) != 2
+            or any(type(value) is not str or not value for value in identity)):
+        raise ValueError("explicit selected runtime identity required")
+    if type(keyboard_device) is not DeviceIdentity or type(touchpad_device) is not DeviceIdentity:
+        raise TypeError("selected keyboard and touchpad identities required")
+    if type(xinput_id) is not int or xinput_id < 0 or type(xinput_name) is not str or not xinput_name:
+        raise ValueError("selected XInput identity required")
+    if not callable(clock):
+        raise TypeError("trusted monotonic clock required")
+    resolver = LinuxInputIdentityResolver() if resolver is None else resolver
+    if not callable(getattr(resolver, "resolve", None)):
+        raise TypeError("input identity resolver required")
+    inventory = keyboard_inventory or LinuxPhysicalKeyboardInventory(resolver=resolver)
+    devices = inventory.discover(keyboard_device)
+    numlock = LinuxNumLockStatusProvider(identity, keyboard_device, resolver=resolver, clock=clock)
+    touchpad = XInputTouchpadStatusProvider(identity, touchpad_device,
+        xinput_id=xinput_id, xinput_name=xinput_name, resolver=resolver,
+        clock=clock, runner=runner)
+    conflicts = LinuxKeyConflictReader(identity, devices, resolver=resolver, clock=clock)
+    return IdentityBoundObservationReader(identity, keyboard_device, touchpad_device,
+        numlock, touchpad, clock=clock, conflict_devices=devices, read_conflicts=conflicts,
+        on_identity_lost=on_identity_lost)
 
 
 class XInputTouchpadStatusProvider:

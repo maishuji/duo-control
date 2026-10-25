@@ -210,17 +210,24 @@ policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; required selected keyboard/touchpad
 identity metadata and a reader factory that checks each evidence source; nine
 pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
-current pure suite has 599 passing tests on Python 3.11 and 3.13. `LinuxInputIdentityResolver`
-resolves event/sysfs/dev_t/sysfs-inode identities read-only, and the XInput/NumLock providers
-check current status against those identities. Both providers were exercised
-read-only on the GX650RX: touchpad event8 reported ON and keyboard event9's NumLock
-LED reported OFF. EVIOCGLED does not consume input events. Hotplug lifetime tracking
-and legacy poller exclusion are not implemented.
+The suite had 607 passing tests on Python 3.11 and 3.13 at the last full run. `LinuxInputIdentityResolver`
+resolves event/sysfs/dev_t/sysfs-inode identities read-only. The XInput/NumLock
+providers were exercised read-only on the GX650RX: touchpad event8 reported ON
+and keyboard event9's NumLock LED reported OFF. Physical `EV_KEY` inventory,
+all-keyboard `EVIOCGKEY` reads and the explicit composed Linux-reader factory now
+have fake-backed coverage; the conflict ioctl has not been run against host
+keyboards. A static hash check verified the installed source still matches the pin.
+The old source starts separate NumLock, touchpad and idle/inactivity threads; the
+last can synthesize a NumLock toggle. Detected identity drift now permanently
+closes selected observation/command admission, but no persistent udev monitor or
+legacy poller exclusion exists, and the composed reader is not bound to an actual
+source startup.
 
-Next: add udev/hotplug lifetime retirement and gate or replace the legacy pollers
-before enabling this producer in a complete runtime. Then complete remaining
-recognizer/layout adoption, bootstrap/recovery and resource shutdown before
-exposing an endpoint. No complete
+Next: gate legacy pollers only when a selected policy owner is demonstrably active.
+Preserve the known-NumLock activation prerequisite but do not retain the unsafe
+legacy synthetic-toggle path. Integrate the reader only after the legacy pollers
+cannot run alongside it; then complete remaining recognizer/layout adoption,
+bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually
 green helpers.

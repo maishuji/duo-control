@@ -497,6 +497,38 @@ close during a read and failed idle without retry. **Actual read-only source
 providers, original producer exclusion, complete lifecycle/bootstrap and the live
 endpoint remain unimplemented. Whole-driver readiness remains false.**
 
+## Linux provider composition and legacy producer audit — 2026-10-25
+
+`make_linux_observation_reader()` now performs explicit read-only discovery of the
+complete physical `EV_KEY` inventory and composes the selected NumLock LED, XInput
+touchpad status and all-keyboard `EVIOCGKEY` providers into one
+`IdentityBoundObservationReader`. This factory call does not start a worker or
+install a source owner. It requires a verified selection and caller-supplied
+lifetime; fake-backed tests validate that the full inventory is bound into
+conflict evidence.
+
+When any provider raises `IdentityLossError` (including Linux sysfs/event identity
+drift), the reader invokes the selected driver's one-way `retire_observations()`
+gate. That closes future source/command admission and signals the producer to
+stop; it does not join itself, destroy resources, or rebind to a replacement.
+A blocked ioctl can still delay the callback, and a normal close is required after
+it returns. This closes the action path on detected drift but is not a persistent
+udev monitor: a remove/re-add cycle occurring entirely between snapshots still
+requires external lifetime notification.
+
+A static inspection of the exact installed source at
+`/usr/share/asus-numberpad-driver/numberpad.py` verified SHA-256
+`c0c368decc84af0e2209a45baaab9295b5c20d2f2eff23ca3fa8a3fc1557237f`. `grep -nE`
+located `check_system_numlock_status`, `check_touchpad_status_endless_cycle` and
+`check_numpad_automatical_disable_or_idle_due_inactivity`; the startup section
+(around lines 2641–2657 in this exact file) launches each as a daemon thread. The
+inactivity loop acquires `numlock_lock` then `idle_lock`; it can call `idle_numpad`
+and, on disable, check system NumLock and emit `send_numlock_key(1)` followed by
+`send_numlock_key(0)` before `deactivate_numpad`. This audit only read source bytes;
+it imported/executed no driver code and changed no host state. Removing or
+bypassing those producers without a selected policy owner would break behavior,
+so no source rewrite or startup change is claimed by this audit.
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the

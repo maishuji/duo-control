@@ -3,6 +3,7 @@ import stat
 import subprocess
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from integrations.numberpad.linux_observation import (
     EVIOCGLED_REQUEST,
@@ -12,8 +13,11 @@ from integrations.numberpad.linux_observation import (
     LinuxNumLockStatusProvider,
     LinuxPhysicalKeyboardInventory,
     XInputTouchpadStatusProvider,
+    make_linux_observation_reader,
 )
 from integrations.numberpad.observation_policy import Reading
+from integrations.numberpad.observation_producer import SourceReadings
+from integrations.numberpad.observation_reader import ConflictEvidence, SourceEvidence
 from integrations.numberpad.source_identity import DeviceIdentity
 from integrations.numberpad.x11_tapping import TappingError
 
@@ -202,6 +206,39 @@ class LinuxPhysicalKeyboardTests(unittest.TestCase):
         self.assertTrue(all(call[1:] == (EVIOCGKEY_REQUEST, 96, True) for call in calls))
         self.assertEqual(closed, [40, 41])
         self.assertEqual(len(resolver.calls), 4)
+
+
+class LinuxObservationReaderFactoryTests(unittest.TestCase):
+    def test_factory_binds_complete_inventory_and_all_read_only_sources(self):
+        identity = ("runtime", "life")
+        second = DeviceIdentity("/dev/input/event10", "/sys/devices/usb/keyboard", "USB keyboard",
+                                3, 1, 2, 200, 13, 74)
+        devices = (KEYBOARD, second)
+        seen = []
+        class Inventory:
+            def discover(self, selected):
+                seen.append(("inventory", selected))
+                return devices
+        def provider(kind, result):
+            def construct(*args, **kwargs):
+                seen.append((kind, args, kwargs))
+                return lambda *, timeout: result
+            return construct
+        with mock.patch("integrations.numberpad.linux_observation.LinuxNumLockStatusProvider",
+                        provider("numlock", SourceEvidence(*identity, KEYBOARD, Reading.ON, 9))), \
+             mock.patch("integrations.numberpad.linux_observation.XInputTouchpadStatusProvider",
+                        provider("touchpad", SourceEvidence(*identity, TOUCHPAD, Reading.OFF, 10))), \
+             mock.patch("integrations.numberpad.linux_observation.LinuxKeyConflictReader",
+                        provider("conflicts", ConflictEvidence(*identity, devices, 2, 8))):
+            reader = make_linux_observation_reader(
+                identity, KEYBOARD, TOUCHPAD, xinput_id=20, xinput_name="ASUE touchpad",
+                clock=lambda: 11, resolver=Resolver(), keyboard_inventory=Inventory())
+        self.assertEqual(reader(timeout=0.5),
+                         SourceReadings(Reading.ON, Reading.OFF, 8, conflicting_keys_down=2))
+        self.assertEqual([item[0] for item in seen],
+                         ["inventory", "numlock", "touchpad", "conflicts"])
+        self.assertEqual(seen[0], ("inventory", KEYBOARD))
+        self.assertEqual(seen[3][1][1], devices)
 
 
 class XInputTouchpadStatusProviderTests(unittest.TestCase):

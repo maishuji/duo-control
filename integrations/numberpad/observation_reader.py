@@ -14,6 +14,10 @@ from .observation_producer import SourceReadings, _wait_time
 from .source_identity import DeviceIdentity
 
 
+class IdentityLossError(RuntimeError):
+    """A selected source no longer matches its bound physical lifetime."""
+
+
 @dataclass(frozen=True, slots=True)
 class ConflictEvidence:
     """All-keyboard held-key count bound to one exact selected lifetime/inventory."""
@@ -75,7 +79,8 @@ class IdentityBoundObservationReader:
                  touchpad_device: DeviceIdentity, read_system_numlock: Callable,
                  read_touchpad: Callable, *, clock: Callable[[], float],
                  conflict_devices: tuple[DeviceIdentity, ...] | None = None,
-                 read_conflicts: Callable | None = None):
+                 read_conflicts: Callable | None = None,
+                 on_identity_lost: Callable[[], None] | None = None):
         if (type(identity) is not tuple or len(identity) != 2
                 or any(type(value) is not str or not value for value in identity)):
             raise ValueError("explicit (instance, selected lifetime) identity required")
@@ -94,6 +99,9 @@ class IdentityBoundObservationReader:
             raise ValueError("exact unique physical keyboard inventory required")
         if read_conflicts is not None and not callable(read_conflicts):
             raise TypeError("conflict reader must be callable")
+        if on_identity_lost is not None and not callable(on_identity_lost):
+            raise TypeError("identity-loss retirement callback must be callable")
+        self._on_identity_lost = on_identity_lost
         self._conflict_devices = conflict_devices
         self._read_conflicts = read_conflicts
         self._clock = clock
@@ -113,8 +121,18 @@ class IdentityBoundObservationReader:
                     or evidence.device != expected_device):
                 return self._error()
             return evidence.reading, evidence.captured_at
+        except IdentityLossError:
+            self._retire_lost_identity()
+            return self._error()
         except Exception:  # noqa: BLE001 -- Provider failures become explicit ERROR evidence.
             return self._error()
+
+    def _retire_lost_identity(self):
+        if self._on_identity_lost is not None:
+            try:
+                self._on_identity_lost()
+            except Exception:  # noqa: BLE001 -- Retirement notification cannot become status evidence.
+                pass
 
     def __call__(self, *, timeout):
         timeout = _wait_time(timeout, positive=True)
@@ -129,6 +147,8 @@ class IdentityBoundObservationReader:
                         and (evidence.instance, evidence.lifetime) == self._identity
                         and evidence.devices == self._conflict_devices):
                     conflicts, conflict_at = evidence.keys_down, evidence.captured_at
+            except IdentityLossError:
+                self._retire_lost_identity()
             except Exception:  # noqa: BLE001 -- Missing conflict evidence stays unknown.
                 pass
         timestamps = (numlock_at, touchpad_at)
