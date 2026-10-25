@@ -1,6 +1,7 @@
 """Complete selected-runtime bootstrap sequencing with fake external resources."""
 
 import unittest
+from unittest import mock
 
 import test_numberpad_controlled_driver as fixtures
 
@@ -68,6 +69,36 @@ class SelectedRuntimeBootstrapTests(unittest.TestCase):
         if not first.complete:
             self.assertTrue(producer._quiescent.wait(2))
         self.assertTrue(bootstrap.lifecycle.shutdown(timeout=1).complete)
+
+    def test_each_post_mode_bootstrap_failure_retires_input_and_blocks_restart(self):
+        for stage in ("layout", "observations", "producer"):
+            with self.subTest(stage=stage):
+                (bootstrap, driver, _, uinput, layout, monitor,
+                 contact_provider, observation_reader, retired) = self.resources()
+                if stage == "layout":
+                    patch = mock.patch.object(
+                        driver, "bind_layout_runtime",
+                        side_effect=fixtures.SliceRefused("layout failure"))
+                elif stage == "observations":
+                    patch = mock.patch.object(
+                        driver, "bind_observations",
+                        side_effect=fixtures.SliceRefused("observation failure"))
+                else:
+                    patch = mock.patch.object(driver, "start_observations", return_value=False)
+                with patch, self.assertRaises(fixtures.SliceRefused):
+                    bootstrap.start(
+                        DriverConfiguration(), contact_provider=contact_provider,
+                        layout_runtime=layout, observation_reader=observation_reader,
+                        lifetime_monitor=monitor, namespace={},
+                    )
+                self.assertFalse(bootstrap.ready)
+                self.assertEqual(retired, [uinput])
+                with self.assertRaises(fixtures.SliceRefused):
+                    bootstrap.start(
+                        DriverConfiguration(), contact_provider=contact_provider,
+                        layout_runtime=layout, observation_reader=observation_reader,
+                        lifetime_monitor=monitor, namespace={},
+                    )
 
     def test_active_startup_snapshot_fails_closed_and_retires_input(self):
         (bootstrap, driver, _, uinput, layout, monitor,
