@@ -351,6 +351,32 @@ class ControlledDriver:
                 raise SliceRefused("selected layout evidence is unavailable or retired")
             return self._layout_snapshot
 
+    def resolve_layout_key(self, symbol, *, generation=None):
+        """Resolve one published layout symbol into an owned evdev event object.
+
+        The snapshot is the sole source for symbolic layout resolution. Every
+        resulting code must belong to this driver's validated selected keymap and
+        must not be a NumLock code; stale or retired layout evidence is refused.
+        A multi-code mapping is returned as a list to preserve recognizer chord
+        semantics.
+        """
+        with self._lock:
+            if self._layout_retired.is_set() or self._layout_snapshot is None:
+                raise SliceRefused("selected layout evidence is unavailable or retired")
+            snapshot = self._layout_snapshot
+            if generation is not None and generation != snapshot.generation:
+                raise SliceRefused("stale selected layout generation")
+            if type(symbol) is not str or not symbol:
+                raise SliceRefused("layout symbol must be a nonempty string")
+            codes = next((values for name, values in snapshot.evdev_codes if name == symbol), None)
+            if not codes:
+                raise SliceRefused("layout symbol is not published")
+            if any(type(code) is not int or code in self.selection.numlock_codes
+                   or code not in self._codes for code in codes):
+                raise SliceRefused("layout symbol resolves outside owned selected keymap")
+            events = [self._codes[code] for code in codes]
+            return events[0] if len(events) == 1 else events
+
     def bind_layout_runtime(self, runtime, *, timeout=1.0):
         """Bind one composed read-only layout owner while the driver is disabled/all-up."""
         if self._owns_lock():

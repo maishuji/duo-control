@@ -437,6 +437,33 @@ class ControlledDriverTests(unittest.TestCase):
         self.assertEqual(published.generation, 2)
         self.assertIs(binding.layout_snapshot, published)
 
+    def test_published_layout_resolver_returns_only_owned_codes(self):
+        binding, _, _, _, _ = self.runtime(enabled=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        layout, _ = self.selected_layout_runtime(binding)
+        initial = binding.bind_layout_runtime(layout)
+
+        self.assertIs(binding.resolve_layout_key("asterisk"), binding._codes[42])
+        with self.assertRaisesRegex(SliceRefused, "outside owned"):
+            binding.resolve_layout_key("Num_Lock")
+        with self.assertRaisesRegex(SliceRefused, "outside owned"):
+            binding.resolve_layout_key("7")
+        with self.assertRaisesRegex(SliceRefused, "stale"):
+            binding.resolve_layout_key("asterisk", generation=initial.generation - 1)
+        with self.assertRaisesRegex(SliceRefused, "not published"):
+            binding.resolve_layout_key("not-a-profile-symbol")
+
+    def test_published_layout_resolver_refuses_after_retirement(self):
+        binding, _, _, _, _ = self.runtime(enabled=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        layout, _ = self.selected_layout_runtime(binding)
+        binding.bind_layout_runtime(layout)
+        binding.close(1)
+        with self.assertRaisesRegex(SliceRefused, "unavailable or retired"):
+            binding.resolve_layout_key("asterisk")
+
     def test_driver_close_retires_bound_layout_observer(self):
         binding, _, _, _, _ = self.runtime(enabled=False)
         binding.apply_configuration(DriverConfiguration(), expected_revision=0)
