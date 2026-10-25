@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Strict, inert parsing of the X11 xmodmap key and modifier tables.
+"""Read-only X11 keymap snapshots and inert xmodmap table parsing.
 
-The parser does not connect to a display, execute xmodmap, inspect key events,
-or authorize use by an input writer. X11 keycodes remain distinct from Linux
-EV_KEY codes; the owner must apply and validate the X11-to-evdev conversion.
+Parsing is pure. The explicit provider invokes only read-only xmodmap queries
+when called; it never reads key events or authorizes an input writer. X11-to-evdev
+conversion follows the pinned source but remains outside an owning runtime.
 """
 
-from dataclasses import dataclass
+import hashlib
+import math
+import os
 import re
+import selectors
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from threading import Event, Lock
+from time import monotonic
+
+from .source_identity import DeviceIdentity
+from .x11_tapping import XINPUT_QUERY_TIMEOUT_MAX
 
 _MAX_OUTPUT_BYTES = 65536
 _MAX_KEYCODES = 256
@@ -171,3 +182,187 @@ def parse_xmodmap_snapshot(keymap_output: bytes, modifier_output: bytes) -> X11K
     symbols = tuple((name, tuple(sorted(values))) for name, values in sorted(by_symbol.items()))
     modifier_rows = tuple((name, modifiers[name]) for name in _MODIFIER_NAMES)
     return X11KeymapSnapshot(symbols, modifier_rows)
+
+
+@dataclass(frozen=True, slots=True)
+class X11RuntimeKeymapSnapshot:
+    """Parsed X11 map tied to the caller's selected driver lifetime and generation."""
+
+    instance: str
+    lifetime: str
+    keyboard: DeviceIdentity
+    display: str
+    generation: int
+    fingerprint: str
+    keymap: X11KeymapSnapshot
+    captured_at: float
+
+
+class X11KeymapSnapshotProvider:
+    """Bounded read-only xmodmap capture with consistency and content generations.
+
+    This provider is inert until called and never reads input events. It queries
+    key and modifier maps twice and refuses if either changes during collection.
+    The caller-supplied identity binds evidence to its selected runtime only; it
+    does not authenticate the X server or provide MappingNotify notifications.
+    """
+
+    _COMMAND = "/usr/bin/xmodmap"
+    _MAX_QUERY_BYTES = 65536
+    _MAX_TIMEOUT = XINPUT_QUERY_TIMEOUT_MAX
+    _QUERY_SEQUENCE = (("-pke",), ("-pm",), ("-pm",), ("-pke",))
+
+    def __init__(self, identity, keyboard: DeviceIdentity, *, display: str,
+                 runner=None, clock: Callable[[], float] = monotonic):
+        if (type(identity) is not tuple or len(identity) != 2
+                or any(type(value) is not str or not value for value in identity)):
+            raise ValueError("explicit runtime instance/lifetime required")
+        if type(keyboard) is not DeviceIdentity:
+            raise TypeError("selected keyboard DeviceIdentity required")
+        if (type(display) is not str or not display or len(display) > 256
+                or not display.isprintable() or any(char.isspace() for char in display)):
+            raise ValueError("one explicit printable X11 display name required")
+        if not callable(clock):
+            raise TypeError("trusted monotonic clock required")
+        if runner is not None and not callable(runner):
+            raise TypeError("bounded xmodmap runner required")
+        self._identity = identity
+        self._keyboard = keyboard
+        self._display = display
+        self._runner = self._run_xmodmap if runner is None else runner
+        self._clock = clock
+        self._lock = Lock()
+        self._closing = Event()
+        self._generation = 0
+        self._fingerprint = None
+
+    @classmethod
+    def _run_xmodmap(cls, argv, *, timeout: float, max_output_bytes: int):
+        if not argv or argv[0] != cls._COMMAND:
+            raise X11KeymapError("only the pinned xmodmap executable may be invoked")
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        deadline = monotonic() + timeout
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            shell=False, close_fds=True, bufsize=0, env=env,
+        )
+        stdout, stderr = process.stdout, process.stderr
+        if stdout is None or stderr is None:
+            process.kill()
+            process.wait()
+            raise X11KeymapError("xmodmap output pipes were not created")
+        buffers = {"stdout": bytearray(), "stderr": bytearray()}
+        total = 0
+        finished = False
+        try:
+            with selectors.DefaultSelector() as selector:
+                for name, stream in (("stdout", stdout), ("stderr", stderr)):
+                    os.set_blocking(stream.fileno(), False)
+                    selector.register(stream, selectors.EVENT_READ, name)
+                while selector.get_map():
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    for key, _events in selector.select(remaining):
+                        available = max_output_bytes - total
+                        try:
+                            chunk = os.read(key.fd, min(8192, available + 1))
+                        except BlockingIOError:
+                            continue
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                        elif len(chunk) > available:
+                            raise X11KeymapError("xmodmap output exceeds the bounded query size")
+                        else:
+                            buffers[key.data].extend(chunk)
+                            total += len(chunk)
+                process.wait(timeout=max(0.0, deadline - monotonic()))
+            finished = True
+        finally:
+            if not finished:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            stdout.close()
+            stderr.close()
+        return subprocess.CompletedProcess(
+            argv, process.returncode, bytes(buffers["stdout"]), bytes(buffers["stderr"]),
+        )
+
+    def __call__(self, *, timeout: float = 1.0) -> X11RuntimeKeymapSnapshot:
+        if type(timeout) not in (int, float):
+            raise ValueError("timeout must be positive and within the X11 query limit")
+        try:
+            valid_timeout = math.isfinite(timeout) and 0 < timeout <= self._MAX_TIMEOUT
+        except OverflowError:
+            valid_timeout = False
+        if not valid_timeout:
+            raise ValueError("timeout must be positive and within the X11 query limit")
+        if self._closing.is_set():
+            raise X11KeymapError("X11 keymap provider is retired")
+        deadline = monotonic() + float(timeout)
+        if not self._lock.acquire(timeout=float(timeout)):
+            raise X11KeymapError("another X11 keymap snapshot is in progress")
+        try:
+            if self._closing.is_set():
+                raise X11KeymapError("X11 keymap provider is retired")
+            outputs = []
+            for options in self._QUERY_SEQUENCE:
+                if self._closing.is_set():
+                    raise X11KeymapError("X11 keymap provider was retired during capture")
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise X11KeymapError("X11 keymap snapshot deadline expired")
+                argv = (self._COMMAND, "-display", self._display, *options)
+                result = self._runner(
+                    argv, timeout=remaining, max_output_bytes=self._MAX_QUERY_BYTES)
+                outputs.append(self._validate_result(result, argv))
+            if outputs[0] != outputs[3] or outputs[1] != outputs[2]:
+                raise X11KeymapError("X11 key or modifier map changed during snapshot")
+            keymap = parse_xmodmap_snapshot(outputs[0], outputs[1])
+            fingerprint = hashlib.sha256(outputs[0] + b"\0" + outputs[1]).hexdigest()
+            captured_at = self._clock()
+            if type(captured_at) not in (int, float):
+                raise ValueError("trusted clock returned a non-finite timestamp")
+            try:
+                valid_time = math.isfinite(captured_at)
+            except OverflowError:
+                valid_time = False
+            if not valid_time:
+                raise ValueError("trusted clock returned a non-finite timestamp")
+            if self._closing.is_set():
+                raise X11KeymapError("X11 keymap provider was retired before publication")
+            if fingerprint != self._fingerprint:
+                self._generation += 1
+                self._fingerprint = fingerprint
+            return X11RuntimeKeymapSnapshot(
+                self._identity[0], self._identity[1], self._keyboard, self._display,
+                self._generation, fingerprint, keymap, float(captured_at),
+            )
+        finally:
+            self._lock.release()
+
+    @classmethod
+    def _validate_result(cls, result, argv) -> bytes:
+        if (not isinstance(result, subprocess.CompletedProcess) or result.args != argv
+                or type(result.returncode) is not int or type(result.stdout) is not bytes
+                or type(result.stderr) is not bytes):
+            raise X11KeymapError("runner must acknowledge exact argv and byte output")
+        if len(result.stdout) + len(result.stderr) > cls._MAX_QUERY_BYTES:
+            raise X11KeymapError("xmodmap output exceeds the bounded query size")
+        if result.returncode != 0:
+            raise X11KeymapError("xmodmap query failed")
+        return result.stdout
+
+    def close(self) -> None:
+        """Stop admission and wait for an in-flight capture to retire or finish."""
+        self._closing.set()
+        if not self._lock.acquire(timeout=self._MAX_TIMEOUT + 1.0):
+            raise X11KeymapError("timed out waiting for the X11 snapshot to retire")
+        self._lock.release()

@@ -619,24 +619,33 @@ mapping, and reloads the key assignments. This source evidence is pinned; none o
 the full upstream driver was executed.
 
 The active X11 session was queried read-only with `/usr/bin/xmodmap -pke` and
-`-pm` (3-second bounds). A strict, inert parser/resolver now lives in
-`integrations/numberpad/x11_keymap.py`. It retains X11 keycodes as a distinct type
+`-pm` (3-second bounds). A strict X11 parser/resolver and inert
+`X11KeymapSnapshotProvider` now live in `integrations/numberpad/x11_keymap.py`.
+It retains X11 keycodes as a distinct type
 of evidence, resolves only first-four-level symbols, applies the pinned source's
-level-to-modifier rule, and returns detached Linux EV_KEY integer tuples. Six
+level-to-modifier rule, and returns detached Linux EV_KEY integer tuples. Thirteen
 fake-backed tests passed on Python 3.11 and 3.13. In the current X11 session the
 parser resolved all 17 unique GX650RX profile symbols; AZERTY entries such as
 `slash` and `1` correctly include Shift, while `Num_Lock` resolved to EV_KEY 69.
 This is a local-session observation, not a general layout guarantee.
 
-This is only a parser and a read-only smoke: keymap and modifier data are fetched
-by separate utility requests, so they are not an atomic snapshot. The module has
-no display/session identity, monotonic generation, `MappingNotify` listener,
-quiescence or replacement contract, and it is not bound to `ControlledDriver`.
-A bounded single-owner X11 capture/listener and stale-generation rejection remain
-a necessary next step. Wayland remains deferred: its keymap arrives through the
-compositor client and keymap event, so it requires a separately owned backend.
-No keypress event was read; no setting, package, event device or hardware was
-modified or accessed.
+`X11KeymapSnapshotProvider` now makes four bounded, read-only xmodmap calls in
+`keymap, modifiers, modifiers, keymap` order; it refuses if either repeated output
+changes, hashes the detached content, and advances a local generation only when
+that content changes. An active X11 smoke passed on Python 3.11 and 3.13. Its
+runtime/device identity is explicitly supplied by the caller and is not verified
+against the X server. The repeated requests narrow inconsistency but cannot make
+multiple X server requests atomic; a keymap that changes and returns to the same
+bytes between calls cannot be detected.
+
+This remains outside `ControlledDriver`. It has no persistent display-server
+connection identity, does not subscribe to `MappingNotify`, cannot retire itself
+on X server restart, and does not quiesce active contacts or owned keys before a
+new generation. The next step is a single-owner X11 connection/listener and
+fail-closed generation handoff, followed by safe replacement/resynchronization.
+Wayland remains deferred: its keymap arrives through the compositor client and
+keymap event, so it requires a separately owned backend. No keypress event was
+read; no setting, package, event device or hardware was modified or accessed.
 
 ## Adoption boundary
 

@@ -133,14 +133,16 @@ ioctl, installed settings or upstream code execution was performed.
 **X11 keymap mapping progress (2026-10-25):** pinned source review confirms the
 Xlib lookup, keycode-minus-eight conversion, levels 0–3 modifier rules and
 `MappingNotify` refresh behavior. Current-session read-only `xmodmap` output proves
-all 17 GX650RX symbols resolve through the strict inert parser, with six fake-backed
-tests on Python 3.11/3.13. This is not yet an atomic or identity-bound snapshot:
-`-pke` and `-pm` are separate requests, there is no `MappingNotify` listener or
-runtime generation, and no owner/lifecycle integration. Next build a bounded X11
-capture/listener with a single managed display connection; fail closed on display
-loss, malformed/inconsistent map, or stale generation, and test map replacement
-while contacts/owned keys are present before wiring to the input writer. Do not
-capture keystrokes. Keep Wayland as a separate later backend requiring its own
+all 17 GX650RX symbols resolve through the strict inert parser, with thirteen fake-backed
+tests on Python 3.11/3.13. A bounded xmodmap capture repeats key and modifier
+queries around one another, rejects differing output, and fingerprints content
+into a local generation. This still is not atomic or X-server-authenticated:
+separate requests can miss a transient change, supplied owner identity is not
+verified, and there is no `MappingNotify` listener or driver lifecycle integration.
+Next build a bounded X11 capture/listener with a single managed display connection;
+fail closed on display loss, malformed/inconsistent map, or stale generation, and
+test map replacement while contacts/owned keys are present before wiring to the
+input writer. Do not capture keystrokes. Keep Wayland as a separate later backend requiring its own
 compositor-client keymap and keymap-event ownership; do not install bindings just
 to probe it.
 
