@@ -130,6 +130,18 @@ owner and test held contacts/owned keys through replacement and recovery. Do not
 publish this profile into an input writer or enable icon/slide paths. No host axis
 ioctl, installed settings or upstream code execution was performed.
 
+**Keymap acquisition boundary (2026-10-25):** local Python XKB/X11/Wayland
+bindings are absent, although native `libxkbcommon`, `libX11` and
+`libwayland-client` are discoverable. Availability is not an ownership contract.
+An X11 textual keymap dump does not by itself establish the required evdev mapping
+or a change generation. Wayland keymap state is delivered to a compositor client
+with a keymap-change event, not exposed as a safe global query. Before implementing
+a native adapter, identify the actual component that owns/receives those display
+protocol events, its shutdown/lifetime coupling, and how keysyms map to accepted
+Linux input codes. Tests must fake the acquisition boundary and prove stale
+snapshots cannot publish after generation/lifetime change. Do not capture user
+keystrokes or install dependencies just to probe the session.
+
 ## 4. Complete bootstrap, resynchronization and shutdown
 
 **Implement**

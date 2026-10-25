@@ -609,6 +609,27 @@ executed, and is not a package or deployment artifact. The hook is not yet
 connected to a real selected owner, so this does **not** establish poller
 exclusion in the installed driver.
 
+## Active keymap acquisition investigation — 2026-10-25
+
+Python module probes on Python 3.11 and 3.13 found no `xkbcommon`, `Xlib`,
+`pywayland`, `evdev` or `libevdev` bindings. Native library lookup finds
+`libxkbcommon.so.0`, `libX11.so.6` and `libwayland-client.so.0`; it does not prove
+that the project has a safe, initialized connection or a usable mapping contract.
+Utilities `xkbcomp`, `xmodmap` and `xinput` are installed, but were not run against
+the active session.
+
+A text-oriented X11 utility must not be assumed to produce Linux evdev codes with
+correct semantics or a reliable generation. On Wayland, a client receives a keymap
+fd and keymap-change event through its compositor connection; there is no safe
+session-global query that can be bound to this driver's lifetime without owning
+that client/protocol integration. Consequently no current provider can truthfully
+claim to represent the active keymap. Next work must first identify an existing
+owner of the active X11/Wayland display connection or explicitly constrain the
+supported backend, then define a bounded immutable snapshot and generation handoff.
+Until that boundary and replacement recovery are tested, geometry and keymap stay
+inert and no recognizer writer is enabled. No package was installed, no native
+library loaded, and no display/session API, event stream or hardware was accessed.
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the
