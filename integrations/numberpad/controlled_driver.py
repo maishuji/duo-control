@@ -377,6 +377,17 @@ class ControlledDriver:
             events = [self._codes[code] for code in codes]
             return events[0] if len(events) == 1 else events
 
+    def resolve_layout_key_if_published(self, symbol):
+        """Resolve a symbol when layout evidence is bound, else return ``None``.
+
+        This compatibility boundary lets inert recognizer artifacts run without a
+        layout owner while making an active published layout authoritative.
+        """
+        with self._lock:
+            if self._layout_snapshot is None and not self._layout_retired.is_set():
+                return None
+        return self.resolve_layout_key(symbol)
+
     def bind_layout_runtime(self, runtime, *, timeout=1.0):
         """Bind one composed read-only layout owner while the driver is disabled/all-up."""
         if self._owns_lock():

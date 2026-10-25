@@ -213,6 +213,21 @@ class RecognizerTests(unittest.TestCase):
         self.assertIs(ns['get_evdev_key_for_numpad_layout_key'](chord), chord)
         self.assertEqual(ns['get_evdev_key_for_numpad_layout_key']('two'), binding._codes[80])
 
+    def test_published_layout_resolver_is_authoritative_for_symbols(self):
+        _, binding, ns, _, _, _ = self.runtime()
+        with mock.patch.object(binding, 'resolve_layout_key_if_published',
+                               return_value=binding._codes[42]) as resolver:
+            self.assertIs(ns['get_evdev_key_for_numpad_layout_key']('asterisk'),
+                          binding._codes[42])
+        resolver.assert_called_once_with('asterisk')
+
+    def test_published_layout_resolver_refusal_reaches_caller(self):
+        _, binding, ns, _, _, _ = self.runtime()
+        with mock.patch.object(binding, 'resolve_layout_key_if_published',
+                               side_effect=SliceRefused('layout symbol resolves outside owned selected keymap')):
+            with self.assertRaises(SliceRefused):
+                ns['get_evdev_key_for_numpad_layout_key']('Num_Lock')
+
     def test_unicode_and_lazy_keymap_are_refusals_not_legacy_callbacks(self):
         for value in ('missing', 'unmapped'):
             with self.subTest(value=value):

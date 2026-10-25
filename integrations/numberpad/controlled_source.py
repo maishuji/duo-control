@@ -146,9 +146,15 @@ class _RecognizerRewrite(_SelectedRewrite):
                 # Empty cells remain empty. Unresolved text must not silently fall
                 # through to None or reach the legacy Unicode/uinput-reset chain.
                 empty = ast.parse("if numpad_layout_key is None:\n    return None").body[0]
+                published = ast.parse(
+                    "if not (isEvent(numpad_layout_key) or isEventList(numpad_layout_key)):\n"
+                    "    _published_key = _controlled.resolve_layout_key_if_published(numpad_layout_key)\n"
+                    "    if _published_key is not None:\n"
+                    "        return _published_key"
+                ).body[0]
                 globals_ = [n for n in node.body if isinstance(n, ast.Global)]
                 body = [n for n in node.body if not isinstance(n, ast.Global)]
-                node.body = globals_ + [empty] + body + [ast.Expr(value=_call(
+                node.body = globals_ + [empty, published] + body + [ast.Expr(value=_call(
                     "refuse_path", ast.Constant("unresolved layout/Unicode key")))]
             return node
         finally:
