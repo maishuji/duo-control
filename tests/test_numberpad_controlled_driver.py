@@ -417,7 +417,13 @@ class ControlledDriverTests(unittest.TestCase):
         self.assertTrue(monitor.current is initial.keymap)
         self.assertFalse(monitor.closed)
 
-        monitor.changed = replace(monitor.current, generation=2, fingerprint="b" * 64)
+        changed_symbols = tuple(
+            (name, ((87, 0),) if name == "asterisk" else values)
+            for name, values in monitor.current.keymap._symbols
+        )
+        changed_keymap = replace(monitor.current.keymap, _symbols=changed_symbols)
+        monitor.changed = replace(monitor.current, generation=2, fingerprint="b" * 64,
+                                   keymap=changed_keymap)
         with binding.event(event(3, 57, 100)):
             pass
         with binding.event(event(0, 0, 0)):
@@ -426,6 +432,7 @@ class ControlledDriverTests(unittest.TestCase):
             binding.refresh_layout_runtime()
         self.assertIs(binding.layout_snapshot, initial)
         self.assertIs(layout.current, initial)
+        self.assertIs(binding.resolve_layout_key("asterisk"), binding._codes[42])
 
         with binding.event(event(3, 57, -1)):
             pass
@@ -436,6 +443,7 @@ class ControlledDriverTests(unittest.TestCase):
             self.fail("staged layout generation was not published")
         self.assertEqual(published.generation, 2)
         self.assertIs(binding.layout_snapshot, published)
+        self.assertIs(binding.resolve_layout_key("asterisk"), binding._codes[79])
 
     def test_published_layout_resolver_returns_only_owned_codes(self):
         binding, _, _, _, _ = self.runtime(enabled=False)
