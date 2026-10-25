@@ -11,11 +11,16 @@ from unittest import mock
 
 from integrations.numberpad import controlled_source as source
 from integrations.numberpad.controlled_driver import ControlledDriver, Selection, SliceRefused
+from integrations.numberpad.configuration import DriverConfiguration
+from integrations.numberpad.layout_profile import GX650RX_GX551_PROFILE
+from integrations.numberpad.layout_runtime import SelectedLayoutRuntime
+from integrations.numberpad.linux_geometry import AxisRange, TouchpadGeometrySnapshot
 from integrations.numberpad import prepare_driver as prep, source_transport as transport
 from integrations.numberpad.controller import Controller, Outcome, State, TappingPolicy
 from integrations.numberpad.driver_adapter import Mode3DriverAdapter
 from integrations.numberpad.source_identity import DeviceIdentity
-from integrations.numberpad.owned_keys import OwnedKeysError
+from integrations.numberpad.owned_keys import KeyChange, OwnedKeysError
+from integrations.numberpad.x11_keymap import X11KeymapSnapshot, X11RuntimeKeymapSnapshot
 import numberpad_source_transport_smoke as transport_smoke
 from test_numberpad_source_transport import SYNTHETIC as TRANSPORT, fixture_shapes
 
@@ -226,6 +231,58 @@ class Uinput:
             raise OSError("partial fake uinput write")
 
 
+class _LayoutGeometry:
+    def __init__(self, identity, device):
+        self.identity, self.device = identity, device
+        self.closed = False
+
+    def __call__(self, *, timeout):
+        return TouchpadGeometrySnapshot(
+            instance=self.identity[0], lifetime=self.identity[1], device=self.device,
+            profile=GX650RX_GX551_PROFILE, x=AxisRange(0, 1000), y=AxisRange(0, 1000),
+            min_x=20, max_x=980, min_y=0, max_y=1000, rows=5, columns=4,
+            cell_width=240.0, cell_height=200.0, captured_at=1.0,
+        )
+
+    def close(self):
+        self.closed = True
+
+
+class _LayoutMonitor:
+    def __init__(self, identity, keyboard, display):
+        symbols = []
+        for index, row in enumerate(GX650RX_GX551_PROFILE.keys):
+            for name in row:
+                if name is not None and not any(existing == name for existing, _ in symbols):
+                    code = 69 if name == "Num_Lock" else 40 + len(symbols)
+                    symbols.append((name, ((code + 8, 0),)))
+        self.initial = X11RuntimeKeymapSnapshot(
+            instance=identity[0], lifetime=identity[1], keyboard=keyboard, display=display,
+            generation=1, fingerprint="a" * 64,
+            keymap=X11KeymapSnapshot(tuple(symbols), tuple((name, ()) for name in (
+                "shift", "lock", "control", "mod1", "mod2", "mod3", "mod4", "mod5"))),
+            captured_at=1.0,
+        )
+        self.result = self.initial
+        self.changed: X11RuntimeKeymapSnapshot | None = None
+        self.closed = False
+
+    @property
+    def current(self):
+        return self.result
+
+    def start(self, *, timeout):
+        return self.result
+
+    def next_snapshot(self, *, timeout):
+        self.result = self.changed if self.changed is not None else self.result
+        changed, self.changed = self.changed, None
+        return changed
+
+    def close(self):
+        self.closed = True
+
+
 class ControlledDriverTests(unittest.TestCase):
     acceptance_artifact: source.SelectedArtifact | None = None
     acceptance_transport: transport.TransportArtifact | None = None
@@ -321,6 +378,94 @@ class ControlledDriverTests(unittest.TestCase):
         listener_dependencies(ns)
         binding.resynchronize((-1, -1), current_slot=0)
         return binding, ns, ui, bus, settings
+
+    def selected_layout_runtime(self, binding):
+        identity = (binding.dispatcher.instance, binding.selection.lifetime)
+        display = ":selected-test"
+        monitor = _LayoutMonitor(identity, binding.selection.keyboard_device, display)
+        runtime = SelectedLayoutRuntime(
+            identity, binding.selection.keyboard_device, binding.selection.touchpad_device,
+            GX650RX_GX551_PROFILE, display,
+            geometry_provider=_LayoutGeometry(identity, binding.selection.touchpad_device),
+            keymap_monitor=monitor,
+        )
+        return runtime, monitor
+
+    def test_layout_binding_requires_disabled_and_authoritative_all_up(self):
+        binding, _, _, _, _ = self.runtime(enabled=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        self.assertTrue(
+            binding._configuration is not None
+            and not binding._command_active
+            and not binding.dispatcher.query().busy
+            and binding.dispatcher.query().state is State.DISABLED
+            and binding._pending is None
+            and binding._memory.get("numlock") is False
+            and not binding._dirty
+            and binding._baseline == 0
+            and not binding.contacts.requires_resynchronization
+            and binding.contacts.active_contacts == 0
+            and not binding.ledger.owned_keys,
+            repr((binding.dispatcher.query(), binding._pending, binding._memory.get("numlock"),
+                  binding._dirty, binding._baseline, binding.contacts.requires_resynchronization,
+                  binding.contacts.active_contacts, binding.ledger.owned_keys)),
+        )
+        layout, monitor = self.selected_layout_runtime(binding)
+        initial = binding.bind_layout_runtime(layout)
+        self.assertIs(binding.layout_snapshot, initial)
+        self.assertTrue(monitor.current is initial.keymap)
+        self.assertFalse(monitor.closed)
+
+        monitor.changed = replace(monitor.current, generation=2, fingerprint="b" * 64)
+        with binding.event(event(3, 57, 100)):
+            pass
+        with binding.event(event(0, 0, 0)):
+            pass
+        with self.assertRaisesRegex(SliceRefused, "all-up"):
+            binding.refresh_layout_runtime()
+        self.assertIs(binding.layout_snapshot, initial)
+        self.assertIs(layout.current, initial)
+
+        with binding.event(event(3, 57, -1)):
+            pass
+        with binding.event(event(0, 0, 0)):
+            pass
+        published = binding.refresh_layout_runtime()
+        if published is None:
+            self.fail("staged layout generation was not published")
+        self.assertEqual(published.generation, 2)
+        self.assertIs(binding.layout_snapshot, published)
+
+    def test_driver_close_retires_bound_layout_observer(self):
+        binding, _, _, _, _ = self.runtime(enabled=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        layout, monitor = self.selected_layout_runtime(binding)
+        binding.bind_layout_runtime(layout)
+        self.assertTrue(binding.close(1))
+        self.assertTrue(monitor.closed)
+        with self.assertRaisesRegex(SliceRefused, "unavailable or retired"):
+            _ = binding.layout_snapshot
+
+    def test_owned_key_must_be_acknowledged_up_before_layout_publication(self):
+        binding, _, _, _, _ = self.runtime(enabled=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        layout, monitor = self.selected_layout_runtime(binding)
+        initial = binding.bind_layout_runtime(layout)
+        monitor.changed = replace(monitor.current, generation=2, fingerprint="c" * 64)
+        binding.ledger.emit((KeyChange(79, 1),))
+        with self.assertRaisesRegex(SliceRefused, "acknowledged owned-key release"):
+            binding.refresh_layout_runtime()
+        self.assertIs(binding.layout_snapshot, initial)
+        self.assertEqual(binding.ledger.owned_keys, frozenset({79}))
+        binding.ledger.emit((KeyChange(79, 0),))
+        published = binding.refresh_layout_runtime()
+        if published is None:
+            self.fail("staged layout generation was not published")
+        self.assertEqual(published.keymap.fingerprint, "c" * 64)
+        self.assertFalse(binding.ledger.owned_keys)
 
     def assert_idle_refused_without_mutation(self, binding, ns, ui, bus):
         before = (ns["brightness"], ns["is_idled"], ns["last_event_time"],

@@ -32,6 +32,8 @@ from .controller import Controller, Outcome, Result, State, TappingPolicy
 from .dispatcher import MAX_GENERATION, Callback, Dispatcher
 from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
+from .layout_profile import GX650RX_GX551_PROFILE
+from .layout_runtime import SelectedLayoutRuntime, SelectedLayoutSnapshot
 from .linux_lifetime import LinuxInputLifetimeMonitor
 from .linux_observation import InputIdentityResolver, Runner, make_linux_observation_reader
 from .observation_policy import _finite_time
@@ -224,6 +226,9 @@ class ControlledDriver:
         self._runtime_revision = 0
         self._observation_owner = None
         self._lifetime_monitor: LinuxInputLifetimeMonitor | None = None
+        self._layout_runtime: SelectedLayoutRuntime | None = None
+        self._layout_snapshot: SelectedLayoutSnapshot | None = None
+        self._layout_retired = Event()
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
             slot_count=selection.slot_count, reports_touch=selection.reports_touch)
         self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
@@ -318,6 +323,112 @@ class ControlledDriver:
             conflict_devices=conflict_devices, read_conflicts=read_conflicts,
             on_identity_lost=self.retire_observations)
 
+    def _require_layout_quiescence_locked(self):
+        current = self.dispatcher.query()
+        if (self._configuration is None or self._command_active or current.busy
+                or current.state is not State.DISABLED or self._pending is not None
+                or self._memory.get("numlock") is not False or self._dirty
+                or self._baseline != 0 or self.contacts.requires_resynchronization
+                or self.contacts.active_contacts != 0 or self.ledger.owned_keys):
+            raise SliceRefused(
+                "layout generation publication requires disabled, authoritative all-up "
+                "state and acknowledged owned-key release")
+
+    def _valid_layout_snapshot(self, snapshot):
+        return (type(snapshot) is SelectedLayoutSnapshot
+                and (snapshot.instance, snapshot.lifetime, snapshot.keyboard,
+                     snapshot.geometry.device, snapshot.keymap.display)
+                == (self.dispatcher.instance, self.selection.lifetime,
+                    self.selection.keyboard_device, self.selection.touchpad_device,
+                    snapshot.display)
+                and snapshot.geometry.profile is GX650RX_GX551_PROFILE)
+
+    @property
+    def layout_snapshot(self):
+        """Return the driver's latest published layout evidence, never staged data."""
+        with self._lock:
+            if self._layout_retired.is_set() or self._layout_snapshot is None:
+                raise SliceRefused("selected layout evidence is unavailable or retired")
+            return self._layout_snapshot
+
+    def bind_layout_runtime(self, runtime, *, timeout=1.0):
+        """Bind one composed read-only layout owner while the driver is disabled/all-up."""
+        if self._owns_lock():
+            raise SliceRefused("layout startup must run outside the driver mutation lock")
+        if type(runtime) is not SelectedLayoutRuntime:
+            raise TypeError("exact SelectedLayoutRuntime owner required")
+        expected_binding = (self.dispatcher.instance, self.selection.lifetime)
+        if runtime.binding[:4] != (expected_binding, self.selection.keyboard_device,
+                                  self.selection.touchpad_device, GX650RX_GX551_PROFILE):
+            raise SliceRefused("layout runtime does not match selected driver identities/profile")
+        self._check_producer_admission()
+        if not self._lock.acquire(blocking=False):
+            raise SliceRefused("selected driver mutation is busy")
+        try:
+            self._check_mutation()
+            self._require_layout_quiescence_locked()
+            if self._layout_runtime is not None:
+                raise SliceRefused("one layout runtime is already bound")
+        finally:
+            self._lock.release()
+
+        snapshot = runtime.start(timeout=timeout)
+        if not self._valid_layout_snapshot(snapshot):
+            runtime.close()
+            raise SliceRefused("initial layout snapshot does not match selected driver")
+        if not self._lock.acquire(blocking=False):
+            runtime.close()
+            raise SliceRefused("selected driver mutation is busy after layout startup")
+        try:
+            self._check_mutation()
+            self._require_layout_quiescence_locked()
+            if self._layout_runtime is not None or self._layout_retired.is_set():
+                raise SliceRefused("layout binding changed during startup")
+            self._layout_runtime = runtime
+            self._layout_snapshot = snapshot
+        except BaseException:
+            self._lock.release()
+            runtime.close()
+            raise
+        else:
+            self._lock.release()
+        return snapshot
+
+    def refresh_layout_runtime(self, *, timeout=1.0, wait_timeout=0.25):
+        """Stage a layout update, publish only when this driver's quiescence gate passes."""
+        self._check_producer_admission()
+        if self._layout_retired.is_set():
+            raise SliceRefused("selected layout lifetime has been retired")
+        runtime = self._layout_runtime
+        if runtime is None:
+            raise SliceRefused("selected layout runtime is not bound")
+        try:
+            candidate = runtime.prepare_refresh(timeout=timeout, wait_timeout=wait_timeout)
+        except BaseException:
+            self._layout_retired.set()
+            raise
+        if candidate is None:
+            return None
+        if not self._valid_layout_snapshot(candidate):
+            self._layout_retired.set()
+            runtime.close()
+            raise SliceRefused("staged layout candidate crossed selected driver identities")
+        if not self._lock.acquire(blocking=False):
+            raise SliceRefused("selected driver mutation is busy; layout update remains staged")
+        try:
+            self._check_mutation()
+            if self._layout_runtime is not runtime or self._layout_retired.is_set():
+                raise SliceRefused("selected layout owner changed before publication")
+            self._require_layout_quiescence_locked()
+            if self._runtime_revision == MAX_GENERATION:
+                raise SliceRefused("runtime generation exhausted before layout publication")
+            published = runtime._publish_staged(candidate)
+            self._advance_runtime()
+            self._layout_snapshot = published
+            return published
+        finally:
+            self._lock.release()
+
     def retire_observations(self):
         """Permanently stop admission when a bound provider detects identity loss.
 
@@ -325,6 +436,7 @@ class ControlledDriver:
         recovery. The caller must still run close after the pending read unwinds.
         """
         self._producer_closing.set()
+        self._layout_retired.set()
         owner = self._observation_owner
         producer = owner.producer if owner is not None else None
         if producer is not None:
@@ -980,7 +1092,7 @@ class ControlledDriver:
         """Stop rather than execute an unadopted legacy side-effect branch."""
         raise SliceRefused(f"unadopted source path: {name}")
 
-    def _finalize_close(self):
+    def _finalize_close(self, *, layout_closed):
         # Never turn a bounded dispatcher wait into an unbounded hardware-lock
         # wait. The Event already refuses new producers while a holder progresses.
         if not self._lock.acquire(blocking=False):
@@ -988,6 +1100,10 @@ class ControlledDriver:
         try:
             self._closing = True
             self._baseline = None
+            if layout_closed:
+                self._layout_runtime = None
+                self._layout_snapshot = None
+            self._layout_retired.set()
             failure = None
             for gate in (self.adapter.close, self.contacts.close_admission, self.ledger.close_admission):
                 try:
@@ -1011,37 +1127,52 @@ class ControlledDriver:
         A bound observation producer is stopped with zero additional wait; its
         pending reader/consumer also makes this return False. False
         means worker/producer completion and/or gate finalization is pending; repeat
-        close after progress. No extra waiter thread, resource destruction, input
-        release or tapping cleanup. Explicit ledger release-only recovery remains
+        close after progress. The selected layout observer is retired here; no
+        extra waiter thread, input/uinput release or tapping cleanup is performed.
+        Explicit ledger release-only recovery remains
         available after quiescence, including after interrupted/partial closure.
         """
         if self._owns_lock():
             raise SliceRefused("close/join must occur outside driver mutation lock")
         self._producer_closing.set()
+        self._layout_retired.set()
+        layout_runtime = self._layout_runtime
         primary = None
         finalized = False
         observations_stopped = True
         lifetime_stopped = True
+        stopped = False
+        layout_closed = layout_runtime is None
+        try:
+            if layout_runtime is not None:
+                layout_runtime.close()
+            layout_closed = True
+        except BaseException as error:  # noqa: BLE001 -- Still stop all other owned workers.
+            primary = error
         try:
             if self._lifetime_monitor is not None:
                 lifetime_stopped = self._lifetime_monitor.stop(0)
             if self._observation_owner is not None:
                 producer = self._observation_owner.producer
                 observations_stopped = producer is None or producer.stop(0)
+        except BaseException as error:  # noqa: BLE001 -- Continue bounded shutdown attempts.
+            if primary is None:
+                primary = error
+        try:
             stopped = self.dispatcher.close(timeout)
-        except BaseException as error:
-            primary = error
-            raise
-        finally:
-            try:
-                finalized = self._finalize_close()
-            except BaseException:
-                if primary is None:
-                    raise
-                # Preserve the original wait interruption even if another gate
-                # fails; _finalize_close still attempted every remaining gate.
+        except BaseException as error:  # noqa: BLE001 -- Finalize all remaining gates.
+            if primary is None:
+                primary = error
+        try:
+            finalized = self._finalize_close(layout_closed=layout_closed)
+        except BaseException as error:  # noqa: BLE001 -- Finalize despite interrupts.
+            if primary is None:
+                primary = error
+            else:
                 try:
                     primary.add_note("Internal close gate finalization also failed; retry close")
                 except BaseException:  # noqa: BLE001, S110 -- Never mask the primary interruption.
                     pass
+        if primary is not None:
+            raise primary
         return stopped and finalized and observations_stopped and lifetime_stopped

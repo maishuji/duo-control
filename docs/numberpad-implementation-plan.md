@@ -140,17 +140,19 @@ retires the source on failure. `SelectedLayoutRuntime` now composes this monitor
 with selected touchpad geometry, checks runtime/device/profile/display identities,
 resolves every GX650RX profile symbol, and publishes one immutable composite
 generation. It rechecks geometry on refresh and retires both sources on mismatch or
-capture failure. `prepare_refresh()` now stages changed evidence without replacing
-`current`; `publish_staged()` accepts only that exact candidate. Ten fake-backed
-tests pass on Python 3.11/3.13 for staging, explicit publication, stale-candidate
-refusal, and fail-closed behavior. The runtime exposes no immediate refresh-and-
-publish shortcut; publication is explicit, but the driver-level gate is not wired.
-This composition remains
-outside `ControlledDriver`, caller-supplied display/session identity is not
-authenticated, and separate X11 requests are not atomic. Next make the selected
-driver own the staged path and allow publication only at its disabled/all-up,
-acknowledged-release boundary; test generation changes with held contacts/owned
-keys before any input-writer use. No keypresses are
+capture failure. `prepare_refresh()` stages changed evidence without replacing
+`current`; no immediate publish shortcut is exposed. `ControlledDriver` can bind
+this exact runtime only when its selected identity/profile matches and the source is
+disabled with a fresh authoritative all-up baseline. `refresh_layout_runtime()`
+commits a staged generation only while disabled, all-up, not dirty, and with an
+empty acknowledged owned-key ledger; a refused transition retains the old published
+snapshot. Two synthetic integration tests cover held contacts and owned-key release;
+58 focused controlled-driver tests, 10 layout-runtime tests and both full 665-test
+suites pass under Python 3.11/3.13. The snapshot is still not
+consumed by an input writer or recognizer. The caller-supplied display/session
+identity is unauthenticated and separate X11 requests are non-atomic. Next verify
+real MappingNotify delivery on a disposable X server and continue to resource
+replacement/contact resync only with a documented owner boundary. No keypresses are
 captured. A real notification test needs a disposable X server; do not mutate the
 active keyboard map. Wayland remains a separate later backend requiring its own
 compositor-client keymap and keymap-event ownership; do not install bindings just

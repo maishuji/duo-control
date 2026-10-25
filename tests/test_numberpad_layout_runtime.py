@@ -130,7 +130,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
             self.fail("expected changed layout generation to be staged")
         self.assertIs(owner.current, previous)
         self.assertEqual(owner.current.keymap.fingerprint, "a" * 64)
-        published = owner.publish_staged(staged)
+        published = owner._publish_staged(staged)
         self.assertIs(published, staged)
         self.assertIs(owner.current, staged)
         self.assertEqual(owner.current.generation, 2)
@@ -146,7 +146,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
         second, _, _ = self.runtime()
         second.start(timeout=0.2)
         with self.assertRaisesRegex(ValueError, "stale, foreign"):
-            second.publish_staged(staged)
+            second._publish_staged(staged)
         first.close()
         second.close()
 
@@ -157,7 +157,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
         staged = owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
         if staged is None:
             self.fail("geometry change was not staged")
-        updated = owner.publish_staged(staged)
+        updated = owner._publish_staged(staged)
         self.assertEqual(updated.generation, 2)
         self.assertEqual(updated.geometry.cell_width, 239.0)
         owner.close()
@@ -169,7 +169,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
         staged = owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
         if staged is None:
             self.fail("keymap change was not staged")
-        updated = owner.publish_staged(staged)
+        updated = owner._publish_staged(staged)
         self.assertEqual(updated.generation, 2)
         self.assertEqual(updated.keymap.fingerprint, "b" * 64)
         owner.close()

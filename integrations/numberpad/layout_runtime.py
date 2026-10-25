@@ -74,6 +74,11 @@ class SelectedLayoutRuntime:
         self._generation = 0
 
     @property
+    def binding(self):
+        """Return the immutable selected-runtime/device/profile/display binding."""
+        return (self._identity, self._keyboard, self._touchpad, self._profile, self._display)
+
+    @property
     def current(self) -> SelectedLayoutSnapshot:
         with self._lock:
             if not self._started or self._closed or self._current is None:
@@ -159,8 +164,8 @@ class SelectedLayoutRuntime:
             if not complete:
                 self.close()
 
-    def publish_staged(self, candidate: SelectedLayoutSnapshot) -> SelectedLayoutSnapshot:
-        """Publish exactly the staged object after the caller's lifecycle gate."""
+    def _publish_staged(self, candidate: SelectedLayoutSnapshot) -> SelectedLayoutSnapshot:
+        """Publish exactly the staged object after the owner's lifecycle gate."""
         with self._lock:
             if (not self._started or self._closed or self._current is None
                     or candidate is not self._staged):
