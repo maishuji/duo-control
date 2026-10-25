@@ -181,7 +181,7 @@ transport/input errors, blocked readers/writers, shutdown interruption, repeated
 close and restart identity. Isolated fake-backed full-candidate execution belongs
 to step 7; do not import the full installed module on the host for convenience.
 
-**Implementation progress (2026-10-25, approximately 80%):** an identity-bound
+**Implementation progress (2026-10-26, 100% of this milestone):** an identity-bound
 `LinuxTypeBContactProvider` now brackets current-slot and optional BTN_TOUCH reads
 with repeated full tracking-ID vectors, rejects observed concurrent change and
 commits through `ControlledDriver.recover_contacts()` only after selected-lifetime
@@ -194,11 +194,13 @@ recovery, and retires input last. Layout teardown now waits for producer/dispatc
 quiescence. `SelectedRuntimeBootstrap` sequences configuration, coherent all-up
 recovery, mode establishment, layout, monitored observations and legacy-poller
 exclusion, then derives readiness from the completed owner instead of a Boolean.
-Six hundred eighty-six tests pass on Python 3.11/3.13. Remaining work is complete
-selected event-stream execution beyond the recovery boundary, restart/reselection
-ownership, a broader per-stage startup failure matrix, and config reload/persistence
-ownership. The recovery boundary now requires an owner-confirmed complete drain
-before consuming a type-B snapshot.
+Six hundred eighty-nine tests pass on Python 3.11/3.13. The recovery boundary
+requires an owner-confirmed complete drain before consuming a type-B snapshot; the
+bootstrap failure matrix covers layout, observation and producer-start failures; and
+replacement coverage proves a retired runtime cannot restart and a new lifetime gets
+a new dispatcher identity. Full selected-source execution belongs to milestone 7,
+while config reload/persistence ownership belongs to milestone 1; neither is
+silently counted here.
 The bootstrap remains nondeployable and does not authorize host or hardware use.
 
 ## 5. Acknowledged endpoint, independent CLI and GUI
