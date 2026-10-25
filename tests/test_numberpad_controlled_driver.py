@@ -14,6 +14,7 @@ from integrations.numberpad.controlled_driver import ControlledDriver, Selection
 from integrations.numberpad.configuration import DriverConfiguration
 from integrations.numberpad.layout_profile import GX650RX_GX551_PROFILE
 from integrations.numberpad.layout_runtime import SelectedLayoutRuntime
+from integrations.numberpad.linux_contacts import TypeBContactSnapshot
 from integrations.numberpad.linux_geometry import AxisRange, TouchpadGeometrySnapshot
 from integrations.numberpad import prepare_driver as prep, source_transport as transport
 from integrations.numberpad.controller import Controller, Outcome, State, TappingPolicy
@@ -1082,6 +1083,29 @@ class ControlledDriverTests(unittest.TestCase):
         ui.send_events = original_send
         b.ledger.release_keys(frozenset({79}))  # Recovery leaves other ownership intact.
         self.assertEqual(b.slot_owned_keys[1], {42})
+
+    def test_contact_recovery_acquires_snapshot_outside_lock_and_binds_identity(self):
+        b, _, _, _, _ = self.runtime(enabled=False)
+        b.contacts.invalidate()
+        captured = TypeBContactSnapshot(
+            b.dispatcher.instance, b.selection.lifetime, b.selection.touchpad_device,
+            (17, -1), 1, None, 10.0,
+        )
+        calls = []
+        def provider(*, timeout):
+            self.assertFalse(b._owns_lock())
+            calls.append(timeout)
+            return captured
+
+        self.assertIs(b.recover_contacts(provider, timeout=0.5), captured)
+        self.assertEqual(calls, [0.5])
+        self.assertEqual(b.contacts.active_contacts, 1)
+        self.assertEqual(b._baseline, 1)
+
+        foreign = replace(captured, lifetime="foreign")
+        with self.assertRaisesRegex(SliceRefused, "does not match"):
+            b.recover_contacts(lambda **kwargs: foreign)
+        self.assertEqual(b.contacts.active_contacts, 1)
 
     def test_listener_lost_slot_or_tracking_skips_legacy_body_before_next_syn(self):
         for invalid in (event(3, 47, -1), event(3, 47, 2), event(3, 57, -2)):

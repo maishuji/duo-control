@@ -34,6 +34,7 @@ from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHo
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
 from .layout_profile import GX650RX_GX551_PROFILE
 from .layout_runtime import SelectedLayoutRuntime, SelectedLayoutSnapshot
+from .linux_contacts import TypeBContactSnapshot
 from .linux_lifetime import LinuxInputLifetimeMonitor
 from .linux_observation import InputIdentityResolver, Runner, make_linux_observation_reader
 from .observation_policy import _finite_time
@@ -1079,6 +1080,31 @@ class ControlledDriver:
                         self.contacts.invalidate()
                         self._baseline = None
                         self._dirty = False
+
+    def recover_contacts(self, provider, *, timeout=1.0):
+        """Acquire a coherent selected-device snapshot outside the mutation lock."""
+        self._check_producer_admission()
+        if not callable(provider):
+            raise TypeError("callable type-B contact snapshot provider required")
+        snapshot = provider(timeout=timeout)
+        if (type(snapshot) is not TypeBContactSnapshot
+                or (snapshot.instance, snapshot.lifetime, snapshot.device)
+                != (self.dispatcher.instance, self.selection.lifetime,
+                    self.selection.touchpad_device)
+                or len(snapshot.tracking_ids) != self.selection.slot_count
+                or (snapshot.touch is None) == self.selection.reports_touch):
+            raise SliceRefused("contact snapshot does not match selected driver lifetime/capabilities")
+        with self._lock:
+            self._check_mutation()
+            self._baseline = None
+            self.contacts.resynchronize(
+                snapshot.tracking_ids, current_slot=snapshot.current_slot,
+                touch=snapshot.touch,
+            )
+            self._baseline = self.contacts.active_contacts
+            self._dirty = False
+            self._advance_runtime()
+        return snapshot
 
     def resynchronize(self, tracking_ids, *, current_slot, touch=None):
         """Consume actual coherent owner ioctl metadata; no guessed slot/zero IDs.
