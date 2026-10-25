@@ -32,7 +32,10 @@ from .controller import Controller, Outcome, Result, State, TappingPolicy
 from .dispatcher import MAX_GENERATION, Callback, Dispatcher
 from .driver_adapter import DriverObservation, Mode3DriverAdapter, Mode3DriverHooks
 from .gesture_gate import EV_SYN, SYN_DROPPED, SYN_REPORT, ContactGestureGate
+from .linux_lifetime import LinuxInputLifetimeMonitor
+from .linux_observation import InputIdentityResolver, Runner, make_linux_observation_reader
 from .observation_policy import _finite_time
+from .observation_poller_gate import OWNER_HOOK_NAME
 from .observation_producer import ObservationProducer
 from .observation_reader import IdentityBoundObservationReader
 from .observation_runtime import SelectedObservationOwner
@@ -220,6 +223,7 @@ class ControlledDriver:
         self._last_activity_at: float | None = None
         self._runtime_revision = 0
         self._observation_owner = None
+        self._lifetime_monitor: LinuxInputLifetimeMonitor | None = None
         self.contacts = ContactGestureGate(mutation_lock=mutation_lock,
             slot_count=selection.slot_count, reports_touch=selection.reports_touch)
         self.ledger = OwnedKeyLedger(_UinputSink(self), mutation_lock=mutation_lock)
@@ -230,7 +234,7 @@ class ControlledDriver:
         self.dispatcher = _SelectedDispatcher(controller, self)
 
     def bind_observations(self, reader, *, interval=0.5, read_timeout=0.25,
-                          max_observation_age=1.0):
+                          max_observation_age=1.0, lifetime_monitor=None):
         """Install one read-only producer lifetime, without starting it or I/O.
 
         The selected source's time helper must use this same monotonic clock.
@@ -245,15 +249,59 @@ class ControlledDriver:
             self._check_mutation()
             if self._configuration is None or self._observation_owner is not None:
                 raise SliceRefused("configuration and a single observation owner are required")
+            if (lifetime_monitor is not None
+                    and (type(lifetime_monitor) is not LinuxInputLifetimeMonitor
+                         or self.selection.keyboard_device not in lifetime_monitor.devices
+                         or self.selection.touchpad_device not in lifetime_monitor.devices)):
+                raise SliceRefused("lifetime monitor must cover selected keyboard and touchpad")
             owner = SelectedObservationOwner(self, max_observation_age=max_observation_age)
             producer = ObservationProducer(owner, reader, instance=self.dispatcher.instance,
                 lifetime=self.selection.lifetime, clock=self._clock, interval=interval,
                 read_timeout=read_timeout)
             owner.producer = producer
+            self._lifetime_monitor = lifetime_monitor
             self._observation_owner = owner
             return producer
         finally:
             self._lock.release()
+
+    def bind_linux_observations(self, *, interval=0.5, read_timeout=0.25,
+                                max_observation_age=1.0, resolver: InputIdentityResolver | None = None,
+                                runner: Runner | None = None, keyboard_inventory=None,
+                                lifetime_monitor_factory=None):
+        """Discover and bind real read-only Linux sources plus a hotplug monitor.
+
+        This explicit operation subscribes to kernel input hotplug before sysfs
+        discovery to close the discovery-to-monitor race. It starts no periodic
+        observation producer; `start_observations` does that only after binding.
+        The installed driver remains untouched.
+        """
+        self._check_producer_admission()
+        if self._configuration is None or self._observation_owner is not None:
+            raise SliceRefused("configuration and one unbound observation lifetime required")
+        identity = (self.dispatcher.instance, self.selection.lifetime)
+        monitor_factory = LinuxInputLifetimeMonitor if lifetime_monitor_factory is None else lifetime_monitor_factory
+        if not callable(monitor_factory):
+            raise TypeError("lifetime monitor factory must be callable")
+        monitor = monitor_factory(
+            (self.selection.keyboard_device, self.selection.touchpad_device),
+            self.retire_observations, watch_all_input=True)
+        if type(monitor) is not LinuxInputLifetimeMonitor:
+            raise SliceRefused("lifetime monitor factory returned an unsupported monitor")
+        if not monitor.start():
+            raise SliceRefused("could not establish a fresh input lifetime monitor")
+        try:
+            reader = make_linux_observation_reader(
+                identity, self.selection.keyboard_device, self.selection.touchpad_device,
+                xinput_id=self.selection.xinput_id, xinput_name=self.selection.name,
+                clock=self._clock, on_identity_lost=self.retire_observations,
+                resolver=resolver, runner=runner, keyboard_inventory=keyboard_inventory,
+                lifetime_monitor=monitor)
+            return self.bind_observations(reader, interval=interval, read_timeout=read_timeout,
+                max_observation_age=max_observation_age, lifetime_monitor=monitor)
+        except BaseException:
+            monitor.stop(0)
+            raise
 
     def make_observation_reader(self, read_system_numlock, read_touchpad, *,
                                 conflict_devices, read_conflicts):
@@ -281,6 +329,36 @@ class ControlledDriver:
         producer = owner.producer if owner is not None else None
         if producer is not None:
             producer.stop(0)
+        monitor = self._lifetime_monitor
+        if monitor is not None:
+            monitor.stop(0)
+
+    def install_observation_poller_hook(self, namespace: dict):
+        """Install this bound driver's startup callback before executing gated source.
+
+        The target namespace must be the isolated rewritten module's globals and
+        must not already define the hook. This only binds a callback; it never
+        executes source or marks the owner ready.
+        """
+        if type(namespace) is not dict:
+            raise TypeError("isolated source globals dictionary required")
+        if OWNER_HOOK_NAME in namespace:
+            raise SliceRefused("refusing to replace an existing observation startup hook")
+        namespace[OWNER_HOOK_NAME] = self._start_selected_observation_owner
+
+    def _start_selected_observation_owner(self):
+        """Hook for the pinned poller rewrite; True only for a monitored owner.
+
+        No bound monitored owner means False and preserves original pollers. Once
+        this owner has attempted startup or its lifetime has retired, return True
+        so legacy pollers cannot take over after an uncertain selected startup.
+        """
+        owner = self._observation_owner
+        if owner is None or self._lifetime_monitor is None or owner.producer is None:
+            return False
+        producer = owner.producer
+        started = self.start_observations()
+        return started or producer.started or self._producer_closing.is_set()
 
     def start_observations(self):
         """Start the bound read-only producer once, without holding the driver lock.
@@ -297,6 +375,9 @@ class ControlledDriver:
         try:
             self._check_producer_admission()
         except SliceRefused:
+            return False
+        monitor = self._lifetime_monitor
+        if monitor is not None and not monitor.active and not monitor.start():
             return False
         return producer.start()
 
@@ -411,6 +492,9 @@ class ControlledDriver:
                 and m["enabled_touchpad_pointer"] == 3)
 
     def _check_producer_admission(self):
+        monitor = self._lifetime_monitor
+        if monitor is not None and monitor.retired:
+            self._producer_closing.set()
         if self._producer_closing.is_set():
             raise SliceRefused("selected source producer admission is closing")
 
@@ -937,7 +1021,10 @@ class ControlledDriver:
         primary = None
         finalized = False
         observations_stopped = True
+        lifetime_stopped = True
         try:
+            if self._lifetime_monitor is not None:
+                lifetime_stopped = self._lifetime_monitor.stop(0)
             if self._observation_owner is not None:
                 producer = self._observation_owner.producer
                 observations_stopped = producer is None or producer.stop(0)
@@ -957,4 +1044,4 @@ class ControlledDriver:
                     primary.add_note("Internal close gate finalization also failed; retry close")
                 except BaseException:  # noqa: BLE001, S110 -- Never mask the primary interruption.
                     pass
-        return stopped and finalized and observations_stopped
+        return stopped and finalized and observations_stopped and lifetime_stopped

@@ -232,13 +232,17 @@ class LinuxObservationReaderFactoryTests(unittest.TestCase):
                         provider("conflicts", ConflictEvidence(*identity, devices, 2, 8))):
             reader = make_linux_observation_reader(
                 identity, KEYBOARD, TOUCHPAD, xinput_id=20, xinput_name="ASUE touchpad",
-                clock=lambda: 11, resolver=Resolver(), keyboard_inventory=Inventory())
+                clock=lambda: 11, on_identity_lost=lambda: None,
+                resolver=Resolver(), keyboard_inventory=Inventory())
         self.assertEqual(reader(timeout=0.5),
                          SourceReadings(Reading.ON, Reading.OFF, 8, conflicting_keys_down=2))
         self.assertEqual([item[0] for item in seen],
                          ["inventory", "numlock", "touchpad", "conflicts"])
         self.assertEqual(seen[0], ("inventory", KEYBOARD))
         self.assertEqual(seen[3][1][1], devices)
+        self.assertEqual(reader.lifetime_monitor.devices,
+                         tuple(sorted((*devices, TOUCHPAD),
+                                      key=lambda item: int(item.event_path.removeprefix("/dev/input/event")))))
 
 
 class XInputTouchpadStatusProviderTests(unittest.TestCase):

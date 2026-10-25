@@ -512,9 +512,29 @@ drift), the reader invokes the selected driver's one-way `retire_observations()`
 gate. That closes future source/command admission and signals the producer to
 stop; it does not join itself, destroy resources, or rebind to a replacement.
 A blocked ioctl can still delay the callback, and a normal close is required after
-it returns. This closes the action path on detected drift but is not a persistent
-udev monitor: a remove/re-add cycle occurring entirely between snapshots still
-requires external lifetime notification.
+it returns.
+
+`LinuxInputLifetimeMonitor` now subscribes to `NETLINK_KOBJECT_UEVENT` and retires
+the identity on selected input `add`/`remove` events or receive/parse failure.
+`ControlledDriver.bind_linux_observations()` explicitly subscribes to input uevents
+before discovering providers and binds the monitor; the monitor watches all input
+add/remove events during this selected lifetime, conservatively retiring on an
+unrelated input hotplug too. `start_observations()` starts the producer only after
+this subscription, and `close()` stops both without waiting under the mutation
+lock. `install_observation_poller_hook(namespace)` binds the selected driver's
+`_start_selected_observation_owner()` callback into the rewritten module globals
+without executing source. The callback returns true after a monitored producer
+start was attempted, including an uncertain/retired start, so old pollers cannot
+take over. It returns false if no monitored owner was bound.
+
+The monitor has fake-socket add/remove/failure tests and a live read-only netlink
+bind/start/stop smoke; no uevent was observed and no host input ioctl was performed
+for this step. A failed/lost monitor refuses the owner; it does not rebind a
+replacement. `install_observation_poller_hook()` supplies the bound method to a
+rewritten source namespace, and an integrated synthetic startup verified all three
+pollers remain suppressed when that monitored owner starts. The complete upstream
+module was not executed; assembly and acceptance of the full isolated candidate
+remain later startup/lifecycle gates, not evidence of installed-driver exclusion.
 
 A static inspection of the exact installed source at
 `/usr/share/asus-numberpad-driver/numberpad.py` verified SHA-256

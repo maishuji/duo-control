@@ -1,15 +1,24 @@
 """Real selected owner/policy/producer, synthetic source and external resources."""
 
+import ast
 import unittest
 from dataclasses import replace
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest import mock
 
 import test_numberpad_controlled_driver as fixtures
 
 from integrations.numberpad.configuration import DriverConfiguration
+from integrations.numberpad.linux_lifetime import LinuxInputLifetimeMonitor
 from integrations.numberpad.controller import State
+from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.observation_policy import Action, Reading
+from integrations.numberpad.observation_poller_gate import (
+    OWNER_HOOK_NAME,
+    POLLERS,
+    _rewrite_tree,
+)
 from integrations.numberpad.observation_producer import SourceReadings, TickResult
 from integrations.numberpad.observation_reader import (
     ConflictEvidence,
@@ -87,6 +96,90 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.assertFalse(b.start_observations())
         self.assertEqual(len(self.reads), 1)
 
+    def test_owner_hook_suppresses_legacy_threads_in_rewritten_startup(self):
+        b, _, _, _, _, producer = self.bound()
+        monitor = LinuxInputLifetimeMonitor(
+            (b.selection.keyboard_device, b.selection.touchpad_device), b.retire_observations)
+        monitor.start = lambda: True
+        b._lifetime_monitor = monitor
+        read_completed = Event()
+        self.read_action = lambda: (read_completed.set(), self.sample)[1]
+        lines = ["try:", "    initialize()"]
+        for index, target in enumerate(sorted(POLLERS)):
+            variable = f"worker_{index}"
+            lines.extend((
+                f"    {variable} = threading.Thread(target={target})",
+                f"    {variable}.daemon = True",
+                f"    threads.append({variable})",
+                f"    {variable}.start()",
+            ))
+        lines.extend(("except Exception:", "    raise"))
+        started = []
+        class Worker:
+            def __init__(self, *, target):
+                self.target = target
+                self.daemon = False
+            def start(self):
+                started.append(self.target.__name__)
+        namespace = {"threading": SimpleNamespace(Thread=Worker), "threads": [],
+                     "initialize": lambda: None}
+        for target in POLLERS:
+            def target_function():
+                return None
+            target_function.__name__ = target
+            namespace[target] = target_function
+        b.install_observation_poller_hook(namespace)
+        rewritten = _rewrite_tree(ast.parse("\n".join(lines)))
+        exec(compile(rewritten, "<synthetic integrated owner startup>", "exec"), namespace)
+        self.assertEqual(started, [])
+        self.assertTrue(producer.started)
+        self.assertTrue(read_completed.wait(1))
+        self.assertTrue(monitor.stop(1))
+        self.assertTrue(producer.stop(1))
+
+    def test_linux_binding_wires_composed_reader_and_selected_lifetime_monitor(self):
+        b, ns, _, _, _ = self.runtime(enabled=False)
+        fixtures.listener_dependencies(ns)
+        self.clock = [100]
+        b._clock = lambda: self.clock[0]
+        b.apply_configuration(DriverConfiguration(model_backlight_levels=("0x01", "0x08")),
+                              expected_revision=0)
+        b.resynchronize((-1, -1), current_slot=0)
+        monitor = LinuxInputLifetimeMonitor(
+            (b.selection.keyboard_device, b.selection.touchpad_device), b.retire_observations)
+        monitor.start = lambda: True
+        reader = lambda epoch, *, timeout: self.sample
+        reader.lifetime_monitor = monitor
+        with mock.patch("integrations.numberpad.controlled_driver.make_linux_observation_reader",
+                        return_value=reader) as make_reader:
+            producer = b.bind_linux_observations(lifetime_monitor_factory=lambda *args, **kwargs: monitor)
+        make_reader.assert_called_once()
+        args, kwargs = make_reader.call_args
+        self.assertEqual(args[:3], ((b.dispatcher.instance, b.selection.lifetime),
+                                    b.selection.keyboard_device, b.selection.touchpad_device))
+        self.assertEqual(kwargs["on_identity_lost"], b.retire_observations)
+        self.assertIs(kwargs["lifetime_monitor"], monitor)
+        self.assertIs(b._lifetime_monitor, monitor)
+        self.assertIs(producer, b._observation_owner.producer)
+
+    def test_hotplug_monitor_is_started_before_observation_worker(self):
+        b, _, _, _, _, producer = self.bound()
+        events = []
+        monitor = LinuxInputLifetimeMonitor(
+            (b.selection.keyboard_device, b.selection.touchpad_device),
+            b.retire_observations)
+        monitor.start = lambda: events.append("monitor") or True
+        b._lifetime_monitor = monitor
+        read_completed = Event()
+        self.read_action = lambda: (events.append("read"), read_completed.set(), self.sample)[2]
+        namespace = {}
+        b.install_observation_poller_hook(namespace)
+        self.assertTrue(namespace[OWNER_HOOK_NAME]())
+        self.assertTrue(read_completed.wait(1))
+        self.assertEqual(events[:2], ["monitor", "read"])
+        self.assertTrue(monitor.stop(1))
+        self.assertTrue(producer.stop(1))
+
     def test_close_while_worker_reader_is_blocked_discards_late_result(self):
         b, _, _, _, _, producer = self.bound()
         entered, release = Event(), Event()
@@ -129,6 +222,21 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.assertEqual(reader(timeout=0.25),
                          SourceReadings(Reading.ON, Reading.OFF, 100, conflicting_keys_down=0))
         self.assertEqual(calls, [("keyboard", 0.25), ("touchpad", 0.25), ("conflicts", 0.25)])
+
+    def test_retired_monitor_closes_admission_even_if_notification_failed(self):
+        b, _, _, _, _, _ = self.bound()
+        monitor = LinuxInputLifetimeMonitor(
+            (b.selection.keyboard_device, b.selection.touchpad_device), lambda: None)
+        monitor._retired = True
+        b._lifetime_monitor = monitor
+        with self.assertRaises(SliceRefused):
+            b._check_producer_admission()
+        self.assertTrue(b._producer_closing.is_set())
+
+    def test_poller_gate_hook_preserves_legacy_when_no_monitored_owner_is_bound(self):
+        b, _, _, _, _, producer = self.bound()
+        self.assertFalse(b._start_selected_observation_owner())
+        self.assertFalse(producer.started)
 
     def test_identity_loss_permanently_retires_selected_observation_lifetime(self):
         b, _, _, _, _, producer = self.bound()

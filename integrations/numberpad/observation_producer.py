@@ -183,6 +183,12 @@ class ObservationProducer:
         self._counts = {name: 0 for name in Metrics.__dataclass_fields__}
 
     @property
+    def started(self) -> bool:
+        """Whether the worker's one-time start was attempted for this lifetime."""
+        with self._mutex:
+            return self._worker is not None
+
+    @property
     def metrics(self) -> Metrics:
         """Return a detached immutable counter snapshot."""
         with self._mutex:

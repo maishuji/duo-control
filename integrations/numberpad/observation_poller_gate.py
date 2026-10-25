@@ -17,7 +17,8 @@ POLLERS = frozenset({
     "check_touchpad_status_endless_cycle",
     "check_numpad_automatical_disable_or_idle_due_inactivity",
 })
-_OWNER_HOOK = "_start_selected_observation_owner"
+OWNER_HOOK_NAME = "_start_selected_observation_owner"
+_OWNER_HOOK = OWNER_HOOK_NAME
 _ACTIVE_NAME = "_controlled_observation_owner_active"
 
 

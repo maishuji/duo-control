@@ -1,5 +1,6 @@
 import ast
 import unittest
+from types import SimpleNamespace
 
 from integrations.numberpad.observation_poller_gate import (
     POLLERS,
@@ -43,6 +44,44 @@ class ObservationPollerGateTests(unittest.TestCase):
                  and isinstance(node.func, ast.Name)
                  and node.func.id == "_start_selected_observation_owner"]
         self.assertEqual(len(hooks), 1)
+
+    def execute_fixture(self, owner_result):
+        starts = []
+        calls = []
+        class Worker:
+            def __init__(self, *, target):
+                self.target = target
+                self.daemon = False
+            def start(self):
+                starts.append(self.target.__name__)
+        namespace = {
+            "threading": SimpleNamespace(Thread=Worker),
+            "threads": [],
+            "initialize": lambda: None,
+            "_start_selected_observation_owner": lambda: calls.append("owner") or owner_result,
+        }
+        for target in POLLERS:
+            def target_function():
+                return None
+            target_function.__name__ = target
+            namespace[target] = target_function
+        tree = _rewrite_tree(ast.parse(self.source().decode()))
+        exec(compile(tree, "<synthetic poller gate>", "exec"), namespace)
+        return calls, starts
+
+    def test_true_owner_suppresses_all_legacy_threads(self):
+        calls, starts = self.execute_fixture(True)
+        self.assertEqual(calls, ["owner"])
+        self.assertEqual(starts, [])
+
+    def test_false_owner_preserves_all_three_legacy_threads(self):
+        calls, starts = self.execute_fixture(False)
+        self.assertEqual(calls, ["owner"])
+        self.assertCountEqual(starts, POLLERS)
+
+    def test_non_boolean_owner_result_fails_before_any_legacy_thread(self):
+        with self.assertRaises(RuntimeError):
+            self.execute_fixture(None)
 
     def test_rejects_missing_duplicate_or_unreviewed_launch_shapes(self):
         with self.assertRaises(PollerGateError):

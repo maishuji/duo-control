@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from .linux_lifetime import LinuxInputLifetimeMonitor
 from .observation_policy import Reading, _finite_time
 from .observation_producer import _wait_time
 from .observation_reader import (
@@ -315,10 +316,11 @@ class LinuxNumLockStatusProvider:
 def make_linux_observation_reader(identity, keyboard_device: DeviceIdentity,
                                   touchpad_device: DeviceIdentity, *, xinput_id: int,
                                   xinput_name: str, clock: Callable[[], float],
+                                  on_identity_lost: Callable[[], None],
                                   resolver: InputIdentityResolver | None = None,
                                   runner: Runner | None = None,
                                   keyboard_inventory: LinuxPhysicalKeyboardInventory | None = None,
-                                  on_identity_lost: Callable[[], None] | None = None):
+                                  lifetime_monitor: LinuxInputLifetimeMonitor | None = None):
     """Compose selected Linux status providers and a complete physical-key inventory.
 
     Discovery is read-only and happens at this explicit factory call, never at
@@ -332,8 +334,8 @@ def make_linux_observation_reader(identity, keyboard_device: DeviceIdentity,
         raise TypeError("selected keyboard and touchpad identities required")
     if type(xinput_id) is not int or xinput_id < 0 or type(xinput_name) is not str or not xinput_name:
         raise ValueError("selected XInput identity required")
-    if not callable(clock):
-        raise TypeError("trusted monotonic clock required")
+    if not callable(clock) or not callable(on_identity_lost):
+        raise TypeError("trusted monotonic clock and identity-loss callback required")
     resolver = LinuxInputIdentityResolver() if resolver is None else resolver
     if not callable(getattr(resolver, "resolve", None)):
         raise TypeError("input identity resolver required")
@@ -344,9 +346,21 @@ def make_linux_observation_reader(identity, keyboard_device: DeviceIdentity,
         xinput_id=xinput_id, xinput_name=xinput_name, resolver=resolver,
         clock=clock, runner=runner)
     conflicts = LinuxKeyConflictReader(identity, devices, resolver=resolver, clock=clock)
+    if lifetime_monitor is None:
+        monitor_devices = tuple(sorted(
+            (*devices, touchpad_device),
+            key=lambda item: int(item.event_path.removeprefix("/dev/input/event")),
+        ))
+        lifetime_monitor = LinuxInputLifetimeMonitor(monitor_devices, on_identity_lost)
+    elif (type(lifetime_monitor) is not LinuxInputLifetimeMonitor
+          or keyboard_device not in lifetime_monitor.devices
+          or touchpad_device not in lifetime_monitor.devices
+          or (not lifetime_monitor.watch_all_input
+              and any(device not in lifetime_monitor.devices for device in devices))):
+        raise ValueError("provided lifetime monitor must cover selected devices")
     return IdentityBoundObservationReader(identity, keyboard_device, touchpad_device,
         numlock, touchpad, clock=clock, conflict_devices=devices, read_conflicts=conflicts,
-        on_identity_lost=on_identity_lost)
+        on_identity_lost=on_identity_lost, lifetime_monitor=lifetime_monitor)
 
 
 class XInputTouchpadStatusProvider:

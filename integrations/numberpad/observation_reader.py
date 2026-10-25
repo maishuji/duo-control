@@ -80,7 +80,8 @@ class IdentityBoundObservationReader:
                  read_touchpad: Callable, *, clock: Callable[[], float],
                  conflict_devices: tuple[DeviceIdentity, ...] | None = None,
                  read_conflicts: Callable | None = None,
-                 on_identity_lost: Callable[[], None] | None = None):
+                 on_identity_lost: Callable[[], None] | None = None,
+                 lifetime_monitor=None):
         if (type(identity) is not tuple or len(identity) != 2
                 or any(type(value) is not str or not value for value in identity)):
             raise ValueError("explicit (instance, selected lifetime) identity required")
@@ -102,6 +103,7 @@ class IdentityBoundObservationReader:
         if on_identity_lost is not None and not callable(on_identity_lost):
             raise TypeError("identity-loss retirement callback must be callable")
         self._on_identity_lost = on_identity_lost
+        self.lifetime_monitor = lifetime_monitor
         self._conflict_devices = conflict_devices
         self._read_conflicts = read_conflicts
         self._clock = clock
