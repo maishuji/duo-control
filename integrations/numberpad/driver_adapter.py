@@ -400,6 +400,24 @@ class Mode3DriverAdapter(_DriverAdapter):
     _hooks_type = Mode3DriverHooks
     _profile_field = "mode3_profile_ready"
 
+    def establish_disabled_startup(self) -> None:
+        """Establish disabled MODE3 bookkeeping through acknowledged real hooks.
+
+        This owner-only bootstrap path deliberately bypasses ordinary readiness,
+        which cannot exist before startup. Any attempted hook failure leaves the
+        adapter terminally uncertain and requires retirement/new lifetime.
+        """
+        with self._operation():
+            self._uncertain = True
+            self._completed(self._hooks.release_owned_keys())
+            self._disable_transport()
+            self._completed(self._hooks.commit_enabled(False))
+            completed = self._hooks.observe()
+            self._validate_observation(completed)
+            if completed.state is not State.DISABLED or completed.owned_keys_down != 0:
+                raise HookContractError("startup disable did not publish empty disabled bookkeeping")
+            self._uncertain = False
+
     def _set_tapping(self, enabled: bool) -> None:
         # Construction enforces the exact hook type; no CAS/capture fallback.
         hooks = cast(Mode3DriverHooks, self._hooks)

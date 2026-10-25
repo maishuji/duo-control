@@ -309,7 +309,8 @@ class ControlledDriverTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def runtime(self, *, enabled=True, artifact=None, transport_artifact=None):
+    def runtime(self, *, enabled=True, artifact=None, transport_artifact=None,
+                trusted_fixture_mode=True):
         artifact = artifact if artifact is not None else self.acceptance_artifact
         transport_artifact = transport_artifact if transport_artifact is not None else self.acceptance_transport
         artifact = source.rewrite_selected(SYNTHETIC) if artifact is None else artifact
@@ -359,9 +360,21 @@ class ControlledDriverTests(unittest.TestCase):
                   local_numlock_pressed=transport_smoke.Tripwire(),
                   cancel_idle_numpad=transport_smoke.Tripwire(),
                   sleep=transport_smoke.Tripwire())
-        binding = ControlledDriver(ns, mutation_lock=RLock(), selection=selection,
-                                   key_codes={79: key, 80: Code(1, 80), 42: Code(1, 42)}, syn_report=syn,
-                                   input_event=InputEvent, xinput_runner=xinput)
+        arguments = dict(
+            mutation_lock=RLock(), selection=selection,
+            key_codes={79: key, 80: Code(1, 80), 42: Code(1, 42)}, syn_report=syn,
+            input_event=InputEvent, xinput_runner=xinput,
+        )
+        if trusted_fixture_mode:
+            state = State.ENABLED if enabled else State.DISABLED
+            def fixture_controller(backend, initial_state, *, tapping_policy):
+                self.assertIs(initial_state, State.UNKNOWN)
+                return Controller(backend, state, tapping_policy=tapping_policy)
+            with mock.patch("integrations.numberpad.controlled_driver.Controller",
+                            side_effect=fixture_controller):
+                binding = ControlledDriver(ns, **arguments)
+        else:
+            binding = ControlledDriver(ns, **arguments)
         ns["_controlled"] = binding
         tree = ast.parse(artifact.source_bytes)
         self.assertTrue(all(type(node) is ast.FunctionDef for node in tree.body))
@@ -391,6 +404,39 @@ class ControlledDriverTests(unittest.TestCase):
             keymap_monitor=monitor,
         )
         return runtime, monitor
+
+    def test_startup_mode_is_unknown_until_acknowledged_disable_establishes_it(self):
+        binding, ns, _, bus, commands = self.runtime(
+            enabled=True, trusted_fixture_mode=False)
+        self.assertIs(binding.dispatcher.query().state, State.UNKNOWN)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        self.assertIs(binding.dispatcher.query().state, State.UNKNOWN)
+        binding.resynchronize((-1, -1), current_slot=1)
+
+        result = binding.establish_disabled_startup()
+
+        self.assertIs(result.outcome, Outcome.APPLIED_UNVERIFIED)
+        self.assertIs(binding.dispatcher.query().state, State.DISABLED)
+        self.assertFalse(ns["numlock"])
+        self.assertEqual(bus.values[-1], 0)
+        self.assertEqual(commands[-2][1:],
+                         ("set-prop", "17", "--type=int", "--format=8",
+                          "libinput Tapping Enabled", "1"))
+        self.assertEqual(commands[-1][1:], ("list-props", "17"))
+
+    def test_failed_startup_disable_remains_unknown_and_terminally_uncertain(self):
+        binding, _, _, bus, _ = self.runtime(
+            enabled=True, trusted_fixture_mode=False)
+        binding.apply_configuration(DriverConfiguration(), expected_revision=0)
+        binding.resynchronize((-1, -1), current_slot=1)
+        bus.failure_at, bus.phase = 1, "write"
+
+        with self.assertRaises(OSError):
+            binding.establish_disabled_startup()
+
+        self.assertIs(binding.dispatcher.query().state, State.UNKNOWN)
+        self.assertTrue(binding.adapter.uncertain)
+        self.assertTrue(binding.contacts.requires_resynchronization)
 
     def test_layout_binding_requires_disabled_and_authoritative_all_up(self):
         binding, _, _, _, _ = self.runtime(enabled=False)

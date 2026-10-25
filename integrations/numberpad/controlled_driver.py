@@ -236,7 +236,7 @@ class ControlledDriver:
         self._tapping = X11TappingAdapter(selection.xinput_id, device_name=selection.name,
                                          lifetime_id=selection.lifetime, runner=xinput_runner)
         self.adapter = Mode3DriverAdapter(self.hooks(), mutation_lock=mutation_lock)
-        controller = Controller(self, self.observe().state, tapping_policy=TappingPolicy.DRIVER_MODE3)
+        controller = Controller(self, State.UNKNOWN, tapping_policy=TappingPolicy.DRIVER_MODE3)
         self.dispatcher = _SelectedDispatcher(controller, self)
 
     def bind_observations(self, reader, *, interval=0.5, read_timeout=0.25,
@@ -594,11 +594,17 @@ class ControlledDriver:
         try:
             self._check_mutation()
             current = self.dispatcher.query()
+            initial_unknown = (current.state is State.UNKNOWN
+                               and self._configuration is None
+                               and self._configuration_revision == 0
+                               and expected_revision == 0)
+            known_disabled = (current.state is State.DISABLED
+                              and self._memory.get("numlock") is False)
             if (self._command_active or current.busy or self._pending is not None
-                    or self._memory.get("numlock") is not False or current.state is not State.DISABLED
+                    or not (initial_unknown or known_disabled)
                     or self._dirty or self._baseline != 0
                     or self.contacts.active_contacts != 0 or self.ledger.owned_keys):
-                raise SliceRefused("configuration requires idle disabled mode, healthy empty ledger and authoritative all-up")
+                raise SliceRefused("configuration requires initial unknown or idle disabled mode, healthy empty ledger and authoritative all-up")
             if expected_revision != self._configuration_revision:
                 raise SliceRefused("stale configuration revision; refresh required")
             if self._configuration_revision == MAX_GENERATION or self._runtime_revision == MAX_GENERATION:
@@ -608,9 +614,11 @@ class ControlledDriver:
             if current.generation == MAX_GENERATION:
                 raise SliceRefused("dispatcher generation exhausted")
             revision = self._configuration_revision + 1
-            result = self.dispatcher.reconcile_from_trusted_driver(State.DISABLED, current.generation)
-            if result.outcome is not Outcome.APPLIED_UNVERIFIED:
-                raise SliceRefused("configuration generation invalidation refused")
+            if not initial_unknown:
+                result = self.dispatcher.reconcile_from_trusted_driver(
+                    State.DISABLED, current.generation)
+                if result.outcome is not Outcome.APPLIED_UNVERIFIED:
+                    raise SliceRefused("configuration generation invalidation refused")
             self._memory.update(namespace)
             self._configuration = detached
             self._configuration_revision = revision
@@ -758,6 +766,35 @@ class ControlledDriver:
         with self._lock:
             self._check_hook()
             return self._tapping.read_tapping_enabled()
+
+    def establish_disabled_startup(self):
+        """Establish known disabled MODE3 state before opening normal readiness."""
+        self._check_producer_admission()
+        with self._lock:
+            self._check_mutation()
+            current = self.dispatcher.query()
+            if (self._configuration is None or current.busy or current.state is not State.UNKNOWN
+                    or self._command_active or self._auxiliary_active or self._pending is not None
+                    or self._dirty or self._baseline != 0
+                    or self.contacts.requires_resynchronization
+                    or self.contacts.active_contacts != 0 or self.ledger.owned_keys):
+                raise SliceRefused(
+                    "startup mode establishment requires configured authoritative all-up unknown state")
+            self._command_active = True
+            try:
+                self.adapter.establish_disabled_startup()
+                reconciled = self.dispatcher.reconcile_from_trusted_driver(
+                    State.DISABLED, current.generation)
+                if reconciled.outcome is not Outcome.APPLIED_UNVERIFIED:
+                    self._faulted = True
+                    raise SliceRefused("startup mode reconciliation failed after acknowledged disable")
+                return reconciled
+            except BaseException:
+                self.contacts.invalidate()
+                self._baseline = None
+                raise
+            finally:
+                self._command_active = False
 
     def set_device_enabled(self, enabled):
         """Dispatcher-owned backend; public readiness remains permanently refused."""

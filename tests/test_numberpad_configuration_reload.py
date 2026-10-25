@@ -213,7 +213,7 @@ class ConfigurationReloadTests(unittest.TestCase):
             runtime[1]["numlock"] = enabled
             with self.subTest(memory=enabled):
                 self.refused(runtime)
-        for state in (State.ENABLED, State.UNKNOWN):
+        for state in (State.ENABLED,):
             runtime = self.ready()
             b = runtime[0]
             controller = b.dispatcher._controller
@@ -222,6 +222,18 @@ class ConfigurationReloadTests(unittest.TestCase):
             with self.subTest(dispatcher=state):
                 self.refused(runtime)
         self.refused(self.runtime(enabled=True))
+
+    def test_initial_unknown_accepts_preferences_without_inventing_disabled_mode(self):
+        runtime = self.ready()
+        b = runtime[0]
+        controller = b.dispatcher._controller
+        controller._snapshot = replace(controller.snapshot(), state=State.UNKNOWN)
+        b.dispatcher._snapshot = controller.snapshot()
+
+        self.assertEqual(b.apply_configuration(self.configuration(), expected_revision=0), 1)
+
+        self.assertIs(b.dispatcher.query().state, State.UNKNOWN)
+        self.assertTrue(b.contacts.requires_resynchronization)
 
     def test_active_dirty_unknown_or_closing_contacts_refuse(self):
         for condition in ("active", "dirty", "lost", "pending_up", "closing", "owner_dirty"):
