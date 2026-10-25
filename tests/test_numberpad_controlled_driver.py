@@ -1160,6 +1160,29 @@ class ControlledDriverTests(unittest.TestCase):
         finally:
             finish.set()
 
+    def test_close_timeout_keeps_layout_resource_until_dispatcher_is_quiescent(self):
+        b, _, _, _, _ = self.numeric_runtime()
+        closed = []
+        layout = SimpleNamespace(close=lambda: closed.append("layout"))
+        b._layout_runtime = layout
+        entered, finish = Event(), Event()
+        def callback(result):
+            entered.set()
+            finish.wait(2)
+        b.submit(False, b.dispatcher.instance, 0, callback)
+        self.assertTrue(entered.wait(1))
+        try:
+            self.assertFalse(b.close(0))
+            self.assertEqual(closed, [])
+            self.assertIs(b._layout_runtime, layout)
+        finally:
+            finish.set()
+        with b.dispatcher._condition:
+            self.assertTrue(b.dispatcher._condition.wait_for(lambda: b.dispatcher._job is None, 2))
+        self.assertTrue(b.close(1))
+        self.assertEqual(closed, ["layout"])
+        self.assertIsNone(b._layout_runtime)
+
     def test_close_does_not_wait_for_a_blocked_producer_lock_and_can_finalize_later(self):
         b, ns, ui, _, _ = self.numeric_runtime()
         ns["abs_mt_slot_numpad_key"][0] = Code(1, 79)

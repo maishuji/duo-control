@@ -1190,8 +1190,9 @@ class ControlledDriver:
         A bound observation producer is stopped with zero additional wait; its
         pending reader/consumer also makes this return False. False
         means worker/producer completion and/or gate finalization is pending; repeat
-        close after progress. The selected layout observer is retired here; no
-        extra waiter thread, input/uinput release or tapping cleanup is performed.
+        close after progress. The selected layout observer is closed only after all
+        bounded producer/dispatcher waits report quiescence; a timeout preserves it.
+        No extra waiter thread, input/uinput release or tapping cleanup is performed.
         Explicit ledger release-only recovery remains
         available after quiescence, including after interrupted/partial closure.
         """
@@ -1207,12 +1208,6 @@ class ControlledDriver:
         stopped = False
         layout_closed = layout_runtime is None
         try:
-            if layout_runtime is not None:
-                layout_runtime.close()
-            layout_closed = True
-        except BaseException as error:  # noqa: BLE001 -- Still stop all other owned workers.
-            primary = error
-        try:
             if self._lifetime_monitor is not None:
                 lifetime_stopped = self._lifetime_monitor.stop(0)
             if self._observation_owner is not None:
@@ -1225,6 +1220,13 @@ class ControlledDriver:
             stopped = self.dispatcher.close(timeout)
         except BaseException as error:  # noqa: BLE001 -- Finalize all remaining gates.
             if primary is None:
+                primary = error
+        if primary is None and stopped and observations_stopped and lifetime_stopped:
+            try:
+                if layout_runtime is not None:
+                    layout_runtime.close()
+                layout_closed = True
+            except BaseException as error:  # noqa: BLE001 -- Preserve resources on failed close.
                 primary = error
         try:
             finalized = self._finalize_close(layout_closed=layout_closed)
