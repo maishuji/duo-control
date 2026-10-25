@@ -529,6 +529,18 @@ it imported/executed no driver code and changed no host state. Removing or
 bypassing those producers without a selected policy owner would break behavior,
 so no source rewrite or startup change is claimed by this audit.
 
+`observation_poller_gate.py` now provides an exact-hash AST rewrite for those
+three thread-start blocks. Before the first of them, it calls
+`_start_selected_observation_owner()` once and requires an exact built-in `bool`.
+`True` suppresses the three legacy pollers; `False` retains their original starts.
+A missing hook or invalid result fails startup rather than silently starting in an
+ambiguous state. Synthetic fixtures check the startup structure and failure cases;
+the exact installed source was rewritten and compiled in memory only. The result
+is AST-unparsed (comments/formatting are not preserved), was not written or
+executed, and is not a package or deployment artifact. The hook is not yet
+connected to a real selected owner, so this does **not** establish poller
+exclusion in the installed driver.
+
 ## Adoption boundary
 
 The ordered [implementation plan](numberpad-implementation-plan.md) defines the

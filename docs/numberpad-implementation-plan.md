@@ -210,7 +210,7 @@ policy and stoppable scheduling; selected-owner observation consumption with
 atomic command-reservation revalidation; required selected keyboard/touchpad
 identity metadata and a reader factory that checks each evidence source; nine
 pinned numeric movement/lookup helpers and a fake-backed X/Y listener path. The
-The suite had 607 passing tests on Python 3.11 and 3.13 at the last full run. `LinuxInputIdentityResolver`
+The suite had 610 passing tests on Python 3.11 and 3.13 at the last full run. `LinuxInputIdentityResolver`
 resolves event/sysfs/dev_t/sysfs-inode identities read-only. The XInput/NumLock
 providers were exercised read-only on the GX650RX: touchpad event8 reported ON
 and keyboard event9's NumLock LED reported OFF. Physical `EV_KEY` inventory,
@@ -219,15 +219,16 @@ have fake-backed coverage; the conflict ioctl has not been run against host
 keyboards. A static hash check verified the installed source still matches the pin.
 The old source starts separate NumLock, touchpad and idle/inactivity threads; the
 last can synthesize a NumLock toggle. Detected identity drift now permanently
-closes selected observation/command admission, but no persistent udev monitor or
-legacy poller exclusion exists, and the composed reader is not bound to an actual
-source startup.
+closes selected observation/command admission. An exact-hash AST rewrite wraps all
+three old thread starts behind a strict boolean selected-owner startup hook; the
+pinned source rewrite compiles in memory, but the hook is not connected to a real
+owner and the derivative is not deployable. No persistent udev monitor exists.
 
-Next: gate legacy pollers only when a selected policy owner is demonstrably active.
-Preserve the known-NumLock activation prerequisite but do not retain the unsafe
-legacy synthetic-toggle path. Integrate the reader only after the legacy pollers
-cannot run alongside it; then complete remaining recognizer/layout adoption,
-bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
+Next: wire the startup hook to a verified running selected owner and exercise the
+real source gate in an isolated complete candidate. Preserve the known-NumLock
+activation prerequisite but do not retain the unsafe legacy synthetic-toggle path.
+Then complete remaining recognizer/layout adoption, bootstrap/recovery and
+resource shutdown before exposing an endpoint. No complete
 step gate or later deployment gate is closed merely by the slices above. The
 final feature remains the usable experimental control, not a set of individually
 green helpers.
