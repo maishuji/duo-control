@@ -65,8 +65,10 @@ class SelectedLayoutRuntime:
         self._profile, self._display = profile, display
         self._geometry_provider, self._monitor = geometry_provider, keymap_monitor
         self._lock = Lock()
+        self._refresh_lock = Lock()
         self._started = self._closed = False
         self._current: SelectedLayoutSnapshot | None = None
+        self._staged: SelectedLayoutSnapshot | None = None
         self._geometry_signature = None
         self._fingerprint = None
         self._generation = 0
@@ -102,13 +104,21 @@ class SelectedLayoutRuntime:
             if not complete:
                 self.close()
 
-    def refresh(self, *, timeout: float = 1.0,
-                wait_timeout: float = 0.25) -> SelectedLayoutSnapshot | None:
+    def prepare_refresh(self, *, timeout: float = 1.0,
+                        wait_timeout: float = 0.25) -> SelectedLayoutSnapshot | None:
+        """Capture a changed composite generation without publishing it.
+
+        Callers may retain the current snapshot while contacts/owned keys are live,
+        then commit this staged candidate only after their own quiescent gate passes.
+        Any evidence error retires the complete source pair.
+        """
         self._validate_timeout(timeout)
         self._validate_timeout(wait_timeout)
         with self._lock:
             if not self._started or self._closed or self._current is None:
                 raise ValueError("selected layout runtime is not active")
+        if not self._refresh_lock.acquire(blocking=False):
+            raise ValueError("selected layout refresh is already in progress")
         complete = False
         try:
             changed = self._monitor.next_snapshot(timeout=wait_timeout)
@@ -131,17 +141,39 @@ class SelectedLayoutRuntime:
                 differs = (keymap.fingerprint != self._fingerprint
                            or signature != self._geometry_signature)
                 if not differs:
+                    self._staged = None
                     complete = True
                     return None
-                self._publish(candidate)
-                published = self._current
-                if published is None:
-                    raise ValueError("selected layout snapshot publication failed")
+                if self._generation == MAX_GENERATION:
+                    raise ValueError("selected layout generation exhausted")
+                staged = SelectedLayoutSnapshot(
+                    candidate.instance, candidate.lifetime, candidate.keyboard,
+                    candidate.display, self._generation + 1, candidate.geometry,
+                    candidate.keymap, candidate.evdev_codes,
+                )
+                self._staged = staged
                 complete = True
-                return published
+                return staged
         finally:
+            self._refresh_lock.release()
             if not complete:
                 self.close()
+
+    def publish_staged(self, candidate: SelectedLayoutSnapshot) -> SelectedLayoutSnapshot:
+        """Publish exactly the staged object after the caller's lifecycle gate."""
+        with self._lock:
+            if (not self._started or self._closed or self._current is None
+                    or candidate is not self._staged):
+                raise ValueError("layout candidate is stale, foreign, or no longer staged")
+            if candidate.generation != self._current.generation + 1:
+                raise ValueError("layout candidate generation is not the next generation")
+            self._current = candidate
+            self._generation = candidate.generation
+            self._fingerprint = candidate.keymap.fingerprint
+            self._geometry_signature = self._geometry_signature_for(candidate.geometry)
+            self._staged = None
+            return candidate
+
 
     def _compose(self, geometry, keymap) -> SelectedLayoutSnapshot:
         if type(geometry) is not TouchpadGeometrySnapshot:
@@ -219,6 +251,7 @@ class SelectedLayoutRuntime:
             self._closed = True
             self._started = False
             self._current = None
+            self._staged = None
         try:
             self._monitor.close()
         finally:

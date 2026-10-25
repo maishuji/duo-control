@@ -115,18 +115,49 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
     def test_poll_rechecks_geometry_but_keeps_generation_when_unchanged(self):
         owner, geometry, _ = self.runtime()
         owner.start(timeout=0.2)
-        self.assertIsNone(owner.refresh(timeout=0.2, wait_timeout=0.1))
+        self.assertIsNone(owner.prepare_refresh(timeout=0.2, wait_timeout=0.1))
         self.assertEqual(geometry.calls, 2)
         self.assertEqual(owner.current.generation, 1)
         owner.close()
+
+    def test_staged_keymap_generation_does_not_replace_current_until_commit(self):
+        new_map = keymap_snapshot(generation=2, fingerprint="b" * 64)
+        owner, _, _ = self.runtime(monitor=KeymapMonitor(changed=new_map))
+        previous = owner.start(timeout=0.2)
+        staged = owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
+        self.assertIsNotNone(staged)
+        if staged is None:
+            self.fail("expected changed layout generation to be staged")
+        self.assertIs(owner.current, previous)
+        self.assertEqual(owner.current.keymap.fingerprint, "a" * 64)
+        published = owner.publish_staged(staged)
+        self.assertIs(published, staged)
+        self.assertIs(owner.current, staged)
+        self.assertEqual(owner.current.generation, 2)
+        owner.close()
+
+    def test_stale_or_foreign_staged_generation_cannot_be_published(self):
+        first, _, _ = self.runtime(monitor=KeymapMonitor(changed=keymap_snapshot(
+            generation=2, fingerprint="b" * 64)))
+        first.start(timeout=0.2)
+        staged = first.prepare_refresh(timeout=0.2, wait_timeout=0.1)
+        if staged is None:
+            self.fail("expected changed layout generation to be staged")
+        second, _, _ = self.runtime()
+        second.start(timeout=0.2)
+        with self.assertRaisesRegex(ValueError, "stale, foreign"):
+            second.publish_staged(staged)
+        first.close()
+        second.close()
 
     def test_geometry_change_publishes_new_composite_generation(self):
         owner, geometry, _ = self.runtime()
         owner.start(timeout=0.2)
         geometry.result = geometry_snapshot(cell_width=239.0)
-        updated = owner.refresh(timeout=0.2, wait_timeout=0.1)
-        if updated is None:
-            self.fail("geometry change was not published")
+        staged = owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
+        if staged is None:
+            self.fail("geometry change was not staged")
+        updated = owner.publish_staged(staged)
         self.assertEqual(updated.generation, 2)
         self.assertEqual(updated.geometry.cell_width, 239.0)
         owner.close()
@@ -135,9 +166,10 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
         new_map = keymap_snapshot(generation=2, fingerprint="b" * 64)
         owner, _, _ = self.runtime(monitor=KeymapMonitor(changed=new_map))
         owner.start(timeout=0.2)
-        updated = owner.refresh(timeout=0.2, wait_timeout=0.1)
-        if updated is None:
-            self.fail("keymap change was not published")
+        staged = owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
+        if staged is None:
+            self.fail("keymap change was not staged")
+        updated = owner.publish_staged(staged)
         self.assertEqual(updated.generation, 2)
         self.assertEqual(updated.keymap.fingerprint, "b" * 64)
         owner.close()
@@ -164,7 +196,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
         owner, _, _ = self.runtime(geometry=failing, monitor=monitor)
         owner.start(timeout=0.2)
         with self.assertRaises(OSError):
-            owner.refresh(timeout=0.2, wait_timeout=0.1)
+            owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
         self.assertTrue(failing.closed)
         self.assertTrue(monitor.closed)
         with self.assertRaises(ValueError):
@@ -176,7 +208,7 @@ class SelectedLayoutRuntimeTests(unittest.TestCase):
             monitor=KeymapMonitor(changed=inconsistent))
         owner.start(timeout=0.2)
         with self.assertRaisesRegex(X11KeymapError, "generation"):
-            owner.refresh(timeout=0.2, wait_timeout=0.1)
+            owner.prepare_refresh(timeout=0.2, wait_timeout=0.1)
         self.assertTrue(geometry.closed)
         self.assertTrue(monitor.closed)
         with self.assertRaises(ValueError):

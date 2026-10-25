@@ -654,17 +654,19 @@ keymap-change event was not generated rather than mutating the user's desktop ma
 geometry provider under one explicit runtime/device/profile/display binding. It
 rejects mismatched evidence, resolves every key symbol in the pinned GX650RX profile,
 rechecks geometry on refresh, assigns a composite generation on geometry/keymap
-content changes, and permanently retires both sources after failed capture. Eight
-fake-backed tests pass on Python 3.11/3.13, including mismatch, missing-symbol,
-generation and cleanup cases. The component remains outside `ControlledDriver` and
-has no input writer.
+content changes, and permanently retires both sources after failed capture. Ten
+fake-backed tests pass on Python 3.11/3.13. `prepare_refresh()` stages evidence and
+leaves the published snapshot unchanged; `publish_staged()` accepts only the exact
+staged object. No immediate refresh-and-publish shortcut is exposed; a future
+caller must explicitly gate publication. The component remains outside
+`ControlledDriver` and has no input writer.
 
 The caller-supplied session/display identity is still not authenticated against the
-X server; key and modifier requests remain separate and non-atomic. This component
-does not quiesce active contacts or owned keys, gate a resource replacement, or
-require contact resynchronization. Next bind lifecycle/replacement to the selected
-driver's disabled/all-up and acknowledged-release boundary before recognizers can
-consume a new generation. Wayland remains deferred for later user-assisted
+X server; key and modifier requests remain separate and non-atomic. Staging alone
+does not quiesce contacts or owned keys, authorize resource replacement, or require
+contact resynchronization. Next bind staging/publication to the selected driver's
+disabled/all-up and acknowledged-release boundary before recognizers can consume a
+new generation. Wayland remains deferred for later user-assisted
 validation through its compositor keymap event. No keypress event was read; no
 setting, package, event device or hardware was modified or accessed.
 

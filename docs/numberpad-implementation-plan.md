@@ -140,12 +140,17 @@ retires the source on failure. `SelectedLayoutRuntime` now composes this monitor
 with selected touchpad geometry, checks runtime/device/profile/display identities,
 resolves every GX650RX profile symbol, and publishes one immutable composite
 generation. It rechecks geometry on refresh and retires both sources on mismatch or
-capture failure. Eight fake-backed composition tests pass on Python 3.11/3.13; the
-full 660-test suites and exact-source smoke pass. This composition remains outside
-`ControlledDriver`, caller-supplied display/session identity is not authenticated,
-and the separate X11 requests are not atomic. Next bind the owner lifetime to the
-selected driver's all-up/disabled resource lifecycle and test generation changes
-with held contacts/owned keys before any input-writer use. No keypresses are
+capture failure. `prepare_refresh()` now stages changed evidence without replacing
+`current`; `publish_staged()` accepts only that exact candidate. Ten fake-backed
+tests pass on Python 3.11/3.13 for staging, explicit publication, stale-candidate
+refusal, and fail-closed behavior. The runtime exposes no immediate refresh-and-
+publish shortcut; publication is explicit, but the driver-level gate is not wired.
+This composition remains
+outside `ControlledDriver`, caller-supplied display/session identity is not
+authenticated, and separate X11 requests are not atomic. Next make the selected
+driver own the staged path and allow publication only at its disabled/all-up,
+acknowledged-release boundary; test generation changes with held contacts/owned
+keys before any input-writer use. No keypresses are
 captured. A real notification test needs a disposable X server; do not mutate the
 active keyboard map. Wayland remains a separate later backend requiring its own
 compositor-client keymap and keymap-event ownership; do not install bindings just
