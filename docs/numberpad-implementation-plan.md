@@ -122,41 +122,37 @@ offsets are a bounded immutable profile. `LinuxTouchpadGeometryProvider` now rea
 `EVIOCGABS_X/Y` through a read-only fd, checks character-device/dev_t and the exact
 selected identity before and after the ioctls, then calculates the grid bounds and
 cell dimensions. Five fake-backed tests cover success, identity drift, error paths
-and refusal when offsets consume the axis. This is not yet bound to `ControlledDriver`
-or actual selected owner lifecycle. The dynamic active X11/Wayland keymap and its
-change notifications are still unowned. Next, introduce an identity/lifetime-bound
-keymap snapshot and safe mapping replacement; combine both runtime inputs under one
-owner and test held contacts/owned keys through replacement and recovery. Do not
-publish this profile into an input writer or enable icon/slide paths. No host axis
-ioctl, installed settings or upstream code execution was performed.
+and refusal when offsets consume the axis. `SelectedLayoutRuntime` now binds this
+geometry and the active X11 keymap to the selected `ControlledDriver` lifetime.
+Publication requires disabled, authoritative all-up state and an empty acknowledged
+owned-key ledger. The profile remains unpublished to an input writer, and icon/slide
+paths remain refused. No host axis ioctl, installed settings or upstream code
+execution was performed. Wayland keymap ownership remains a separate later backend.
 
 **X11 keymap mapping progress (2026-10-25):** pinned source review confirms the
-Xlib lookup, keycode-minus-eight conversion, levels 0–3 modifier rules and
-`MappingNotify` refresh behavior. A bounded xmodmap capture repeats key and modifier
-queries around one another, rejects differing output, and fingerprints content
-into a local generation. An isolated Xlib child reports only core keyboard or
-modifier `MappingNotify` markers; a monitor refreshes after notifications and
-retires the source on failure. `SelectedLayoutRuntime` now composes this monitor
-with selected touchpad geometry, checks runtime/device/profile/display identities,
-resolves every GX650RX profile symbol, and publishes one immutable composite
-generation. It rechecks geometry on refresh and retires both sources on mismatch or
-capture failure. `prepare_refresh()` stages changed evidence without replacing
-`current`; no immediate publish shortcut is exposed. `ControlledDriver` can bind
-this exact runtime only when its selected identity/profile matches and the source is
-disabled with a fresh authoritative all-up baseline. `refresh_layout_runtime()`
-commits a staged generation only while disabled, all-up, not dirty, and with an
-empty acknowledged owned-key ledger; a refused transition retains the old published
-snapshot. Two synthetic integration tests cover held contacts and owned-key release;
-58 focused controlled-driver tests, 10 layout-runtime tests and both full 665-test
-suites pass under Python 3.11/3.13. The snapshot is still not
-consumed by an input writer or recognizer. The caller-supplied display/session
-identity is unauthenticated and separate X11 requests are non-atomic. Next verify
-real MappingNotify delivery on a disposable X server and continue to resource
-replacement/contact resync only with a documented owner boundary. No keypresses are
-captured. A real notification test needs a disposable X server; do not mutate the
-active keyboard map. Wayland remains a separate later backend requiring its own
-compositor-client keymap and keymap-event ownership; do not install bindings just
-to probe it.
+Xlib lookup, keycode-minus-eight conversion and levels 0–3 modifier rules. A bounded
+xmodmap capture repeats key and modifier queries around one another, rejects differing
+output, and fingerprints content into a local generation. An isolated Xlib child
+accepts the core `MappingNotify` fallback and explicitly selects only XKB
+`XkbMapNotify`; it selects no keypress, state, control, LED or window events. A
+network-isolated Debian 12/Xvfb probe changed one keycode only inside the disposable
+server and received the expected fixed `MAPPING` marker. `SelectedLayoutRuntime`
+composes this monitor with selected touchpad geometry, checks runtime/device/profile/
+display identities, resolves every GX650RX profile symbol, and publishes one immutable
+composite generation. It rechecks geometry on refresh and retires both sources on
+mismatch or capture failure. `prepare_refresh()` stages changed evidence without
+replacing `current`; no immediate publish shortcut is exposed. `ControlledDriver`
+commits a staged generation only while disabled, all-up, not dirty, and with an empty
+acknowledged owned-key ledger. The published resolver rejects stale, retired, NumLock
+or unowned mappings and is authoritative for symbolic recognizer lookup. A regression
+proves a staged generation cannot retarget a live contact. Both full 670-test suites
+pass under Python 3.11/3.13. The listener's successful `XOpenDisplay` handshake and
+the provider's exact-display xmodmap calls establish authenticated live connections;
+the display string is not a cryptographic persistent server identity, and separate
+X11 requests remain non-atomic. Connection loss retires the monitor rather than
+falling back to stale evidence. No input writer is enabled and no keypresses are
+captured. Wayland remains a separate later backend requiring compositor-client keymap
+and keymap-event ownership.
 
 ## 4. Complete bootstrap, resynchronization and shutdown
 

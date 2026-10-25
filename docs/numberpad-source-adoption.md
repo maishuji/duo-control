@@ -638,17 +638,18 @@ against the X server. The repeated requests narrow inconsistency but cannot make
 multiple X server requests atomic; a keymap that changes and returns to the same
 bytes between calls cannot be detected.
 
-`X11MappingNotifyListener` now runs a child process with one Xlib connection. It
-selects no keyboard/window input events and reports only fixed READY/MAPPING
-markers for core keyboard or modifier `MappingNotify`; a fatal Xlib I/O failure is
-contained in the child. `X11KeymapMonitor` pairs this listener with the snapshot
-provider, publishes an initial map and then refreshes only after notifications.
+`X11MappingNotifyListener` runs a child process with one authenticated Xlib
+connection. It accepts the core `MappingNotify` fallback and explicitly selects
+only XKB `XkbMapNotify`; it selects no keypress, key-release, state, control, LED
+or window events. It reports only fixed READY/MAPPING markers, and a fatal Xlib I/O
+failure is contained in the child. `X11KeymapMonitor` pairs this listener with the
+snapshot provider, publishes an initial map and refreshes only after notifications.
 It permanently retires both components on provider/listener failure and never
-falls back to stale evidence. Nineteen fake-backed tests passed on Python 3.11 and
+falls back to stale evidence. Nineteen fake-backed tests pass on Python 3.11 and
 3.13, including protocol filtering, generation changes and fail-closed retirement.
-A read-only real X11 start/wait/close smoke passed on `:0` for both interpreters;
-no MappingNotify occurred during the short wait. `Xvfb` is unavailable, so a real
-keymap-change event was not generated rather than mutating the user's desktop map.
+A network-isolated Debian 12/Xvfb probe mounted the project read-only, changed one
+keycode only inside the disposable server, and received the expected `MAPPING`
+marker. The active desktop keymap was not modified.
 
 `SelectedLayoutRuntime` now composes the monitor with the read-only touchpad
 geometry provider under one explicit runtime/device/profile/display binding. It
@@ -661,20 +662,24 @@ profile match. It requires a known disabled mode and authoritative all-up contac
 baseline at bind time. A staged generation remains pending until a later refresh
 finds the driver still disabled, all-up, clean, and with no owned keys; the exact
 pending snapshot is then published and invalidates the driver's runtime generation.
-Two synthetic integration tests cover held contacts and acknowledged key-up; 58
-controlled-driver tests, 10 layout-runtime tests, and both 665-test full suites pass
-under Python 3.11/3.13. The bound layout owner is retired on selected-device lifetime
-retirement and closed with the driver. It still does not feed a recognizer or input
-writer.
+Synthetic integration tests cover held contacts, acknowledged key-up, owned mapping
+resolution and refusal of stale/retired/NumLock/unowned mappings. A regression changes
+one symbol between staged generations and proves that an active contact retains the
+old published mapping until authoritative all-up permits publication. The pinned
+recognizer lookup now uses the published resolver for symbols while preserving
+explicit event/chord semantics. Both 670-test full suites pass under Python
+3.11/3.13. The bound layout owner is retired on selected-device lifetime retirement
+and closed with the driver. It does not enable an input writer.
 
-The caller-supplied session/display identity is not authenticated against the X
-server; key and modifier requests remain separate and non-atomic. No real
-MappingNotify event or hardware interaction was performed. Next verify real event
-delivery on a disposable X server, then add recognizer/resource replacement only
-behind the same all-up, acknowledged-release, and contact-resynchronization gate.
-Wayland remains deferred for later user-assisted validation through its compositor
-keymap event. No keypress event was read; no setting, package, event device or
-hardware was modified or accessed.
+The listener's successful `XOpenDisplay` handshake and the provider's exact-display
+xmodmap calls establish authenticated live connections under one monitor binding.
+The caller-supplied display string is not a cryptographic persistent server identity;
+connection loss retires the monitor, and key/modifier requests remain separate and
+non-atomic. Real XKB map-event delivery is verified only in disposable Xvfb, not on
+physical hardware. Wayland remains deferred for later user-assisted validation
+through its compositor keymap event. No keypress event was read; no setting, event
+device or hardware was modified or accessed. The Docker validation downloaded a
+Debian image and created a local test image only.
 
 ## Adoption boundary
 
