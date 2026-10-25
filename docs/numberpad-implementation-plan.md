@@ -115,6 +115,18 @@ not represented as working. No global keyboard recorder is introduced.
 replacement failure, device-ID reuse, unsupported helper reachability and actual
 rewritten definitions with fake inputs.
 
+**Current blocker / resume point (2026-10-25):** the nine pinned numeric movement
+and memory-lookup helpers are adopted and pass fake-backed X/Y tests, but there is
+no verified model layout/keymap input or owner-managed lifecycle to validate and
+publish it. Geometry and key mappings are model- and configuration-dependent; do
+not invent defaults, read installed settings, or enable the remaining icon/slide
+paths to make progress appear higher. Keep those paths refused. Resume this step
+when a reviewed profile source is available, or implement the separately gated
+owner/bootstrap first; then define bounded immutable profile validation and test
+replacement while contacts/keys are active, failed replacement, and coherent
+resynchronization. This blocker does not affect the existing driver or the passed
+synthetic numeric-path evidence.
+
 ## 4. Complete bootstrap, resynchronization and shutdown
 
 **Implement**
@@ -231,11 +243,15 @@ receiving an event; input ioctls and the full upstream module were not run. The
 rewritten derivative remains nondeployable until later candidate assembly and
 acceptance.
 
-Milestone 2 implementation is complete. Next, assemble the selected owner into a
-complete isolated candidate and prove poller exclusion through runtime, identity
-loss and shutdown. Preserve the known-NumLock activation prerequisite but do not
-retain the unsafe legacy synthetic-toggle path. Continue remaining recognizer/layout
-adoption, bootstrap/recovery and resource shutdown before exposing an endpoint. No complete
-step gate or later deployment gate is closed merely by the slices above. The
-final feature remains the usable experimental control, not a set of individually
-green helpers.
+Milestone 2 implementation is complete. Milestone 3 is currently paused at the
+layout/keymap trust boundary: numeric movement and lookup are fake-tested, but no
+reviewed model profile or owner-managed publication lifecycle is available. Keep
+icon/slide and other unsupported paths refused; do not invent geometry or read
+installed settings. Resume with a verified profile source and add immutable bounded
+validation plus replacement/resynchronization tests, or implement the owner/bootstrap
+that will establish and own that profile. In parallel, milestone 4 still needs a
+complete isolated candidate and proof of poller exclusion through runtime, identity
+loss and shutdown. Preserve the known-NumLock activation prerequisite and do not
+retain the unsafe legacy synthetic-toggle path. No complete step gate or later
+deployment gate is closed merely by the slices above. The final feature remains
+the usable experimental control, not a set of individually green helpers.
