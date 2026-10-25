@@ -100,6 +100,35 @@ class SelectedRuntimeBootstrapTests(unittest.TestCase):
                         lifetime_monitor=monitor, namespace={},
                     )
 
+    def test_replacement_uses_a_new_driver_and_bootstrap_identity(self):
+        first = self.resources()
+        bootstrap, driver, _, _, layout, monitor, contacts, reader, retired = first
+        producer = bootstrap.start(
+            DriverConfiguration(), contact_provider=contacts,
+            layout_runtime=layout, observation_reader=reader,
+            lifetime_monitor=monitor, namespace={},
+        )
+        self.assertTrue(bootstrap.ready)
+        self.assertTrue(bootstrap.lifecycle.begin_retirement())
+        result = bootstrap.lifecycle.shutdown(timeout=1)
+        if not result.complete:
+            self.assertTrue(producer._quiescent.wait(2))
+            self.assertTrue(bootstrap.lifecycle.shutdown(timeout=1).complete)
+        replacement = self.resources()
+        replacement_bootstrap, replacement_driver, _, _, replacement_layout, replacement_monitor, replacement_contacts, replacement_reader, _ = replacement
+        replacement_producer = replacement_bootstrap.start(
+            DriverConfiguration(), contact_provider=replacement_contacts,
+            layout_runtime=replacement_layout, observation_reader=replacement_reader,
+            lifetime_monitor=replacement_monitor, namespace={},
+        )
+        self.assertTrue(replacement_bootstrap.ready)
+        self.assertNotEqual(driver.dispatcher.instance, replacement_driver.dispatcher.instance)
+        replacement_bootstrap.lifecycle.begin_retirement()
+        replacement_result = replacement_bootstrap.lifecycle.shutdown(timeout=1)
+        if not replacement_result.complete:
+            self.assertTrue(replacement_producer._quiescent.wait(2))
+            self.assertTrue(replacement_bootstrap.lifecycle.shutdown(timeout=1).complete)
+
     def test_active_startup_snapshot_fails_closed_and_retires_input(self):
         (bootstrap, driver, _, uinput, layout, monitor,
          contact_provider, observation_reader, retired) = self.resources(tracking=(7, -1))
