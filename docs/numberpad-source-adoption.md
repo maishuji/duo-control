@@ -650,14 +650,23 @@ A read-only real X11 start/wait/close smoke passed on `:0` for both interpreters
 no MappingNotify occurred during the short wait. `Xvfb` is unavailable, so a real
 keymap-change event was not generated rather than mutating the user's desktop map.
 
-The monitor remains outside `ControlledDriver`. Its selected runtime/device
-identity is caller supplied and not authenticated against the X server; the map and
-modifier requests are still separate and not atomic. It does not yet feed geometry,
-quiesce active contacts or owned keys, or safely replace their resources. Next,
-compose the monitor and geometry under one owner and test replacement/resync with
-held input before exposing recognizers. Wayland remains deferred for later
-user-assisted validation through its compositor keymap event. No keypress event was
-read; no setting, package, event device or hardware was modified or accessed.
+`SelectedLayoutRuntime` now composes the monitor with the read-only touchpad
+geometry provider under one explicit runtime/device/profile/display binding. It
+rejects mismatched evidence, resolves every key symbol in the pinned GX650RX profile,
+rechecks geometry on refresh, assigns a composite generation on geometry/keymap
+content changes, and permanently retires both sources after failed capture. Eight
+fake-backed tests pass on Python 3.11/3.13, including mismatch, missing-symbol,
+generation and cleanup cases. The component remains outside `ControlledDriver` and
+has no input writer.
+
+The caller-supplied session/display identity is still not authenticated against the
+X server; key and modifier requests remain separate and non-atomic. This component
+does not quiesce active contacts or owned keys, gate a resource replacement, or
+require contact resynchronization. Next bind lifecycle/replacement to the selected
+driver's disabled/all-up and acknowledged-release boundary before recognizers can
+consume a new generation. Wayland remains deferred for later user-assisted
+validation through its compositor keymap event. No keypress event was read; no
+setting, package, event device or hardware was modified or accessed.
 
 ## Adoption boundary
 

@@ -132,20 +132,22 @@ ioctl, installed settings or upstream code execution was performed.
 
 **X11 keymap mapping progress (2026-10-25):** pinned source review confirms the
 Xlib lookup, keycode-minus-eight conversion, levels 0–3 modifier rules and
-`MappingNotify` refresh behavior. Current-session read-only `xmodmap` output proves
-all 17 GX650RX symbols resolve through the strict inert parser, with thirteen fake-backed
-tests on Python 3.11/3.13. A bounded xmodmap capture repeats key and modifier
+`MappingNotify` refresh behavior. A bounded xmodmap capture repeats key and modifier
 queries around one another, rejects differing output, and fingerprints content
-into a local generation. An isolated Xlib child now reports only core keyboard or
+into a local generation. An isolated Xlib child reports only core keyboard or
 modifier `MappingNotify` markers; a monitor refreshes after notifications and
-retires the source on failure. Fake marker tests and a read-only current-display
-start/stop smoke pass. This still is not atomic or X-server-authenticated:
-separate requests can miss a transient change and supplied owner identity is not
-verified. Next compose the listener/snapshot with touchpad geometry under one
-selected owner; fail closed on display loss, malformed/inconsistent map, or stale
-generation, and test map replacement while contacts/owned keys are present before
-wiring to the input writer. No keypresses are captured. A real notification test
-needs a disposable X server; do not mutate the user's active keyboard map. Do not capture keystrokes. Keep Wayland as a separate later backend requiring its own
+retires the source on failure. `SelectedLayoutRuntime` now composes this monitor
+with selected touchpad geometry, checks runtime/device/profile/display identities,
+resolves every GX650RX profile symbol, and publishes one immutable composite
+generation. It rechecks geometry on refresh and retires both sources on mismatch or
+capture failure. Eight fake-backed composition tests pass on Python 3.11/3.13; the
+full 660-test suites and exact-source smoke pass. This composition remains outside
+`ControlledDriver`, caller-supplied display/session identity is not authenticated,
+and the separate X11 requests are not atomic. Next bind the owner lifetime to the
+selected driver's all-up/disabled resource lifecycle and test generation changes
+with held contacts/owned keys before any input-writer use. No keypresses are
+captured. A real notification test needs a disposable X server; do not mutate the
+active keyboard map. Wayland remains a separate later backend requiring its own
 compositor-client keymap and keymap-event ownership; do not install bindings just
 to probe it.
 
