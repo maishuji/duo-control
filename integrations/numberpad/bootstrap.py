@@ -6,6 +6,7 @@ from threading import Lock
 from .configuration import DriverConfiguration
 from .configuration_reload import ConfigurationReloadOwner
 from .controlled_driver import ControlledDriver, SliceRefused
+from .endpoint import NumberPadEndpoint
 from .layout_runtime import SelectedLayoutRuntime
 from .lifecycle import SelectedLifecycleOwner
 from .linux_lifetime import LinuxInputLifetimeMonitor
@@ -20,6 +21,7 @@ class SelectedRuntimeBootstrap:
         self._driver = driver
         self.lifecycle = SelectedLifecycleOwner(driver, retire_input=retire_input)
         self.configuration_reload = ConfigurationReloadOwner(driver, self.lifecycle)
+        self.endpoint = NumberPadEndpoint(driver, self.lifecycle)
         self._lock = Lock()
         self._started = self._ready = self._failed = False
 
@@ -62,6 +64,7 @@ class SelectedRuntimeBootstrap:
                 if not self._driver.start_observations():
                     raise SliceRefused("selected observation producer did not start")
                 self.configuration_reload.admit()
+                self.endpoint.admit()
                 self._ready = True
                 return producer
             except BaseException:

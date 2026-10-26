@@ -1488,7 +1488,7 @@ class ControlledDriverTests(unittest.TestCase):
         self.assertEqual(results[0].snapshot.state, State.DISABLED)
         self.assertEqual((ui.batches, bus.values, commands), ([], [], []))
         self.assertFalse(b.observe().ownership_ready)
-        self.assertIn("config", " ".join(b.missing_owners))
+        self.assertIn("persistence", " ".join(b.missing_owners))
 
     def test_dirty_frame_refuses_harmlessly_but_drop_requires_explicit_real_snapshot(self):
         b, ns, _, _, _ = self.runtime(enabled=False)

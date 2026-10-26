@@ -1,21 +1,22 @@
 use clap::{Parser, Subcommand};
 #[cfg(feature = "experimental-writes")]
-use duo_control::backlight::BrightnessError;
-#[cfg(feature = "experimental-writes")]
 use duo_control::backlight::asusd::AsusdBackend;
 #[cfg(feature = "experimental-writes")]
 use duo_control::backlight::service::{BacklightService, ServiceError, WriteOutcome};
 use duo_control::backlight::sysfs::{
-    CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
-    inventory_keyboard_led_candidates,
+    inventory_keyboard_led_candidates, CandidateEvidence, LedReadError, TriggerReadError,
+    TriggerState, UsbInterfaceEvidence,
 };
+#[cfg(feature = "experimental-writes")]
+use duo_control::backlight::BrightnessError;
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::{WatchdogWorkerArgs, temporarily_disable_output};
-use duo_control::display::{DisplayOutput, inventory_displays};
+use duo_control::display::watchdog::{temporarily_disable_output, WatchdogWorkerArgs};
+use duo_control::display::{inventory_displays, DisplayOutput};
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::{DisplayPlanError, plan_display_disable};
-use duo_control::input::{HidIdentity, inventory_touchpads};
-use serde_json::{Value, json};
+use duo_control::display::{plan_display_disable, DisplayPlanError};
+use duo_control::input::{inventory_touchpads, HidIdentity};
+use duo_control::numberpad_control;
+use serde_json::{json, Value};
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -85,6 +86,11 @@ enum Commands {
     #[cfg(feature = "experimental-display-writes")]
     #[command(name = "__display-watchdog", hide = true)]
     DisplayWatchdog(WatchdogWorkerArgs),
+    /// Query the already-running selected NumberPad endpoint without auto-starting it.
+    Numberpad {
+        #[command(subcommand)]
+        action: NumberpadCommand,
+    },
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
         /// Emit JSON evidence without claiming NumberPad support or state.
@@ -132,6 +138,43 @@ fn run_display_disable(
         experimental_display_write,
     )?;
     eprintln!("display restore watchdog completed successfully");
+    Ok(())
+}
+
+#[derive(Subcommand)]
+enum NumberpadCommand {
+    /// Read the typed selected-runtime snapshot.
+    Status {
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn print_numberpad_status(json_output: bool) -> io::Result<()> {
+    let connection = numberpad_control::connect()?;
+    let snapshot = numberpad_control::snapshot(&connection)?;
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "version": snapshot.version,
+                "instance": snapshot.instance,
+                "state": snapshot.state,
+                "busy": snapshot.busy,
+                "generation": snapshot.generation,
+                "error": snapshot.error,
+            })
+        );
+    } else {
+        println!(
+            "NumberPad: state={}, busy={}, generation={}, instance={}",
+            snapshot.state, snapshot.busy, snapshot.generation, snapshot.instance
+        );
+        if !snapshot.error.is_empty() {
+            println!("NumberPad detail: {}", snapshot.error);
+        }
+    }
     Ok(())
 }
 
@@ -585,6 +628,9 @@ fn main() -> ExitCode {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
+        Some(Commands::Numberpad {
+            action: NumberpadCommand::Status { json },
+        }) => print_numberpad_status(json),
         Some(Commands::Displays { json }) => print_displays(json),
         #[cfg(feature = "experimental-display-writes")]
         Some(Commands::DisplayDisable {
