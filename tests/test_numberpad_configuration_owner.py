@@ -1,15 +1,16 @@
+"""Explicit selected-runtime configuration reload ownership tests."""
+
+import os  # noqa: I001 -- repository test import ordering is intentionally flat
 import tempfile
 import unittest
-from pathlib import Path
 
 import test_numberpad_controlled_driver as fixtures
 
+from integrations.numberpad.bootstrap import SelectedRuntimeBootstrap
 from integrations.numberpad.configuration import DriverConfiguration
-from integrations.numberpad.configuration_reload import ConfigurationReloadOwner
 from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.controller import State
 from integrations.numberpad.lifecycle import LifecycleStatus
-from integrations.numberpad.bootstrap import SelectedRuntimeBootstrap
 
 
 LEVELS = ("0x01", "0x08", "0x10", "0x18")
@@ -61,12 +62,16 @@ class ConfigurationReloadOwnerTests(unittest.TestCase):
     def test_explicit_reload_applies_only_through_admitted_owner(self):
         bootstrap, driver = self.start()
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "numberpad.conf"
-            path.write_text("[main]\nactivation_time = 0.25\n", encoding="utf-8")
+            path = os.path.join(directory, "numberpad.conf")
+            with open(path, "w", encoding="utf-8") as configuration_file:
+                configuration_file.write("[main]\nactivation_time = 0.25\n")
             revision = bootstrap.configuration_reload.reload(
                 path, model_backlight_levels=LEVELS)
         self.assertEqual(revision, 2)
-        self.assertEqual(driver.configuration.activation_time, 0.25)
+        configuration = driver.configuration
+        if configuration is None:
+            self.fail("successful reload did not publish configuration")
+        self.assertEqual(configuration.activation_time, 0.25)
         self.assertEqual(driver.dispatcher.query().state, State.DISABLED)
 
     def test_retirement_rejects_reload_and_never_reads_path(self):
