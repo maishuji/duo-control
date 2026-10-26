@@ -19,6 +19,7 @@ import tempfile
 
 
 PACKAGE = "duo-control"
+DPKG_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 FILES = {
     "usr/bin/duo-control": 0o755,
     "usr/share/doc/duo-control/README.md": 0o644,
@@ -41,10 +42,19 @@ def sha256(path):
 
 
 def run(command, **kwargs):
-    return subprocess.run(
-        [str(part) for part in command], check=True, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs,
-    )
+    command = [str(part) for part in command]
+    try:
+        environment = dict(os.environ)
+        environment.update({"PATH": DPKG_PATH, "LC_ALL": "C", "LANG": "C",
+                            "HOME": str(Path.cwd()), "DPKG_COLORS": "never"})
+        environment.update(kwargs.pop("env", {}))
+        return subprocess.run(
+            command, check=True, text=True, env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs,
+        )
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip()
+        raise SmokeError(f"{command!r} failed: {detail}") from error
 
 
 def verify_manifest(package):
@@ -76,7 +86,7 @@ def inspect(package, working):
     names = set()
     for line in listing:
         name = line.rsplit(" ", 1)[-1].lstrip("./")
-        if name.endswith("/"):
+        if not name or name.endswith("/"):
             continue
         names.add(name)
     require(names == set(FILES), f"unexpected CLI package payload: {sorted(names)}")
