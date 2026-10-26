@@ -279,8 +279,11 @@ version, Rust compiler, exact read-only feature set, artifact size and SHA-256,
 pinned NumberPad GPL provenance and license hashes. The manifest explicitly
 states that the candidate has no NumberPad writer, does not replace or restart
 the installed driver, and does not mutate host keymap or NumLock state. The
-manifest is a provenance gate only; disposable install/upgrade/remove and
-backup/rollback evidence remain open.
+The manifest is a provenance gate only. The unprivileged GUI package smoke now
+verifies the sidecar and exercises isolated unpack, metadata-only upgrade,
+remove, purge and preservation of an unrelated configuration file without
+running package maintainer scripts. CLI-package lifecycle coverage and the
+backup/rollback manifest remain open.
 
 ## 7. Isolated runtime, then bounded target acceptance
 

@@ -12,6 +12,7 @@ import configparser
 from dataclasses import dataclass
 import hashlib
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -390,9 +391,34 @@ def lifecycle(runner, original, artifact):
     print("PURGE: all five owned files and status absent; unrelated configuration preserved")
 
 
+def verify_manifest(package):
+    """Require the builder's sidecar to identify exactly this immutable artifact."""
+    manifest = package.with_name(package.name.removesuffix(".deb") + ".manifest.json")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Failure(f"missing or invalid candidate manifest: {manifest}") from error
+    require(data.get("manifest_format") == 1, "unsupported candidate manifest format")
+    artifacts = data.get("artifacts")
+    require(isinstance(artifacts, list) and len(artifacts) == 1,
+            "candidate manifest must identify exactly one artifact")
+    artifact = artifacts[0]
+    require(artifact.get("filename") == package.name
+            and artifact.get("size_bytes") == package.stat().st_size
+            and artifact.get("sha256") == sha256(package),
+            "candidate manifest does not match the package artifact")
+    safety = data.get("safety")
+    require(isinstance(safety, dict) and all(value is False for value in safety.values()),
+            "candidate manifest contains an unsafe package policy")
+    provenance = data.get("provenance")
+    require(isinstance(provenance, dict) and provenance.get("numberpad_upstream_commit"),
+            "candidate manifest lacks NumberPad provenance")
+
+
 def smoke(package):
     if os.geteuid() == 0:
         raise UnsafeEnvironment("run as an ordinary user; root execution is intentionally refused")
+    verify_manifest(package)
     original_hash = sha256(package)
     working = None
     try:

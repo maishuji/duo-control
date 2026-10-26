@@ -1,5 +1,6 @@
 """Pure subprocess regressions for the optional smoke test; no dpkg required."""
 
+import json
 import os
 from pathlib import Path
 import signal
@@ -130,6 +131,13 @@ class SmokeOutputLimitTests(unittest.TestCase):
         helper.chmod(0o755)
         package = self.root / "fixture.deb"
         package.write_bytes(b"artifact sentinel: must remain unchanged")
+        package.with_name("fixture.manifest.json").write_text(json.dumps({
+            "manifest_format": 1,
+            "artifacts": [{"filename": package.name, "size_bytes": package.stat().st_size,
+                           "sha256": smoke.sha256(package)}],
+            "safety": {"writer": False},
+            "provenance": {"numberpad_upstream_commit": "fixture"},
+        }), encoding="utf-8")
         original_hash = smoke.sha256(package)
         real_runner = smoke.Runner
         working_directories = []
