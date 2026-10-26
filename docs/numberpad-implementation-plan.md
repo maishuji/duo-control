@@ -282,8 +282,12 @@ the installed driver, and does not mutate host keymap or NumLock state. The
 The manifest is a provenance gate only. The unprivileged GUI package smoke now
 verifies the sidecar and exercises isolated unpack, metadata-only upgrade,
 remove, purge and preservation of an unrelated configuration file without
-running package maintainer scripts. CLI-package lifecycle coverage and the
-backup/rollback manifest remain open.
+running package maintainer scripts. CLI-package lifecycle coverage remains open. A separate rollback manifest
+builder now records exact relative paths, modes, sizes and SHA-256 values for
+owner-selected files, binds them to the candidate source revision and package
+version, and verifies drift without performing any restore. It refuses path
+escape, symlink, identity and content changes; authorized recovery execution is
+still intentionally out of scope.
 
 ## 7. Isolated runtime, then bounded target acceptance
 
