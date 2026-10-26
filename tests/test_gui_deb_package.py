@@ -83,7 +83,10 @@ class GuiDebPackageTests(unittest.TestCase):
                 Path(command[-1]).write_bytes(b"partial failed package")
             raise subprocess.CalledProcessError(1, command, stderr="fixture failure")
         stdout = ""
-        if tool == "fixture-cargo":
+        if len(command) >= 2 and Path(command[1]).name == "candidate_manifest.py":
+            destination = Path(command[2])
+            destination.write_text("{\"manifest_format\": 1}\n", encoding="utf-8")
+        elif tool == "fixture-cargo":
             stdout = self.cargo_output
         elif tool == "dpkg":
             self.assertEqual(command[1:], ["--print-architecture"])
@@ -153,6 +156,7 @@ class GuiDebPackageTests(unittest.TestCase):
         artifact = self.build()
         self.assertEqual(artifact, self.output / "duo-control-gui.deb")
         self.assertEqual(artifact.read_bytes(), b"fixture deb")
+        self.assertTrue((self.output / "duo-control-gui.manifest.json").is_file())
         self.assertEqual(self.builder.FEATURES, EXPECTED_FEATURES)
         self.assertEqual(self.builder.FEATURES, sorted(self.builder.FEATURES))
         command, kwargs = next(call for call in self.calls if Path(call[0][0]).name == "fixture-cargo")
@@ -274,7 +278,8 @@ class GuiDebPackageTests(unittest.TestCase):
         self.assertTrue(all(not path.exists() for path in targets))
         self.assertEqual(cli.read_bytes(), b"owner CLI package")
         self.assertEqual({path.name for path in self.output.iterdir()},
-                         {"duo-control.deb", "duo-control-gui.deb"})
+                         {"duo-control.deb", "duo-control-gui.deb",
+                          "duo-control-gui.manifest.json"})
 
     def test_dependencies_and_package_contents_are_separate_and_read_only(self):
         self.build()

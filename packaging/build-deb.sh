@@ -68,4 +68,6 @@ install -m 0644 "$project_root/README.md" "$stage/usr/share/doc/$package_name/RE
 install -m 0644 "$project_root/LICENSE" "$stage/usr/share/doc/$package_name/LICENSE"
 
 dpkg-deb --build --root-owner-group "$stage" "$output_dir/$package_name.deb" >/dev/null
+python3 "$project_root/packaging/candidate_manifest.py" \
+    "$output_dir/$package_name.manifest.json" "$output_dir/$package_name.deb" >/dev/null
 printf '%s\n' "$output_dir/$package_name.deb"

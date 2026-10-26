@@ -196,6 +196,12 @@ def build_package(output_dir, *, project_root=PROJECT_ROOT):
         )
         destination = output_dir / (PACKAGE + ".deb")
         pending.replace(destination)
+        manifest = output_dir / (PACKAGE + ".manifest.json")
+        subprocess.run(
+            [sys.executable, str(project_root / "packaging" / "candidate_manifest.py"),
+             str(manifest), str(destination)],
+            cwd=project_root, check=True, text=True, stdout=subprocess.PIPE,
+        )
     return destination
 
 

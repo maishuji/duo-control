@@ -272,6 +272,16 @@ doctests remain limited only by the installed rustdoc check-cfg/toolchain mismat
 replace the installed working driver. Package testing uses owned disposable
 resources, never the host package database as a sandbox.
 
+**Implementation progress (2026-10-26, approximately 50% of this milestone):**
+The CLI and read-only GUI Debian builders now emit a deterministic sidecar
+manifest beside each package. It records the clean source revision, Cargo
+version, Rust compiler, exact read-only feature set, artifact size and SHA-256,
+pinned NumberPad GPL provenance and license hashes. The manifest explicitly
+states that the candidate has no NumberPad writer, does not replace or restart
+the installed driver, and does not mutate host keymap or NumLock state. The
+manifest is a provenance gate only; disposable install/upgrade/remove and
+backup/rollback evidence remain open.
+
 ## 7. Isolated runtime, then bounded target acceptance
 
 **Implement and verify**
