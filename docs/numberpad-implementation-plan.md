@@ -294,6 +294,17 @@ source/version, missing recovery, a failing security/lifecycle gate, or a risky
 host-driver replacement not covered by explicit trial authorization. These are
 not reasons to stop safe implementation and fake-backed tests earlier in the plan.
 
+**Implementation progress (2026-10-26, approximately 50% of this milestone):**
+`IsolatedRuntimeCandidate` now composes one injected selected bootstrap and owns
+only the candidate's start/readiness/shutdown boundary. It refuses restart, runs
+nominal startup through the real dependency-ordered bootstrap, exposes the
+admitted owner-bound endpoint, and advances bounded ordered shutdown without
+forcing cancellation or tearing down resources after a timeout. Candidate tests
+cover nominal endpoint access, terminal bootstrap failure, retirement and restart
+refusal. The full Python suite now passes 706 tests. Full selected-source
+interaction, injected stream-loss/hotplug recovery, and separate target/hardware
+acceptance remain open.
+
 ## Current checkpoint
 
 Implemented slices: immutable parsing and quiescent runtime reload; detached
