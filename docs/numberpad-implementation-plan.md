@@ -295,6 +295,13 @@ both read-only package identities and includes only the two packages, their
 sidecars and a bundle manifest with fixed ownership and timestamps. Writer
 artifacts, mixed source revisions and mixed package versions are refused.
 
+**Packaging gate status (2026-10-26): 100% complete for the isolated software
+candidate.** The release-boundary policy is documented in
+[`numberpad-candidate-release-policy.md`](numberpad-candidate-release-policy.md).
+The remaining broader distribution matrix, external publication decision and
+hardware/installed-driver acceptance are explicitly outside this packaging gate
+and do not authorize writer activation.
+
 ## 7. Isolated runtime, then bounded target acceptance
 
 **Implement and verify**
