@@ -359,6 +359,14 @@ that the owner explicitly provides.
 shutdown all pass in an isolated session. No Wayland support is inferred from the
 X11 candidate or from native library discoverability.
 
+**Implementation progress (2026-10-26, approximately 25%):**
+`WaylandKeymapMonitor` now defines a fake-backed compositor boundary. It binds
+immutable keymap snapshots to one selected client, seat and runtime lifetime,
+requires monotonic compositor generations, and retires permanently on malformed
+evidence, cross-seat data, startup failure or session loss. It performs no
+libwayland import, compositor connection, global input read or key synthesis.
+Native compositor integration and real-session validation remain open.
+
 ## Current checkpoint
 
 Implemented slices: immutable parsing and quiescent runtime reload; detached
