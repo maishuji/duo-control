@@ -58,8 +58,7 @@ Priority: optional
 Maintainer: Quentin Cartier <daoliangshumaishuji@gmail.com>
 Architecture: $architecture
 Depends: $package_dependencies
-Description: ASUS Duo hardware discovery CLI
- $description
+Description: $description
 $feature_description
 CONTROL
 
