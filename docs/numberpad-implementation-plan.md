@@ -237,17 +237,18 @@ cannot acquire a NumberPad writer through feature unification or injected cfg.
 **Checks:** private-bus peer/owner/restart tests; CLI regression tests; GTK fixture
 acceptance; default/feature build guards; client disconnect/timeout and late reply.
 
-**Implementation progress (2026-10-26, approximately 60% of this milestone):**
-`NumberPadEndpoint` is now admitted only after the selected bootstrap and is bound
-to the sole driver's lifecycle and dispatcher. It exposes typed snapshot and
-explicit desired-state methods, while stale instance/generation requests remain
-conflicts and retired runtimes become unavailable. The Rust CLI has a typed,
-no-auto-start D-Bus snapshot client and `duo-control numberpad status`; it is
-read-only and does not invent a service or hardware state. The private-bus
-production server, opt-in write client, GUI action, peer policy and full-stack
-bus acceptance remain open. Python's 695-test suite, Rust library tests and CLI
-check pass; the complete Rust command is limited by the installed rustdoc
-check-cfg/toolchain mismatch in doctests.
+**Implementation progress (2026-10-26, approximately 80% of this milestone):**
+`NumberPadEndpoint` is admitted only after the selected bootstrap and is bound to
+the sole driver's lifecycle and dispatcher. `NumberPadBusAdapter` now exposes the
+fixed `GetSnapshot`/`SetEnabled` contract without owning or starting a bus, and
+refuses unadmitted or retired owners. The Rust CLI has a typed no-auto-start
+D-Bus client, read-only `duo-control numberpad status`, and explicit
+`numberpad enable/disable --experimental-numberpad-write` actions that submit the
+observed instance/generation and return typed outcomes without automatic retry.
+Peer authorization, the real service name/activation policy, GUI confirmation and
+full-stack private-bus acceptance remain open. Python's 699-test suite, Rust
+library tests and CLI check pass; the complete Rust command is limited by the
+installed rustdoc check-cfg/toolchain mismatch in doctests.
 
 ## 6. Candidate assembly and packaging
 

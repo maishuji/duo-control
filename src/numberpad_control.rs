@@ -10,6 +10,7 @@ pub const INTERFACE: &str = "io.github.duo_control.NumberPad1";
 pub const METHOD_TIMEOUT: Duration = Duration::from_secs(2);
 
 type WireSnapshot = (u32, String, String, bool, u64, String);
+type WireResult = (String, String, WireSnapshot);
 
 /// Read-only endpoint snapshot; state is driver bookkeeping, not hardware readback.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,30 @@ impl TryFrom<WireSnapshot> for EndpointSnapshot {
     }
 }
 
+/// Result of an explicit desired-state request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestResult {
+    /// Typed disposition such as `applied-unverified`, `conflict`, or `uncertain`.
+    pub outcome: String,
+    /// Human-readable bounded reason from the owner.
+    pub reason: String,
+    /// Snapshot captured at the decision point.
+    pub snapshot: EndpointSnapshot,
+}
+
+impl TryFrom<WireResult> for RequestResult {
+    type Error = io::Error;
+
+    fn try_from(value: WireResult) -> Result<Self, Self::Error> {
+        let (outcome, reason, wire_snapshot) = value;
+        Ok(Self {
+            outcome,
+            reason,
+            snapshot: EndpointSnapshot::try_from(wire_snapshot)?,
+        })
+    }
+}
+
 /// Connect to the endpoint without allowing a client call to auto-start it.
 pub fn connect() -> io::Result<Connection> {
     zbus::blocking::connection::Builder::session()
@@ -74,6 +99,29 @@ pub fn snapshot(connection: &Connection) -> io::Result<EndpointSnapshot> {
             })
         })
         .and_then(EndpointSnapshot::try_from)
+}
+
+/// Submit one explicit desired-state request without allowing service auto-start.
+pub fn set_enabled(
+    connection: &Connection,
+    enabled: bool,
+    instance: &str,
+    generation: u64,
+) -> io::Result<RequestResult> {
+    let proxy = proxy(connection)?;
+    proxy
+        .call_with_flags::<_, _, WireResult>(
+            "SetEnabled",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(enabled, instance, generation),
+        )
+        .map_err(dbus_error)
+        .and_then(|reply| {
+            reply.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "missing endpoint reply")
+            })
+        })
+        .and_then(RequestResult::try_from)
 }
 
 fn proxy<'a>(connection: &'a Connection) -> io::Result<Proxy<'a>> {
@@ -113,5 +161,18 @@ mod tests {
         assert!(snapshot.busy);
         assert_eq!(snapshot.generation, 7);
         assert_eq!(snapshot.error, "uncertain");
+    }
+
+    #[test]
+    fn preserves_typed_request_result_and_decision_snapshot() {
+        let result = RequestResult::try_from((
+            "conflict".into(),
+            "refresh required".into(),
+            (1, "old".into(), "Disabled".into(), false, 4, "".into()),
+        ))
+        .unwrap();
+        assert_eq!(result.outcome, "conflict");
+        assert_eq!(result.snapshot.generation, 4);
+        assert_eq!(result.reason, "refresh required");
     }
 }

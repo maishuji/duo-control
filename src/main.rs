@@ -149,6 +149,24 @@ enum NumberpadCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Request activation through the already-running selected owner.
+    Enable {
+        /// Required acknowledgement for the experimental NumberPad writer.
+        #[arg(long, required = true)]
+        experimental_numberpad_write: bool,
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request deactivation through the already-running selected owner.
+    Disable {
+        /// Required acknowledgement for the experimental NumberPad writer.
+        #[arg(long, required = true)]
+        experimental_numberpad_write: bool,
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn print_numberpad_status(json_output: bool) -> io::Result<()> {
@@ -176,6 +194,60 @@ fn print_numberpad_status(json_output: bool) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn run_numberpad_set_enabled(
+    enabled: bool,
+    experimental_write: bool,
+    json_output: bool,
+) -> ExitCode {
+    if !experimental_write {
+        eprintln!("error: --experimental-numberpad-write is required");
+        return ExitCode::from(2);
+    }
+    let result = numberpad_control::connect()
+        .and_then(|connection| {
+            numberpad_control::snapshot(&connection).map(|snapshot| (connection, snapshot))
+        })
+        .and_then(|(connection, snapshot)| {
+            numberpad_control::set_enabled(
+                &connection,
+                enabled,
+                &snapshot.instance,
+                snapshot.generation,
+            )
+        });
+    match result {
+        Ok(result) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({
+                        "outcome": result.outcome,
+                        "reason": result.reason,
+                        "version": result.snapshot.version,
+                        "instance": result.snapshot.instance,
+                        "state": result.snapshot.state,
+                        "busy": result.snapshot.busy,
+                        "generation": result.snapshot.generation,
+                        "error": result.snapshot.error,
+                    })
+                );
+            } else {
+                println!("NumberPad request: {} ({})", result.outcome, result.reason);
+            }
+            match result.outcome.as_str() {
+                "applied-unverified" | "unchanged" => ExitCode::SUCCESS,
+                "conflict" | "busy" => ExitCode::from(3),
+                "uncertain" => ExitCode::from(4),
+                _ => ExitCode::from(2),
+            }
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(3)
+        }
+    }
 }
 
 #[cfg(feature = "experimental-writes")]
@@ -631,6 +703,20 @@ fn main() -> ExitCode {
         Some(Commands::Numberpad {
             action: NumberpadCommand::Status { json },
         }) => print_numberpad_status(json),
+        Some(Commands::Numberpad {
+            action:
+                NumberpadCommand::Enable {
+                    experimental_numberpad_write,
+                    json,
+                },
+        }) => return run_numberpad_set_enabled(true, experimental_numberpad_write, json),
+        Some(Commands::Numberpad {
+            action:
+                NumberpadCommand::Disable {
+                    experimental_numberpad_write,
+                    json,
+                },
+        }) => return run_numberpad_set_enabled(false, experimental_numberpad_write, json),
         Some(Commands::Displays { json }) => print_displays(json),
         #[cfg(feature = "experimental-display-writes")]
         Some(Commands::DisplayDisable {
