@@ -290,7 +290,10 @@ modes, sizes and SHA-256 values for
 owner-selected files, binds them to the candidate source revision and package
 version, and verifies drift without performing any restore. It refuses path
 escape, symlink, identity and content changes; authorized recovery execution is
-still intentionally out of scope.
+still intentionally out of scope. A deterministic candidate bundle now verifies
+both read-only package identities and includes only the two packages, their
+sidecars and a bundle manifest with fixed ownership and timestamps. Writer
+artifacts, mixed source revisions and mixed package versions are refused.
 
 ## 7. Isolated runtime, then bounded target acceptance
 
