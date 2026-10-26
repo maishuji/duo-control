@@ -64,6 +64,16 @@ on/off API; any later writer needs its own external-edit preservation contract.
 **Checks:** synthetic INI and temporary-file tests; byte/hash sentinels; reload
 versus pending command, contact and shutdown races; exact-source rewrites.
 
+**Implementation progress (2026-10-26, 100% of this milestone):**
+`ConfigurationReloadOwner` is admitted only after the selected bootstrap completes.
+It performs caller-triggered reads of one explicit bounded regular file, rechecks the
+same runtime instance/lifetime after the read, and delegates the revision-checked
+application to the sole `ControlledDriver`. It intentionally exposes no watcher,
+save, persistence, or implicit host-path behavior. Retirement rejects late reloads.
+The owner/bootstrap focused tests and the full 693-test Python 3.11 suite pass.
+External writable persistence remains deliberately out of scope for the first action
+API and would require a separate external-edit preservation contract.
+
 ## 2. Observations, mode policy and inactivity producer
 
 **Implement**

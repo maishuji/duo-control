@@ -4,6 +4,7 @@
 from threading import Lock
 
 from .configuration import DriverConfiguration
+from .configuration_reload import ConfigurationReloadOwner
 from .controlled_driver import ControlledDriver, SliceRefused
 from .layout_runtime import SelectedLayoutRuntime
 from .lifecycle import SelectedLifecycleOwner
@@ -18,6 +19,7 @@ class SelectedRuntimeBootstrap:
             raise TypeError("exact ControlledDriver required")
         self._driver = driver
         self.lifecycle = SelectedLifecycleOwner(driver, retire_input=retire_input)
+        self.configuration_reload = ConfigurationReloadOwner(driver, self.lifecycle)
         self._lock = Lock()
         self._started = self._ready = self._failed = False
 
@@ -59,6 +61,7 @@ class SelectedRuntimeBootstrap:
                 self._driver._bootstrap_owner = self
                 if not self._driver.start_observations():
                     raise SliceRefused("selected observation producer did not start")
+                self.configuration_reload.admit()
                 self._ready = True
                 return producer
             except BaseException:

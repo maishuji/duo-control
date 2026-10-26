@@ -198,7 +198,7 @@ class ControlledDriver:
     """
 
     missing_owners = (
-        "config reload orchestration/persistence",
+        "external preference persistence (not adopted by design)",
         "complete selected source/event-stream execution and drain recovery",
         "restart/reselection ownership after retired lifetimes",
         "remaining unsupported recognizer helpers and non-selected uinput producers",
