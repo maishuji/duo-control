@@ -24,6 +24,7 @@ use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
 use duo_control::display::{DisplayRestorePoint, plan_display_disable};
 use duo_control::input::{TouchpadInventory, inventory_touchpads};
+use duo_control::numberpad_control::{self, RequestResult};
 use duo_control::numberpad_service::{self, ServiceObservation};
 use libadwaita::{self as adw, glib, gtk, prelude::*};
 use std::cell::RefCell;
@@ -167,6 +168,7 @@ enum Observation {
     ),
     Touchpads(io::Result<TouchpadInventory>, String),
     NumberPadService(io::Result<Vec<ServiceObservation>>),
+    NumberPadControl(Result<RequestResult, String>),
     Display(
         io::Result<Vec<DisplayOutput>>,
         io::Result<Option<PanelBacklightObservation>>,
@@ -180,7 +182,7 @@ impl Observation {
         match self {
             Self::Keyboard(_, _, _) => Some(Surface::Keyboard),
             Self::Touchpads(_, _) => Some(Surface::Touchpads),
-            Self::NumberPadService(_) => None,
+            Self::NumberPadService(_) | Self::NumberPadControl(_) => None,
             Self::Display(_, _, _, _) => Some(Surface::Display),
         }
     }
@@ -878,6 +880,22 @@ fn main() {
         numberpad_service_status.set_wrap(true);
         numberpad_service_status.set_selectable(true);
         numberpad_overview.append(&numberpad_service_status);
+        let numberpad_control_status = gtk::Label::new(Some("Owner-bound NumberPad control is unavailable until an admitted endpoint is running."));
+        numberpad_control_status.set_xalign(0.0);
+        numberpad_control_status.set_wrap(true);
+        numberpad_overview.append(&numberpad_control_status);
+        let numberpad_confirmation = gtk::CheckButton::with_label(
+            "I confirm this explicitly requests the selected NumberPad owner",
+        );
+        numberpad_overview.append(&numberpad_confirmation);
+        let numberpad_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let numberpad_enable = gtk::Button::with_label("Enable NumberPad");
+        let numberpad_disable = gtk::Button::with_label("Disable NumberPad");
+        numberpad_enable.set_sensitive(false);
+        numberpad_disable.set_sensitive(false);
+        numberpad_actions.append(&numberpad_enable);
+        numberpad_actions.append(&numberpad_disable);
+        numberpad_overview.append(&numberpad_actions);
         numberpad_page.append(&card(&numberpad_overview));
         numberpad_page.append(&details("Touchpad identification details", &touchpad_section));
 
@@ -933,6 +951,8 @@ fn main() {
         let tracker = Rc::new(RefCell::new(RefreshTracker::default()));
         let service_tracker = Rc::new(RefCell::new(ServiceRefreshTracker::default()));
         let action_pending = Rc::new(std::cell::Cell::new(false));
+        let numberpad_pending = Rc::new(std::cell::Cell::new(false));
+        let numberpad_action_id = Rc::new(std::cell::Cell::new(0_u64));
         #[cfg(feature = "experimental-writes")]
         let keyboard_eligible = Rc::new(std::cell::Cell::new(false));
         #[cfg(feature = "experimental-display-writes")]
@@ -1098,8 +1118,60 @@ fn main() {
             });
         }
         let (sender, receiver) = std::sync::mpsc::channel::<(u64, Observation)>();
+        let request_numberpad = {
+            let sender = sender.clone();
+            let pending = numberpad_pending.clone();
+            let action_id = numberpad_action_id.clone();
+            let confirmation = numberpad_confirmation.clone();
+            let status = numberpad_control_status.clone();
+            let enable_button = numberpad_enable.clone();
+            let disable_button = numberpad_disable.clone();
+            Rc::new(move |enabled: bool| {
+                if !confirmation.is_active() {
+                    status.set_text("Confirm the explicit NumberPad request before sending it.");
+                    return;
+                }
+                let next_id = action_id.get().wrapping_add(1);
+                action_id.set(next_id);
+                pending.set(true);
+                enable_button.set_sensitive(false);
+                disable_button.set_sensitive(false);
+                status.set_text("Requesting the selected NumberPad owner…");
+                let sender = sender.clone();
+                std::thread::spawn(move || {
+                    let result = numberpad_control::connect()
+                        .and_then(|connection| {
+                            numberpad_control::snapshot(&connection).and_then(|snapshot| {
+                                numberpad_control::set_enabled(
+                                    &connection, enabled, &snapshot.instance, snapshot.generation,
+                                )
+                            })
+                        })
+                        .map_err(|error| error.to_string());
+                    let _ = sender.send((next_id, Observation::NumberPadControl(result)));
+                });
+            })
+        };
+        let enable_request = request_numberpad.clone();
+        numberpad_enable.connect_clicked(move |_| enable_request(true));
+        let disable_request = request_numberpad.clone();
+        numberpad_disable.connect_clicked(move |_| disable_request(false));
+        let confirmation_enable = numberpad_enable.clone();
+        let confirmation_disable = numberpad_disable.clone();
+        let confirmation_pending = numberpad_pending.clone();
+        numberpad_confirmation.connect_toggled(move |check| {
+            let enabled = check.is_active() && !confirmation_pending.get();
+            confirmation_enable.set_sensitive(enabled);
+            confirmation_disable.set_sensitive(enabled);
+        });
         let receiving_tracker = tracker.clone();
         let receiving_service_tracker = service_tracker.clone();
+        let receiving_numberpad_action_id = numberpad_action_id.clone();
+        let receiving_numberpad_pending = numberpad_pending.clone();
+        let receiving_numberpad_status = numberpad_control_status.clone();
+        let receiving_numberpad_confirmation = numberpad_confirmation.clone();
+        let receiving_numberpad_enable = numberpad_enable.clone();
+        let receiving_numberpad_disable = numberpad_disable.clone();
         let receiving_pending = action_pending.clone();
         let window_weak = window.downgrade();
         let receiving_refresh = refresh.clone();
@@ -1134,6 +1206,25 @@ fn main() {
                 return glib::ControlFlow::Break;
             }
             while let Ok((id, observation)) = receiver.try_recv() {
+                if let Observation::NumberPadControl(result) = observation {
+                    if id != receiving_numberpad_action_id.get() {
+                        continue;
+                    }
+                    receiving_numberpad_pending.set(false);
+                    receiving_numberpad_confirmation.set_active(false);
+                    receiving_numberpad_enable.set_sensitive(false);
+                    receiving_numberpad_disable.set_sensitive(false);
+                    match result {
+                        Ok(result) => receiving_numberpad_status.set_text(&format!(
+                            "NumberPad request: {} — {} (generation {}).",
+                            result.outcome, result.reason, result.snapshot.generation,
+                        )),
+                        Err(error) => receiving_numberpad_status.set_text(&format!(
+                            "NumberPad request unavailable: {error}. No retry was attempted.",
+                        )),
+                    }
+                    continue;
+                }
                 let Some(surface) = observation.surface() else {
                     if let Observation::NumberPadService(result) = observation
                         && receiving_service_tracker.borrow_mut().receive(id)
@@ -1191,7 +1282,7 @@ fn main() {
                     Observation::Touchpads(result, summary) => {
                         touchpad.set_text(&format!("{}\n\n{summary}", touchpad_text(result)));
                     }
-                    Observation::NumberPadService(_) => {}
+                    Observation::NumberPadService(_) | Observation::NumberPadControl(_) => {}
                     Observation::Display(result, backlight, layout_summary, panel_summary) => {
                         loading_lower_outputs.set_text(&lower_output_summary(&result));
                         #[cfg(feature = "experimental-display-writes")]

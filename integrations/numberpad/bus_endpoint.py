@@ -16,6 +16,7 @@ SNAPSHOT_SIGNATURE = "ussbts"
 RESULT_SIGNATURE = "ss(" + SNAPSHOT_SIGNATURE + ")"
 ERROR_UNAVAILABLE = "io.github.duo_control.NumberPad.Error.Unavailable"
 ERROR_INVALID_ARGS = "io.github.duo_control.NumberPad.Error.InvalidArgs"
+ERROR_ACCESS_DENIED = "org.freedesktop.DBus.Error.AccessDenied"
 XML = f"""<node><interface name="{INTERFACE}">
   <method name="GetSnapshot"><arg type="({SNAPSHOT_SIGNATURE})" direction="out"/></method>
   <method name="SetEnabled">
@@ -30,13 +31,16 @@ XML = f"""<node><interface name="{INTERFACE}">
 class NumberPadBusAdapter:
     """Register one admitted endpoint without owning or starting its bus."""
 
-    def __init__(self, endpoint: NumberPadEndpoint, *, gio, glib):
+    def __init__(self, endpoint: NumberPadEndpoint, *, gio, glib, authorize_sender):
         if type(endpoint) is not NumberPadEndpoint:
             raise TypeError("exact admitted NumberPadEndpoint required")
         if not endpoint.admitted:
             raise SliceRefused("cannot expose an unadmitted NumberPad endpoint")
+        if not callable(authorize_sender):
+            raise TypeError("explicit peer authorization callback required")
         self._endpoint = endpoint
         self._gio, self._glib = gio, glib
+        self._authorize_sender = authorize_sender
 
     def register(self, connection):
         """Register the fixed object and return the caller-owned registration id."""
@@ -45,11 +49,14 @@ class NumberPadBusAdapter:
             OBJECT, node.interfaces[0], self._dispatch, None, None)
 
     def _dispatch(self, connection, sender, path, interface, method, parameters, invocation):
-        del connection, sender, path, interface
+        del connection, path, interface
         try:
+            if not self._authorize_sender(sender):
+                invocation.return_dbus_error(ERROR_ACCESS_DENIED, "peer is not authorized")
+                return
             if method == "GetSnapshot":
                 invocation.return_value(self._glib.Variant(
-                    "(" + SNAPSHOT_SIGNATURE + ")", (self._wire_snapshot(),)))
+                    "((" + SNAPSHOT_SIGNATURE + "))", (self._wire_snapshot(),)))
             elif method == "SetEnabled":
                 enabled, instance, generation = parameters.unpack()
                 self._endpoint.set_enabled(

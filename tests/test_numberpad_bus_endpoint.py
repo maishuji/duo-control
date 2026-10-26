@@ -57,7 +57,8 @@ class NumberPadBusAdapterTests(endpoint_fixtures.NumberPadEndpointTests):
     def test_schema_is_fixed_and_registration_is_caller_owned(self):
         bootstrap, _ = self.start()
         adapter = NumberPadBusAdapter(
-            bootstrap.endpoint, gio=FakeGio, glib=FakeGLib)
+            bootstrap.endpoint, gio=FakeGio, glib=FakeGLib,
+            authorize_sender=lambda sender: sender == "sender")
         connection = FakeConnection()
         self.assertEqual(adapter.register(connection), 17)
         path, _, callback = connection.registration
@@ -67,7 +68,7 @@ class NumberPadBusAdapterTests(endpoint_fixtures.NumberPadEndpointTests):
         self.assertIn("SetEnabled", XML)
         invocation = FakeInvocation()
         callback(connection, "sender", OBJECT, INTERFACE, "GetSnapshot", None, invocation)
-        self.assertEqual(invocation.reply.signature, "(" + SNAPSHOT_SIGNATURE + ")")
+        self.assertEqual(invocation.reply.signature, "((" + SNAPSHOT_SIGNATURE + "))")
         self.assertEqual(invocation.reply.value[0][0], 1)
         bootstrap.lifecycle.begin_retirement()
 
@@ -75,9 +76,25 @@ class NumberPadBusAdapterTests(endpoint_fixtures.NumberPadEndpointTests):
         bootstrap, _ = self.start()
         bootstrap.lifecycle.begin_retirement()
         with self.assertRaisesRegex(SliceRefused, "unadmitted|unavailable"):
-            NumberPadBusAdapter(bootstrap.endpoint, gio=FakeGio, glib=FakeGLib)
+            NumberPadBusAdapter(
+                bootstrap.endpoint, gio=FakeGio, glib=FakeGLib,
+                authorize_sender=lambda sender: True)
         self.assertEqual(SERVICE, "io.github.duo_control.NumberPad")
         self.assertEqual(ERROR_UNAVAILABLE.endswith("Unavailable"), True)
+
+    def test_unauthorized_sender_is_rejected_before_endpoint_dispatch(self):
+        bootstrap, _ = self.start()
+        adapter = NumberPadBusAdapter(
+            bootstrap.endpoint, gio=FakeGio, glib=FakeGLib,
+            authorize_sender=lambda sender: sender == "allowed")
+        connection = FakeConnection()
+        adapter.register(connection)
+        invocation = FakeInvocation()
+        connection.registration[2](
+            connection, "denied", OBJECT, INTERFACE, "GetSnapshot", None, invocation)
+        self.assertEqual(invocation.error[0], "org.freedesktop.DBus.Error.AccessDenied")
+        self.assertIsNone(invocation.reply)
+        bootstrap.lifecycle.begin_retirement()
 
 
 if __name__ == "__main__":

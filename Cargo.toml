@@ -8,6 +8,7 @@ rust-version = "1.89"
 default = []
 experimental-writes = []
 experimental-display-writes = []
+experimental-numberpad-writes = []
 experimental-screenpad-brightness = []
 packaged-helper-paths = []
 packaged-gui-read-only = ["gui", "packaged-helper-paths"]

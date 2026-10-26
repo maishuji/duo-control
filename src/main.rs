@@ -1,22 +1,22 @@
 use clap::{Parser, Subcommand};
 #[cfg(feature = "experimental-writes")]
+use duo_control::backlight::BrightnessError;
+#[cfg(feature = "experimental-writes")]
 use duo_control::backlight::asusd::AsusdBackend;
 #[cfg(feature = "experimental-writes")]
 use duo_control::backlight::service::{BacklightService, ServiceError, WriteOutcome};
 use duo_control::backlight::sysfs::{
-    inventory_keyboard_led_candidates, CandidateEvidence, LedReadError, TriggerReadError,
-    TriggerState, UsbInterfaceEvidence,
+    CandidateEvidence, LedReadError, TriggerReadError, TriggerState, UsbInterfaceEvidence,
+    inventory_keyboard_led_candidates,
 };
-#[cfg(feature = "experimental-writes")]
-use duo_control::backlight::BrightnessError;
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::{temporarily_disable_output, WatchdogWorkerArgs};
-use duo_control::display::{inventory_displays, DisplayOutput};
+use duo_control::display::watchdog::{WatchdogWorkerArgs, temporarily_disable_output};
+use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::{plan_display_disable, DisplayPlanError};
-use duo_control::input::{inventory_touchpads, HidIdentity};
+use duo_control::display::{DisplayPlanError, plan_display_disable};
+use duo_control::input::{HidIdentity, inventory_touchpads};
 use duo_control::numberpad_control;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -150,6 +150,7 @@ enum NumberpadCommand {
         json: bool,
     },
     /// Request activation through the already-running selected owner.
+    #[cfg(feature = "experimental-numberpad-writes")]
     Enable {
         /// Required acknowledgement for the experimental NumberPad writer.
         #[arg(long, required = true)]
@@ -159,6 +160,7 @@ enum NumberpadCommand {
         json: bool,
     },
     /// Request deactivation through the already-running selected owner.
+    #[cfg(feature = "experimental-numberpad-writes")]
     Disable {
         /// Required acknowledgement for the experimental NumberPad writer.
         #[arg(long, required = true)]
@@ -196,6 +198,7 @@ fn print_numberpad_status(json_output: bool) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "experimental-numberpad-writes")]
 fn run_numberpad_set_enabled(
     enabled: bool,
     experimental_write: bool,
@@ -703,6 +706,7 @@ fn main() -> ExitCode {
         Some(Commands::Numberpad {
             action: NumberpadCommand::Status { json },
         }) => print_numberpad_status(json),
+        #[cfg(feature = "experimental-numberpad-writes")]
         Some(Commands::Numberpad {
             action:
                 NumberpadCommand::Enable {
@@ -710,6 +714,7 @@ fn main() -> ExitCode {
                     json,
                 },
         }) => return run_numberpad_set_enabled(true, experimental_numberpad_write, json),
+        #[cfg(feature = "experimental-numberpad-writes")]
         Some(Commands::Numberpad {
             action:
                 NumberpadCommand::Disable {

@@ -237,7 +237,7 @@ cannot acquire a NumberPad writer through feature unification or injected cfg.
 **Checks:** private-bus peer/owner/restart tests; CLI regression tests; GTK fixture
 acceptance; default/feature build guards; client disconnect/timeout and late reply.
 
-**Implementation progress (2026-10-26, approximately 80% of this milestone):**
+**Implementation progress (2026-10-26, 100% of this milestone):**
 `NumberPadEndpoint` is admitted only after the selected bootstrap and is bound to
 the sole driver's lifecycle and dispatcher. `NumberPadBusAdapter` now exposes the
 fixed `GetSnapshot`/`SetEnabled` contract without owning or starting a bus, and
@@ -245,10 +245,17 @@ refuses unadmitted or retired owners. The Rust CLI has a typed no-auto-start
 D-Bus client, read-only `duo-control numberpad status`, and explicit
 `numberpad enable/disable --experimental-numberpad-write` actions that submit the
 observed instance/generation and return typed outcomes without automatic retry.
-Peer authorization, the real service name/activation policy, GUI confirmation and
-full-stack private-bus acceptance remain open. Python's 699-test suite, Rust
-library tests and CLI check pass; the complete Rust command is limited by the
-installed rustdoc check-cfg/toolchain mismatch in doctests.
+The GUI now offers a confirmation-gated enable/disable action, refreshes the
+instance/generation immediately before each request, rejects stale action replies,
+and displays busy/conflict/uncertain/unavailable outcomes without retrying. The
+bus adapter requires an explicit fail-closed peer authorization callback, fixed
+service/object/interface names, and never auto-starts the owner. The actual
+owner-bound adapter was exercised by a GI client on a disposable private bus for
+status, unchanged request, stale-instance conflict and no-auto-start behavior.
+Default CLI builds expose status only; write commands require the dedicated
+`experimental-numberpad-writes` feature plus the explicit flag. Python's 700-test
+suite, Rust library/GUI tests, CLI checks and private-bus smoke pass. Full Rust
+doctests remain limited only by the installed rustdoc check-cfg/toolchain mismatch.
 
 ## 6. Candidate assembly and packaging
 
