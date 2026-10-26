@@ -1,6 +1,7 @@
 """Complete selected-runtime candidate acceptance with synthetic resources."""
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import test_numberpad_bootstrap as bootstrap_fixtures
@@ -29,6 +30,31 @@ class IsolatedRuntimeCandidateTests(bootstrap_fixtures.SelectedRuntimeBootstrapT
         self.assertTrue(result.complete, result)
         self.assertFalse(candidate.ready)
         self.assertEqual(retired, [driver._uinput])
+
+    def test_candidate_executes_selected_gesture_path_without_legacy_writer(self):
+        (bootstrap, _driver, namespace, uinput, layout, monitor,
+         contacts, reader, _) = self.resources()
+        bootstrap_fixtures.fixtures.listener_dependencies(namespace)
+        candidate = IsolatedRuntimeCandidate(bootstrap)
+        candidate.start(
+            DriverConfiguration(), contact_provider=contacts,
+            layout_runtime=layout, observation_reader=reader,
+            lifetime_monitor=monitor, namespace=namespace,
+        )
+        events = [
+            bootstrap_fixtures.fixtures.event(3, 57, 101),
+            bootstrap_fixtures.fixtures.event(0, 0, 0),
+            bootstrap_fixtures.fixtures.event(1, 325, 1),
+            bootstrap_fixtures.fixtures.event(0, 0, 0),
+            bootstrap_fixtures.fixtures.event(3, 57, -1),
+            bootstrap_fixtures.fixtures.event(0, 0, 0),
+        ]
+        namespace["d_t"] = SimpleNamespace(events=lambda: iter(events))
+        with self.assertRaises(SliceRefused):
+            namespace["listen_touchpad_events"]()
+        self.assertTrue(candidate.ready)
+        self.assertEqual(uinput.batches, [((0, 0, 0),)])
+        self.assertTrue(candidate.shutdown(timeout=1).complete)
 
     def test_stream_loss_requires_complete_drain_before_snapshot_recovery(self):
         (bootstrap, _, _, _, layout, monitor,

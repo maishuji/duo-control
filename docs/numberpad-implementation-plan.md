@@ -137,7 +137,7 @@ geometry and the active X11 keymap to the selected `ControlledDriver` lifetime.
 Publication requires disabled, authoritative all-up state and an empty acknowledged
 owned-key ledger. The profile remains unpublished to an input writer, and icon/slide
 paths remain refused. No host axis ioctl, installed settings or upstream code
-execution was performed. Wayland keymap ownership remains a separate later backend.
+execution was performed. Wayland keymap ownership remains optional milestone 8, separate from the X11 core gate.
 
 **X11 keymap mapping progress (2026-10-25):** pinned source review confirms the
 Xlib lookup, keycode-minus-eight conversion and levels 0–3 modifier rules. A bounded
@@ -161,8 +161,7 @@ the provider's exact-display xmodmap calls establish authenticated live connecti
 the display string is not a cryptographic persistent server identity, and separate
 X11 requests remain non-atomic. Connection loss retires the monitor rather than
 falling back to stale evidence. No input writer is enabled and no keypresses are
-captured. Wayland remains a separate later backend requiring compositor-client keymap
-and keymap-event ownership.
+captured. Wayland is excluded from the core gate and tracked in optional milestone 8; it requires compositor-client keymap and keymap-event ownership.
 
 ## 4. Complete bootstrap, resynchronization and shutdown
 
@@ -303,8 +302,32 @@ forcing cancellation or tearing down resources after a timeout. Candidate tests
 cover nominal endpoint access, terminal bootstrap failure, retirement and restart
 refusal. Stream-loss recovery now requires an owner-confirmed complete drain
 before consuming a coherent snapshot, and hotplug retirement stops endpoint
-admission before shutdown. The full Python suite now passes 708 tests. Full
-selected-source interaction and separate target/hardware acceptance remain open.
+admission before shutdown. The full Python suite now passes 709 tests. The selected gesture path is exercised
+inside the candidate and refuses numeric emission while the acknowledged runtime
+is disabled, emitting no key event. The core software candidate gate is complete;
+separate target/hardware acceptance remains open.
+
+## 8. Optional Wayland backend
+
+Wayland is intentionally excluded from the core NumberPad milestones and grouped
+here as an optional backend. It must be implemented only for a compositor session
+that the owner explicitly provides.
+
+**Implement and verify**
+
+1. Bind one compositor client to the selected Wayland seat and receive only its
+   keymap and input events; never inspect a global recorder or another client.
+2. Use compositor-delivered keymap generations and identity-bound touchpad/layout
+   evidence; refuse stale generation publication while contacts or owned keys are
+   unresolved.
+3. Reuse the core endpoint, lifecycle, contact recovery and no-auto-start policy;
+   do not create a Wayland-specific writer or bypass the selected owner.
+4. Validate in a disposable Wayland session with a fake compositor/input source,
+   then separately record target observations. X11 evidence cannot close this gate.
+
+**Gate:** compositor ownership, keymap event handling, input lifetime, recovery and
+shutdown all pass in an isolated session. No Wayland support is inferred from the
+X11 candidate or from native library discoverability.
 
 ## Current checkpoint
 
