@@ -6,6 +6,7 @@ from unittest import mock
 import test_numberpad_bootstrap as bootstrap_fixtures
 
 from integrations.numberpad.configuration import DriverConfiguration
+from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.isolated_candidate import IsolatedRuntimeCandidate
 
 
@@ -28,6 +29,45 @@ class IsolatedRuntimeCandidateTests(bootstrap_fixtures.SelectedRuntimeBootstrapT
         self.assertTrue(result.complete, result)
         self.assertFalse(candidate.ready)
         self.assertEqual(retired, [driver._uinput])
+
+    def test_stream_loss_requires_complete_drain_before_snapshot_recovery(self):
+        (bootstrap, _, _, _, layout, monitor,
+         contacts, reader, _) = self.resources()
+        candidate = IsolatedRuntimeCandidate(bootstrap)
+        candidate.start(
+            DriverConfiguration(), contact_provider=contacts,
+            layout_runtime=layout, observation_reader=reader,
+            lifetime_monitor=monitor, namespace={},
+        )
+        provider_calls = []
+
+        def provider(*, timeout):
+            provider_calls.append(timeout)
+            return contacts(timeout=timeout)
+
+        with self.assertRaisesRegex(SliceRefused, "completely drained"):
+            candidate.recover_after_stream_loss(lambda *, timeout: False, provider)
+        self.assertEqual(provider_calls, [])
+        snapshot = candidate.recover_after_stream_loss(
+            lambda *, timeout: True, provider)
+        self.assertEqual(snapshot.tracking_ids, (-1, -1))
+        self.assertEqual(len(provider_calls), 1)
+        self.assertTrue(candidate.shutdown(timeout=1).complete)
+
+    def test_hotplug_retirement_stops_endpoint_admission_before_shutdown(self):
+        (bootstrap, _, _, _, layout, monitor,
+         contacts, reader, _) = self.resources()
+        candidate = IsolatedRuntimeCandidate(bootstrap)
+        candidate.start(
+            DriverConfiguration(), contact_provider=contacts,
+            layout_runtime=layout, observation_reader=reader,
+            lifetime_monitor=monitor, namespace={},
+        )
+        self.assertTrue(candidate.retire_from_hotplug())
+        self.assertFalse(candidate.ready)
+        with self.assertRaisesRegex(SliceRefused, "unavailable"):
+            candidate.endpoint.snapshot()
+        self.assertTrue(candidate.shutdown(timeout=1).complete)
 
     def test_candidate_failure_is_terminal_and_cannot_restart(self):
         (bootstrap, driver, _, _, layout, monitor,

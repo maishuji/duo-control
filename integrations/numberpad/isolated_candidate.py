@@ -70,6 +70,17 @@ class IsolatedRuntimeCandidate:
         )
         return self._producer
 
+    def recover_after_stream_loss(self, drain, provider, *, timeout=1.0):
+        """Resynchronize only after the owner confirms a complete stream drain."""
+        if not self.ready:
+            raise SliceRefused("isolated candidate is not ready for stream recovery")
+        return self._bootstrap._driver.recover_contacts_after_stream_loss(
+            drain, provider, timeout=timeout)
+
+    def retire_from_hotplug(self):
+        """Apply the same nonblocking retirement signal used by the lifetime monitor."""
+        return self._bootstrap.lifecycle.begin_retirement()
+
     def shutdown(self, *, timeout=1.0):
         """Stop admission and advance bounded shutdown without unsafe teardown."""
         if self._producer is None:
