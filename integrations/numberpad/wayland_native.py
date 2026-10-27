@@ -359,6 +359,9 @@ class NativeWaylandRegistry:
         required = (
             "wl_display_connect", "wl_display_disconnect", "wl_display_roundtrip",
             "wl_proxy_add_listener", "wl_proxy_marshal_flags",
+            "wl_display_prepare_read", "wl_display_read_events",
+            "wl_display_cancel_read", "wl_display_dispatch_pending",
+            "wl_display_flush",
         )
         if any(not hasattr(self._library, name) for name in required):
             raise WaylandNativeError("libwayland-client lacks the required registry API")
@@ -379,6 +382,16 @@ class NativeWaylandRegistry:
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
         ]
         self._library.wl_proxy_add_listener.restype = ctypes.c_int
+        self._library.wl_display_prepare_read.argtypes = [ctypes.c_void_p]
+        self._library.wl_display_prepare_read.restype = ctypes.c_int
+        self._library.wl_display_read_events.argtypes = [ctypes.c_void_p]
+        self._library.wl_display_read_events.restype = ctypes.c_int
+        self._library.wl_display_cancel_read.argtypes = [ctypes.c_void_p]
+        self._library.wl_display_cancel_read.restype = None
+        self._library.wl_display_dispatch_pending.argtypes = [ctypes.c_void_p]
+        self._library.wl_display_dispatch_pending.restype = ctypes.c_int
+        self._library.wl_display_flush.argtypes = [ctypes.c_void_p]
+        self._library.wl_display_flush.restype = ctypes.c_int
 
     @staticmethod
     def _callbacks(globals_seen, callback_errors):
