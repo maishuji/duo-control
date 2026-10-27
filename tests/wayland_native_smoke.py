@@ -7,6 +7,7 @@ disconnects. It never creates a surface, reads key events, or sends input.
 """
 
 from integrations.numberpad.wayland_native import NativeWaylandRegistry
+from integrations.numberpad.wayland_xkb import NativeXkbValidator
 
 
 if __name__ == "__main__":
@@ -18,5 +19,7 @@ if __name__ == "__main__":
     print(f"SEATS: {len(globals_snapshot.interfaces('wl_seat'))}")
     print(f"KEYMAP_FORMAT: {keymap.format}")
     print(f"KEYMAP_BYTES: {len(keymap.keymap)}")
+    evidence = NativeXkbValidator().validate(keymap.keymap, format=keymap.format)
     print(f"KEYMAP_SHA256: {keymap.sha256}")
-    print("PASS: registry and selected-seat keymap only; no key events or surfaces")
+    print(f"XKB_NAMED_KEYS: {evidence.named_keycodes}")
+    print("PASS: registry, selected-seat keymap and in-memory XKB parse only; no key events or surfaces")
