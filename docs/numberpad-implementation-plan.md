@@ -394,13 +394,19 @@ connection failure. The manager already has `XDG_SESSION_TYPE=wayland` and
 instance drop-in overrides `DISPLAY`. The current `04F3:31F7` touchpad has moved
 to `event3` (KWin `tapToClick=false`); `event8` now belongs to a distinct
 `04F3:2A5A` device. Event numbers must not be reused from X11-era evidence.
-The pinned driver has KWin tap-to-click code but lacks the owner-bound readback
-and preference-restoration guarantees required here. Before any host change,
-follow the [Wayland service investigation and recovery plan](numberpad-wayland-service-recovery.md):
+An isolated `KWinTappingAdapter` now checks KWin's selected `sysName`, name,
+vendor/product, touchpad and enabled properties against a live Linux
+`DeviceIdentity`; it makes a single property-set request and leaves strict
+Boolean readback to the serialized Mode 3 owner. Fake tests pass and a
+read-only active-session property smoke matches the current touchpad. The
+adapter is not yet wired into `ControlledDriver`, and no live KWin write was
+attempted. The pinned driver itself still has fallback tapping behavior and
+lacks the owner-bound guarantees required here. Before any host change, follow
+the [Wayland service investigation and recovery plan](numberpad-wayland-service-recovery.md):
 preserve the exact unit/drop-in and recovery path, confirm one writer and
-review Wayland tapping/configuration semantics. A bounded sole-owner
-restart/acceptance trial must be a separate explicitly authorized operation.
-No exclusive grab or global recorder is an acceptable workaround.
+review Wayland startup/tapping semantics. A bounded sole-owner restart/trial
+requires separate authorization. No exclusive grab or global recorder is an
+acceptable workaround.
 
 ## Current checkpoint
 

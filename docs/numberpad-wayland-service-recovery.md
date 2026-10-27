@@ -44,14 +44,17 @@ been established.
   sole driver requires a new global compositor contact protocol.
 - In mode 3 the original driver calls KWin `tapToClick` through `qdbus`, then
   also attempts XInput and synclient fallbacks. Its setter does not prove KWin
-  readback or restore an externally changed preference atomically. Synthetic
-  `Mode3DriverAdapter` tests do verify the intended order: tapping OFF and a
-  strict Boolean readback before enable transport; tapping ON and readback only
-  after disable transport succeeds; setter/readback/transport failures refuse
-  later steps without retry or speculative restoration. These tests inject
-  callbacks and **do not call KWin**. A unit environment repair alone does
-  **not** establish the requested policy on the real compositor. Do not equate
-  legacy behavior or fake-backed tests with verified KWin integration.
+  readback or restore an externally changed preference atomically. The isolated
+  `KWinTappingAdapter` prototype binds a selected `DeviceIdentity` to KWin's
+  `sysName`, name, vendor/product, touchpad and enabled properties; it makes one
+  GDBus Set call and requires the owning Mode 3 adapter to perform a separate
+  strict Boolean readback. Fake tests verify malformed/mismatched evidence and
+  no retry. A live read-only adapter smoke matched the current touchpad and
+  observed tapping OFF; **no live Set was called**, and the adapter is not wired
+  into `ControlledDriver` or the installed driver. Existing synthetic
+  `Mode3DriverAdapter` tests verify OFF/readback before enable transport and
+  ON/readback only after successful disable transport. Neither fake tests nor a
+  read-only property query establish production transition behavior.
 
 ## Ordered action plan
 
@@ -76,18 +79,16 @@ been established.
    `systemctl --user set-environment` globally. The rollback commands and
    drop-in contents are intentionally not prescribed until the installed unit
    and driver's Wayland startup contract have been reviewed together.
-3. **Validate off-host first.** Run the fake-backed hybrid/controller and
-   `Mode3DriverAdapter` tests. Prove retry of a changed keymap after a busy
-   contact/non-quiescent refusal, complete-drain session-loss refusal/recovery,
-   tapping OFF + Boolean readback before activation, and tapping ON + readback
-   only after successful disable. Exercise the proposed per-instance Wayland
-   environment and, if a KWin command/readback adapter is proposed, test that
-   adapter with fakes for failed readback, no NumLock synthesis, source pin and
-   lifecycle failures. There is currently no concrete KWin adapter in this
-   candidate: implementing or claiming its production behavior requires a
-   separate driver integration and must retain a strict KWin readback before
-   enabling/disabling transport. Do not start installed source with access to
-   real I²C or input to test environment parsing.
+3. **Validate off-host first.** Run the fake-backed hybrid/controller,
+   `Mode3DriverAdapter` and `KWinTappingAdapter` tests. They cover keymap retry
+   after busy contact/non-quiescence, complete-drain session-loss recovery,
+   selected identity matching, strict GVariant parsing, one acknowledged
+   property Set, separate Boolean readback, OFF before activation and ON only
+   after successful disable. A read-only current-session adapter smoke passed;
+   no Set was attempted. The adapter is not wired into the selected driver yet.
+   Integrate it only through the sole owner and its shared mutation lock; preserve
+   strict KWin readback and refusal on every error. Do not start installed
+   source with access to real I²C or input to test environment parsing.
 4. **Bounded target trial — separate authorization required.** Only when the
    owner has agreed to a service/physical touchpad trial, apply a narrowly
    scoped **user instance** environment override with a verified rollback,
