@@ -371,12 +371,14 @@ an XKB format-1 keymap of 66,278 bytes, then disconnected. No surface, pointer,
 key-event consumer or global recorder is used. The captured blob is parsed in
 memory with `libxkbcommon`; the active session resolved named keys `AE01`,
 `AE02`, `KP1`, `KP2` and `KP5`.
-`WaylandHybridRuntime` now composes the selected keymap monitor with the
+`WaylandHybridRuntime` composes the selected keymap monitor with the
 identity-bound Linux type-B contact provider. It requires authoritative all-up
 contacts and an injected owner quiescence gate before publishing a new coherent
-snapshot; session-loss recovery requires a complete drain and a fresh selected
-monitor. Input/contact integration and recovery are now covered in fake-backed
-runtime tests. An explicit active-session smoke combines the real compositor
+snapshot. A received keymap generation remains staged across a busy-contact or
+non-quiescent refresh refusal and is retried on subsequent refreshes rather than
+being silently consumed. Session-loss recovery requires a complete drain and a
+fresh selected monitor. Input/contact integration and recovery are covered in
+fake-backed runtime tests. An explicit active-session smoke combines the real compositor
 keymap/XKB evidence with private contacts and confirms epoch `1 -> 2` after
 owner-confirmed recovery. Full real contact/session acceptance remains open. A
 normal Wayland GUI cannot observe global touchpad contacts through its own

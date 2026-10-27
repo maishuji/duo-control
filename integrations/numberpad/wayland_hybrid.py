@@ -45,6 +45,7 @@ class WaylandHybridRuntime:
         self._retired = False
         self._epoch = 0
         self._current: WaylandHybridSnapshot | None = None
+        self._pending_keymap: WaylandKeymapSnapshot | None = None
         self._retirement_reason: str | None = None
 
     @property
@@ -91,17 +92,25 @@ class WaylandHybridRuntime:
                 raise SliceRefused("Wayland hybrid runtime is unavailable")
         try:
             keymap = self._monitor.next_snapshot(timeout=timeout)
+            if keymap is not None:
+                with self._lock:
+                    if self._retired:
+                        raise SliceRefused("Wayland hybrid runtime retired during keymap change")
+                    self._pending_keymap = keymap
+            with self._lock:
+                keymap = self._pending_keymap
             if keymap is None:
                 return None
             contacts = self._read_contacts(timeout)
+            self._require_all_up(contacts)
             if not self._quiescence_gate():
                 raise SliceRefused("Wayland layout publication requires a quiescent owner")
-            self._require_all_up(contacts)
             with self._lock:
                 if self._retired or self._current is None:
                     raise SliceRefused("Wayland hybrid runtime retired during refresh")
                 self._epoch += 1
                 self._current = WaylandHybridSnapshot(self._epoch, keymap, contacts)
+                self._pending_keymap = None
                 return self._current
         except WaylandKeymapError:
             self._retire("Wayland keymap evidence failed")
@@ -132,6 +141,7 @@ class WaylandHybridRuntime:
                 raise SliceRefused("Wayland recovery crossed a non-quiescent owner")
             with self._lock:
                 self._monitor = monitor
+                self._pending_keymap = None
                 self._epoch += 1
                 self._current = WaylandHybridSnapshot(self._epoch, keymap, contacts)
                 self._retired = False
@@ -163,5 +173,6 @@ class WaylandHybridRuntime:
             if self._retired:
                 return
             self._retired = True
+            self._pending_keymap = None
             self._retirement_reason = reason
         self._monitor.close(reason)

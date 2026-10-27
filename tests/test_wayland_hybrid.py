@@ -64,6 +64,22 @@ class WaylandHybridRuntimeTests(unittest.TestCase):
         self.assertEqual((refreshed.epoch, refreshed.keymap.generation), (2, 2))
         self.assertEqual(refreshed.contacts.tracking_ids, (-1, -1))
 
+    def test_keymap_change_waits_for_all_up_then_publishes_persistently(self):
+        provider_values = iter([contacts(), contacts((42, -1)), contacts()])
+        runtime = WaylandHybridRuntime(
+            monitor([keymap(), keymap(2)]),
+            contact_provider=lambda **_: next(provider_values),
+            quiescence_gate=lambda: True,
+        )
+        original = runtime.start()
+        with self.assertRaisesRegex(SliceRefused, "all-up"):
+            runtime.refresh()
+        self.assertIs(runtime.current, original)
+
+        published = runtime.refresh()
+        self.assertEqual((published.epoch, published.keymap.generation), (2, 2))
+        self.assertEqual(published.contacts.tracking_ids, (-1, -1))
+
     def test_active_contacts_or_non_quiescent_owner_refuse_without_publish(self):
         provider_values = iter([contacts(), contacts((42, -1))])
         runtime = WaylandHybridRuntime(
@@ -76,8 +92,8 @@ class WaylandHybridRuntimeTests(unittest.TestCase):
             runtime.refresh()
         self.assertEqual(runtime.current, original)
 
-        provider_values = iter([contacts(), contacts()])
-        gate = iter([True, False])
+        provider_values = iter([contacts(), contacts(), contacts()])
+        gate = iter([True, False, True])
         runtime = WaylandHybridRuntime(
             monitor([keymap(), keymap(2)]),
             contact_provider=lambda **_: next(provider_values),
@@ -87,6 +103,8 @@ class WaylandHybridRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(SliceRefused, "quiescent"):
             runtime.refresh()
         self.assertEqual(runtime.current.epoch, 1)
+        resumed = runtime.refresh()
+        self.assertEqual((resumed.epoch, resumed.keymap.generation), (2, 2))
 
     def test_session_recovery_requires_complete_drain_and_fresh_monitor(self):
         provider_calls = []
