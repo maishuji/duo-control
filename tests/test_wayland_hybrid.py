@@ -36,6 +36,7 @@ class Source:
     def __init__(self, snapshots):
         self.snapshots = list(snapshots)
         self.closed = 0
+        self.on_close = None
 
     def start(self, *, timeout):
         return self.snapshots.pop(0)
@@ -45,6 +46,8 @@ class Source:
 
     def close(self):
         self.closed += 1
+        if self.on_close is not None:
+            self.on_close()
 
 
 def monitor(snapshots):
@@ -105,6 +108,24 @@ class WaylandHybridRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.current.epoch, 1)
         resumed = runtime.refresh()
         self.assertEqual((resumed.epoch, resumed.keymap.generation), (2, 2))
+
+    def test_session_loss_retires_runtime_before_closing_compositor_source(self):
+        source = Source([keymap()])
+        selected_monitor = WaylandKeymapMonitor(BINDING, source=source)
+        runtime = WaylandHybridRuntime(
+            selected_monitor, contact_provider=lambda **_: contacts(),
+            quiescence_gate=lambda: True,
+        )
+        runtime.start()
+        retirement_at_close = []
+        source.on_close = lambda: retirement_at_close.append(runtime.retired)
+
+        runtime.session_lost("compositor disconnected")
+
+        self.assertEqual(retirement_at_close, [True])
+        self.assertTrue(runtime.retired)
+        with self.assertRaisesRegex(SliceRefused, "unavailable"):
+            _ = runtime.current
 
     def test_session_recovery_requires_complete_drain_and_fresh_monitor(self):
         provider_calls = []

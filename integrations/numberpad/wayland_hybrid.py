@@ -117,8 +117,7 @@ class WaylandHybridRuntime:
             raise
 
     def session_lost(self, reason: str = "Wayland session lost") -> None:
-        """Stop publication admission before the compositor source is closed."""
-        self._monitor.session_lost(reason)
+        """Retire publication admission before closing the compositor source."""
         self._retire(reason)
 
     def recover_after_session_loss(self, drain, *, timeout: float = 1.0):
