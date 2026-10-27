@@ -25,9 +25,11 @@ been established.
   `~/.config/systemd/user/asus_numberpad_driver@maishuji.service.d/90-display-session.conf`
   overrides `DISPLAY=:0`. Those per-unit settings take precedence over the
   manager's Wayland variables; merely logging into Wayland cannot fix the unit.
-- This is still a GX650RX according to DMI. Sysfs now shows the
-  `04F3:31F7` touchpad at **event3** and its keyboard at **event4**. `event8`
-  is a different `04F3:2A5A` device. Event numbers are ephemeral: these
+- This is still a GX650RX according to DMI. A fresh read-only sysfs scan again
+  shows the `04F3:31F7` touchpad at **event3**, its Mouse interface at event2
+  and its keyboard at event4. `event8` is `04F3:2A5A`; that device also has
+  additional event interfaces. A new KWin read again resolves event3 to the
+  expected touchpad and reports tapping off. Event numbers are ephemeral: these
   observations **must not** become a persistent selection or a claim that the
   old event8 identity still applies.
 - KWin's read-only D-Bus metadata for event3 reports name
@@ -42,11 +44,14 @@ been established.
   sole driver requires a new global compositor contact protocol.
 - In mode 3 the original driver calls KWin `tapToClick` through `qdbus`, then
   also attempts XInput and synclient fallbacks. Its setter does not prove KWin
-  readback or restore an externally changed preference atomically. A unit
-  environment repair alone does **not** establish the requested policy of
-  disabling tapping before activation and restoring it only after successful
-  deactivation. Do not equate legacy behavior with the reviewed owner-bound
-  integration.
+  readback or restore an externally changed preference atomically. Synthetic
+  `Mode3DriverAdapter` tests do verify the intended order: tapping OFF and a
+  strict Boolean readback before enable transport; tapping ON and readback only
+  after disable transport succeeds; setter/readback/transport failures refuse
+  later steps without retry or speculative restoration. These tests inject
+  callbacks and **do not call KWin**. A unit environment repair alone does
+  **not** establish the requested policy on the real compositor. Do not equate
+  legacy behavior or fake-backed tests with verified KWin integration.
 
 ## Ordered action plan
 
@@ -55,20 +60,34 @@ been established.
    KWin `sysName` and tap property. Inspect current service process and any
    other NumberPad/uinput writer. Stop on ambiguous ownership, device drift or
    unsupported KWin API. Do not open the event stream from a second process.
-2. **Prepare a reversible single-owner change.** Record the exact system unit,
-   instance drop-ins, user-manager environment, prior service result and KWin
-   touchpad/tapping state. Preserve byte-for-byte copies of any files to be
-   edited, their permissions and hashes in a private location. Review the
+2. **Prepare a reversible single-owner change.** Record the effective system
+   unit and every instance drop-in (including exact contents, ownership, mode
+   and SHA-256), user-manager environment, prior service result, selected device
+   identity, KWin touchpad identity and tapping value. Keep byte-for-byte copies
+   in a private backup directory outside the unit/drop-in tree; record backup
+   hashes and permissions. Propose only a new, narrowly scoped per-instance
+   drop-in; never edit the vendor unit or the existing drop-in in place. The
+   rollback must remove only the trial-owned drop-in, reload the user manager,
+   verify the effective unit matches the captured baseline, and confirm the
+   trial process/input owner is gone. Preserve the original tap setting only
+   through a confirmed owner/readback contract. Review the
    [non-restoring rollback manifest](../packaging/rollback_manifest.py) and
-   define a tested independent rollback route before changing the unit. Do not
-   overwrite the vendor unit or use `systemctl --user set-environment` globally.
-3. **Validate off-host first.** In a disposable runtime, prove the proposed
-   per-instance Wayland environment (`XDG_SESSION_TYPE=wayland`, explicit
-   `WAYLAND_DISPLAY`, valid user bus/runtime directory) is selected rather than
-   X11. Exercise KWin property reads/acknowledgment, no NumLock synthesis,
-   tap-to-click ordering, source pin, keymap change and lifecycle failure paths
-   against fakes. Do not start the installed source with access to real I²C or
-   input just to test environment parsing.
+   define an independent recovery route before any change. Do not use
+   `systemctl --user set-environment` globally. The rollback commands and
+   drop-in contents are intentionally not prescribed until the installed unit
+   and driver's Wayland startup contract have been reviewed together.
+3. **Validate off-host first.** Run the fake-backed hybrid/controller and
+   `Mode3DriverAdapter` tests. Prove retry of a changed keymap after a busy
+   contact/non-quiescent refusal, complete-drain session-loss refusal/recovery,
+   tapping OFF + Boolean readback before activation, and tapping ON + readback
+   only after successful disable. Exercise the proposed per-instance Wayland
+   environment and, if a KWin command/readback adapter is proposed, test that
+   adapter with fakes for failed readback, no NumLock synthesis, source pin and
+   lifecycle failures. There is currently no concrete KWin adapter in this
+   candidate: implementing or claiming its production behavior requires a
+   separate driver integration and must retain a strict KWin readback before
+   enabling/disabling transport. Do not start installed source with access to
+   real I²C or input to test environment parsing.
 4. **Bounded target trial — separate authorization required.** Only when the
    owner has agreed to a service/physical touchpad trial, apply a narrowly
    scoped **user instance** environment override with a verified rollback,
@@ -79,10 +98,13 @@ been established.
    parallel with the candidate or restart it repeatedly to test a toggle.
 5. **Restore and accept separately.** Stop the trial owner, confirm its input
    resource and possible keys are retired, restore the exact prior unit/drop-in
-   state and tap preference only under a confirmed ownership/readback contract,
-   then verify service and touchpad behavior. If cleanup or key release is
-   uncertain, keep the old resource retained and use the independent recovery
-   route rather than retrying activation. The final Wayland gate also needs
+   files and permissions, then verify the effective configuration and absence of
+   a trial writer. Return the service to its recorded pre-trial state; because
+   the observed baseline is failed, do not automatically restart it during
+   rollback. Restore a prior tap preference only under a confirmed
+   ownership/readback contract. If cleanup or key release is uncertain, keep
+   the old resource retained and use the independent recovery route rather than
+   retrying activation. The final Wayland gate also needs
    real keymap-change, contact, session-loss and recovery evidence on the
    selected lifetime; the current smoke uses private fake contacts.
 
