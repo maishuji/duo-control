@@ -359,7 +359,7 @@ that the owner explicitly provides.
 shutdown all pass in an isolated session. No Wayland support is inferred from the
 X11 candidate or from native library discoverability.
 
-**Implementation progress (2026-10-27, approximately 60%):**
+**Implementation progress (2026-10-27, approximately 80%):**
 `WaylandKeymapMonitor` defines a fake-backed compositor boundary. It binds
 immutable keymap snapshots to one selected client, seat and runtime lifetime,
 requires monotonic generations, and retires permanently on malformed evidence,
@@ -371,8 +371,13 @@ an XKB format-1 keymap of 66,278 bytes, then disconnected. No surface, pointer,
 key-event consumer or global recorder is used. Keymap parsing into layout
 symbols, The captured blob is also parsed in memory with `libxkbcommon`; the active
 session resolved reviewed named keys `AE01`, `AE02`, `KP1`, `KP2` and `KP5`.
-Input/contact integration, recovery under live session loss and full
-isolated Wayland-session acceptance remain open. A normal Wayland client cannot
+`WaylandHybridRuntime` now composes the selected keymap monitor with the
+identity-bound Linux type-B contact provider. It requires authoritative all-up
+contacts and an injected owner quiescence gate before publishing a new coherent
+snapshot; session-loss recovery requires a complete drain and a fresh selected
+monitor. Input/contact integration and recovery are now covered in fake-backed
+runtime tests. Full isolated Wayland-session acceptance remains open. A normal
+Wayland client cannot
 observe global touchpad contacts: pointer/touch events are delivered only for
 that client’s own compositor surface and focus context. Implementing a global
 NumberPad contact reader would therefore require a compositor-specific protocol
