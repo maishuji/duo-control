@@ -387,11 +387,18 @@ and KWin tap-to-click paths. The actual target blocker observed on 2026-10-27 is
 that `asus_numberpad_driver@maishuji.service` is failed: its unit forces
 `XDG_SESSION_TYPE=x11` and its local drop-in sets `DISPLAY=:0` in an active KDE
 Wayland session (`WAYLAND_DISPLAY=wayland-0`). The journal reports an X11
-connection failure. Before any host change, preserve the exact unit/drop-in
-and recovery path, confirm one writer and review Wayland tapping/configuration
-semantics. A bounded sole-owner restart/acceptance trial must be a separate
-explicitly authorized operation. No exclusive grab or global recorder is an
-acceptable workaround.
+connection failure. The manager already has `XDG_SESSION_TYPE=wayland` and
+`WAYLAND_DISPLAY=wayland-0`, but the unit overrides the session type and the
+instance drop-in overrides `DISPLAY`. The current `04F3:31F7` touchpad has moved
+to `event3` (KWin `tapToClick=false`); `event8` now belongs to a distinct
+`04F3:2A5A` device. Event numbers must not be reused from X11-era evidence.
+The pinned driver has KWin tap-to-click code but lacks the owner-bound readback
+and preference-restoration guarantees required here. Before any host change,
+follow the [Wayland service investigation and recovery plan](numberpad-wayland-service-recovery.md):
+preserve the exact unit/drop-in and recovery path, confirm one writer and
+review Wayland tapping/configuration semantics. A bounded sole-owner
+restart/acceptance trial must be a separate explicitly authorized operation.
+No exclusive grab or global recorder is an acceptable workaround.
 
 ## Current checkpoint
 
