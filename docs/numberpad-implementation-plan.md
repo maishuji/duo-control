@@ -359,13 +359,18 @@ that the owner explicitly provides.
 shutdown all pass in an isolated session. No Wayland support is inferred from the
 X11 candidate or from native library discoverability.
 
-**Implementation progress (2026-10-26, approximately 25%):**
-`WaylandKeymapMonitor` now defines a fake-backed compositor boundary. It binds
+**Implementation progress (2026-10-27, approximately 50%):**
+`WaylandKeymapMonitor` defines a fake-backed compositor boundary. It binds
 immutable keymap snapshots to one selected client, seat and runtime lifetime,
-requires monotonic compositor generations, and retires permanently on malformed
-evidence, cross-seat data, startup failure or session loss. It performs no
-libwayland import, compositor connection, global input read or key synthesis.
-Native compositor integration and real-session validation remain open.
+requires monotonic generations, and retires permanently on malformed evidence,
+cross-seat data, startup failure or session loss. `NativeWaylandRegistry` now
+uses only the public `libwayland-client` registry/marshal ABI to enumerate the
+active compositor and bind the single advertised seat long enough to receive
+its initial XKB keymap blob. The native smoke captured 48 globals, one seat and
+an XKB format-1 keymap of 66,278 bytes, then disconnected. No surface, pointer,
+key-event consumer or global recorder is used. Keymap parsing into layout
+symbols, input/contact integration, recovery under live session loss and full
+isolated Wayland-session acceptance remain open.
 
 ## Current checkpoint
 
