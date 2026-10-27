@@ -359,7 +359,7 @@ that the owner explicitly provides.
 shutdown all pass in an isolated session. No Wayland support is inferred from the
 X11 candidate or from native library discoverability.
 
-**Implementation progress (2026-10-27, approximately 80%):**
+**Implementation progress (2026-10-27, approximately 85%):**
 `WaylandKeymapMonitor` defines a fake-backed compositor boundary. It binds
 immutable keymap snapshots to one selected client, seat and runtime lifetime,
 requires monotonic generations, and retires permanently on malformed evidence,
@@ -376,7 +376,10 @@ identity-bound Linux type-B contact provider. It requires authoritative all-up
 contacts and an injected owner quiescence gate before publishing a new coherent
 snapshot; session-loss recovery requires a complete drain and a fresh selected
 monitor. Input/contact integration and recovery are now covered in fake-backed
-runtime tests. Full isolated Wayland-session acceptance remains open. A normal
+runtime tests. An explicit active-session smoke combines the real compositor
+keymap/XKB evidence with private contacts and confirms epoch `1 -> 2` after
+owner-confirmed recovery. Full real contact/session acceptance remains open. A
+normal
 Wayland client cannot
 observe global touchpad contacts: pointer/touch events are delivered only for
 that client’s own compositor surface and focus context. Implementing a global
