@@ -7,18 +7,84 @@ identity/protocol discovery boundary, not a Wayland input implementation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import ctypes
-import hashlib
-import os
-import select
 import ctypes.util
+from collections.abc import Callable
+from dataclasses import dataclass
+import hashlib
+import math
+import os
 import re
+import select
 import time
 
 
 class WaylandNativeError(RuntimeError):
     """Raised when the bounded native Wayland registry probe cannot run safely."""
+
+
+class WaylandDisplayEventPump:
+    """Dispatch one bounded batch of prepared events on a selected display."""
+
+    def __init__(self, library, *,
+                 select_fn: Callable[..., tuple[list[int], list[int], list[int]]] = select.select,
+                 clock: Callable[[], float] = time.monotonic):
+        required = (
+            "wl_display_prepare_read", "wl_display_read_events",
+            "wl_display_cancel_read", "wl_display_dispatch_pending",
+            "wl_display_flush",
+        )
+        if any(not callable(getattr(library, name, None)) for name in required):
+            raise TypeError("Wayland display event API required")
+        if not callable(select_fn) or not callable(clock):
+            raise TypeError("select and monotonic clock callbacks required")
+        self._library = library
+        self._select = select_fn
+        self._clock = clock
+
+    def wait_for_events(self, display, fd: int, *, timeout: float) -> bool:
+        """Wait for and dispatch events; return false only on bounded timeout."""
+        if (type(timeout) not in (int, float) or not math.isfinite(timeout)
+                or not 0 < timeout <= 2.0):
+            raise ValueError("bounded positive Wayland display timeout required")
+        if type(fd) is not int or fd < 0:
+            raise ValueError("valid Wayland display file descriptor required")
+        deadline = self._clock() + timeout
+        while True:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return False
+            if self._library.wl_display_prepare_read(display) != 0:
+                if self._library.wl_display_dispatch_pending(display) < 0:
+                    raise WaylandNativeError("Wayland pending event dispatch failed")
+                continue
+            prepared = True
+            try:
+                if self._library.wl_display_flush(display) < 0:
+                    raise WaylandNativeError("Wayland display flush failed")
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    return False
+                try:
+                    readable, _writable, exceptional = self._select(
+                        [fd], [], [fd], remaining,
+                    )
+                except InterruptedError:
+                    continue
+                if exceptional:
+                    raise WaylandNativeError("Wayland display descriptor failed")
+                if not readable:
+                    return False
+                read_result = self._library.wl_display_read_events(display)
+                prepared = False
+                if read_result < 0:
+                    raise WaylandNativeError("Wayland display event read failed")
+                if self._library.wl_display_dispatch_pending(display) < 0:
+                    raise WaylandNativeError("Wayland pending event dispatch failed")
+                return True
+            finally:
+                if prepared:
+                    self._library.wl_display_cancel_read(display)
 
 
 @dataclass(frozen=True, slots=True)
