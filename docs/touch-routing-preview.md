@@ -46,6 +46,22 @@ property. **This is not a rollback:** it has no writer, independent process,
 trusted device lifetime, timeout or protection against a change after the
 check. It must not be used as a live rescue implementation.
 
+## Disposable X11 smoke
+
+`tests/test_touch_routing_nested_x11.py` starts its own Xephyr server using
+`-displayfd` and creates a **virtual master pointer inside that server only**.
+It reads its original XInput coordinate transformation matrix, sets a
+half-height matrix, reads it back, restores the original even when assertions
+fail, verifies the return, and terminates the nested server. It skips if no
+authenticated X11 host session or Xephyr/xinput tools are available. Run it
+with `python3 -m unittest tests.test_touch_routing_nested_x11 -v`.
+
+This is a **one-property virtual-pointer smoke**, not a two-property
+transaction: Xephyr's synthetic master does not expose the physical ELAN
+`libinput Calibration Matrix`, nor any finger or stylus events. It establishes
+neither GX650RX touchscreen routing nor independent rescue. Never substitute
+the host display for the nested display in this test.
+
 ## Required before any live setter
 
 1. Authenticate the current X11 session and recheck stable physical device
