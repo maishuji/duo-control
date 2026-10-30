@@ -37,7 +37,14 @@ A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical
 panel, a mutable XInput ID, or a unique sysfs lifetime; **do not feed the
 preview directly to `xinput set-prop`**. A device may be replaced and KDE or
-another script may change either property between inspection and use.
+another script may change either property between inspection and use. The
+pure `conditional_return` check suggests the saved matrices only if the
+caller-supplied device/layout snapshot still matches, a separately confirmed
+post-trial readback is close to the proposed matrices, and both current
+properties exactly match that post-trial readback. It refuses drift of either
+property. **This is not a rollback:** it has no writer, independent process,
+trusted device lifetime, timeout or protection against a change after the
+check. It must not be used as a live rescue implementation.
 
 ## Required before any live setter
 

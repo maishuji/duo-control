@@ -58,8 +58,50 @@ pub struct TouchProperties {
 pub struct TouchRoutePreview {
     pub device_name: String,
     pub output_name: String,
+    pub device_snapshot: TouchDevice,
+    pub output_snapshots: [TouchOutput; 2],
     pub before: TouchProperties,
     pub proposed: TouchProperties,
+}
+
+impl TouchRoutePreview {
+    /// Suggest the old matrices only while a hypothetical trial still owns both
+    /// effective properties and its input/output snapshots match. Never writes.
+    ///
+    /// `observed_after` must be a separately confirmed effective readback after
+    /// the trial; this does not authenticate its caller or prevent a race with
+    /// another writer after the check. A live recovery owner is still required.
+    pub fn conditional_return(
+        &self,
+        device: &TouchDevice,
+        outputs: &[TouchOutput],
+        observed_after: TouchProperties,
+        current: TouchProperties,
+    ) -> Result<TouchProperties, TouchRouteError> {
+        if device != &self.device_snapshot
+            || outputs.len() != 2
+            || outputs.iter().find(|output| output.name == "eDP") != Some(&self.output_snapshots[0])
+            || outputs.iter().find(|output| output.name == "DisplayPort-0")
+                != Some(&self.output_snapshots[1])
+        {
+            return Err(TouchRouteError::ChangedSincePreview);
+        }
+        let near_proposal = |actual: TouchMatrix, proposed: TouchMatrix| {
+            valid_matrix(actual)
+                && actual
+                    .0
+                    .iter()
+                    .zip(proposed.0)
+                    .all(|(actual, proposed)| (actual - proposed).abs() <= 0.000001)
+        };
+        if !near_proposal(observed_after.calibration, self.proposed.calibration)
+            || !near_proposal(observed_after.transformation, self.proposed.transformation)
+            || observed_after != current
+        {
+            return Err(TouchRouteError::UnownedMapping);
+        }
+        Ok(self.before)
+    }
 }
 
 /// Why a preview cannot be derived from this exact GX650RX/X11 inventory.
@@ -69,6 +111,8 @@ pub enum TouchRouteError {
     AmbiguousDevice,
     UnsupportedLayout,
     InvalidProperties,
+    ChangedSincePreview,
+    UnownedMapping,
 }
 
 /// Preview an absolute mapping. No XInput call, state change, or restoration is performed.
@@ -163,6 +207,8 @@ pub fn preview_touch_route(
     Ok(Some(TouchRoutePreview {
         device_name: device.name.clone(),
         output_name: target_name.into(),
+        device_snapshot: (*device).clone(),
+        output_snapshots: [upper.clone(), lower.clone()],
         before,
         proposed,
     }))
@@ -417,6 +463,41 @@ mod tests {
         assert_eq!(
             parse_touch_matrices(&(ctm.to_owned() + &calibration.replace("(371)", "(x)"))),
             Err(TouchRouteError::InvalidProperties)
+        );
+    }
+
+    #[test]
+    fn proposes_return_only_while_trial_still_owns_both_properties_and_layout() {
+        let plan = preview_touch_route(TouchProfile::Lower, &[device()], &outputs(), before())
+            .expect("layout")
+            .expect("preview");
+        let expected_after = plan.proposed;
+        assert_eq!(
+            plan.conditional_return(&device(), &outputs(), expected_after, expected_after),
+            Ok(before())
+        );
+        let mut changed = expected_after;
+        changed.calibration.0[5] = 0.25;
+        assert_eq!(
+            plan.conditional_return(&device(), &outputs(), expected_after, changed),
+            Err(TouchRouteError::UnownedMapping)
+        );
+        let mut layout = outputs();
+        layout[1].y += 100;
+        assert_eq!(
+            plan.conditional_return(&device(), &layout, expected_after, expected_after),
+            Err(TouchRouteError::ChangedSincePreview)
+        );
+        let mut replaced = device();
+        replaced.physical = false;
+        assert_eq!(
+            plan.conditional_return(&replaced, &outputs(), expected_after, expected_after),
+            Err(TouchRouteError::ChangedSincePreview)
+        );
+        let unrelated = before();
+        assert_eq!(
+            plan.conditional_return(&device(), &outputs(), unrelated, unrelated),
+            Err(TouchRouteError::UnownedMapping)
         );
     }
 
