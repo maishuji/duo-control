@@ -1,9 +1,10 @@
 # GX650RX X11 touchscreen routing preview
 
-`src/touch_routing.rs` is an **inert geometry planner**, not a touchscreen
-control. It has no XInput executor, CLI command, GUI switch, session reader, or
-persistent profile. The default binary does not invoke it. It does not open
-input event streams or change any desktop setting.
+`src/touch_routing.rs` is an **inert geometry planner and captured-output
+parser**, not a touchscreen control. It has no XInput executor, CLI command,
+GUI switch, session reader, or persistent profile. The default binary does
+not invoke it. It does not open input event streams or change any desktop
+setting.
 
 ## Scope and geometry
 
@@ -18,8 +19,12 @@ of the mapping or establish click, stylus, multi-finger or Wayland behavior.
 The planner requires exactly one matching physical finger candidate and exactly
 two connected, enabled, unscaled, unrotated outputs named as above. It refuses
 other layouts, overlapping/side-by-side outputs, missing/ambiguous devices and
-malformed XInput matrix readback. A `System` profile returns no plan; a
-`Relative` profile is refused because it cannot be derived from an absolute
+malformed XInput matrix readback. A bounded parser accepts both XInput matrix
+lines from one captured `xinput --list-props` response, rejecting missing,
+duplicate, malformed and nonfinite values; it ignores XInput's separate
+`libinput Calibration Matrix Default` line. This is not a live device reader or
+proof that two properties form an atomic snapshot. A `System` profile returns
+no plan; a `Relative` profile is refused because it cannot be derived from an absolute
 coordinate transformation. Upper/lower absolute previews derive a normalized
 rectangle from the **observed** output positions and sizes, not the fixed
 fractions in the owner's script. They propose resetting the libinput calibration

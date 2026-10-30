@@ -142,13 +142,6 @@ pub fn preview_touch_route(
     if width <= 0 || height <= 0 || width > (1_i128 << 53) || height > (1_i128 << 53) {
         return Err(TouchRouteError::UnsupportedLayout);
     }
-    let valid_matrix = |matrix: TouchMatrix| {
-        let determinant = matrix.0[0] * matrix.0[4] - matrix.0[1] * matrix.0[3];
-        matrix.0.iter().all(|value| value.is_finite())
-            && matrix.0[6..] == [0.0, 0.0, 1.0]
-            && determinant.is_finite()
-            && determinant.abs() > f64::EPSILON
-    };
     if !valid_matrix(before.calibration) || !valid_matrix(before.transformation) {
         return Err(TouchRouteError::InvalidProperties);
     }
@@ -173,6 +166,72 @@ pub fn preview_touch_route(
         before,
         proposed,
     }))
+}
+
+fn valid_matrix(matrix: TouchMatrix) -> bool {
+    let determinant = matrix.0[0] * matrix.0[4] - matrix.0[1] * matrix.0[3];
+    matrix.0.iter().all(|value| value.is_finite())
+        && matrix.0[6..] == [0.0, 0.0, 1.0]
+        && determinant.is_finite()
+        && determinant.abs() > f64::EPSILON
+}
+
+/// Parse both XInput matrix properties from one captured `xinput --list-props` response.
+///
+/// This parser does not query the X server or identify a live device. A caller
+/// must independently bind its captured response to the selected X11 session.
+pub fn parse_touch_matrices(snapshot: &str) -> Result<TouchProperties, TouchRouteError> {
+    if snapshot.len() > 16_384 || snapshot.lines().count() > 128 {
+        return Err(TouchRouteError::InvalidProperties);
+    }
+    let mut transformation = None;
+    let mut calibration = None;
+    for line in snapshot.lines() {
+        let line = line.trim();
+        // XInput commonly reports a separate default; it is not live readback.
+        if line.starts_with("libinput Calibration Matrix Default (") {
+            continue;
+        }
+        let (prefix, slot) =
+            if let Some(prefix) = line.strip_prefix("Coordinate Transformation Matrix") {
+                (prefix, &mut transformation)
+            } else if let Some(prefix) = line.strip_prefix("libinput Calibration Matrix") {
+                (prefix, &mut calibration)
+            } else {
+                continue;
+            };
+        if slot.is_some() {
+            return Err(TouchRouteError::InvalidProperties);
+        }
+        let (property_id, numbers) = prefix
+            .strip_prefix(" (")
+            .and_then(|suffix| suffix.split_once("):"))
+            .ok_or(TouchRouteError::InvalidProperties)?;
+        if property_id.is_empty() || !property_id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(TouchRouteError::InvalidProperties);
+        }
+        let values: Vec<f64> = numbers
+            .split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| TouchRouteError::InvalidProperties)
+            })
+            .collect::<Result<_, _>>()?;
+        let values: [f64; 9] = values
+            .try_into()
+            .map_err(|_| TouchRouteError::InvalidProperties)?;
+        let matrix = TouchMatrix(values);
+        if !valid_matrix(matrix) {
+            return Err(TouchRouteError::InvalidProperties);
+        }
+        *slot = Some(matrix);
+    }
+    Ok(TouchProperties {
+        calibration: calibration.ok_or(TouchRouteError::InvalidProperties)?,
+        transformation: transformation.ok_or(TouchRouteError::InvalidProperties)?,
+    })
 }
 
 #[cfg(test)]
@@ -316,6 +375,48 @@ mod tests {
         assert_eq!(
             preview_touch_route(TouchProfile::Lower, &[device()], &layout, before()),
             Err(TouchRouteError::UnsupportedLayout)
+        );
+    }
+
+    #[test]
+    fn parses_both_current_xinput_properties_without_pin_to_numeric_property_ids() {
+        let snapshot = "Device 'ELAN9009:00 04F3:2A5A':\n\
+            \tCoordinate Transformation Matrix (197):\t1.000000, 0.000000, 0.000000, 0.000000, 1.000000, 0.000000, 0.000000, 0.000000, 1.000000\n\
+            \tlibinput Calibration Matrix (371):\t1.000000, 0.000000, 0.000000, 0.000000, 0.685714, 0.000000, 0.000000, 0.000000, 1.000000\n";
+        assert_eq!(parse_touch_matrices(snapshot), Ok(before()));
+        let with_default = format!(
+            "{snapshot}\tlibinput Calibration Matrix Default (372): 1, 0, 0, 0, 1, 0, 0, 0, 1\n"
+        );
+        assert_eq!(parse_touch_matrices(&with_default), Ok(before()));
+        assert_eq!(
+            parse_touch_matrices(&snapshot.replace("(197)", "(992)")),
+            Ok(before())
+        );
+    }
+
+    #[test]
+    fn rejects_missing_duplicate_malformed_or_nonfinite_xinput_readback() {
+        let ctm = "Coordinate Transformation Matrix (197): 1, 0, 0, 0, 1, 0, 0, 0, 1\n";
+        let calibration = "libinput Calibration Matrix (371): 1, 0, 0, 0, 0.685714, 0, 0, 0, 1\n";
+        assert_eq!(
+            parse_touch_matrices(ctm),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        assert_eq!(
+            parse_touch_matrices(&(ctm.to_owned() + calibration + ctm)),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        assert_eq!(
+            parse_touch_matrices(&(ctm.to_owned() + &calibration.replace("0.685714", "NaN"))),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        assert_eq!(
+            parse_touch_matrices(&(ctm.to_owned() + &calibration.replace("0.685714, ", ""))),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        assert_eq!(
+            parse_touch_matrices(&(ctm.to_owned() + &calibration.replace("(371)", "(x)"))),
+            Err(TouchRouteError::InvalidProperties)
         );
     }
 
