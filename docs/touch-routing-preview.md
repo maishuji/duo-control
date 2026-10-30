@@ -1,0 +1,63 @@
+# GX650RX X11 touchscreen routing preview
+
+`src/touch_routing.rs` is an **inert geometry planner**, not a touchscreen
+control. It has no XInput executor, CLI command, GUI switch, session reader, or
+persistent profile. The default binary does not invoke it. It does not open
+input event streams or change any desktop setting.
+
+## Scope and geometry
+
+The initial target is the owner's observed GX650RX X11 layout: `eDP` is the
+upper 3840×2400 output, `DisplayPort-0` the lower 3840×1100 output. The
+physical finger touchscreen `ELAN9009:00 04F3:2A5A` is **not** the separate
+ASUE140F NumberPad touchpad. The owner observed three lower-to-upper finger
+positions (centre, top-left, top-right) corresponding to the same positions on
+the upper screen in the current X11 session. This does not identify the cause
+of the mapping or establish click, stylus, multi-finger or Wayland behavior.
+
+The planner requires exactly one matching physical finger candidate and exactly
+two connected, enabled, unscaled, unrotated outputs named as above. It refuses
+other layouts, overlapping/side-by-side outputs, missing/ambiguous devices and
+malformed XInput matrix readback. A `System` profile returns no plan; a
+`Relative` profile is refused because it cannot be derived from an absolute
+coordinate transformation. Upper/lower absolute previews derive a normalized
+rectangle from the **observed** output positions and sizes, not the fixed
+fractions in the owner's script. They propose resetting the libinput calibration
+matrix to identity and applying a target-region XInput coordinate transformation
+matrix, while retaining both observed matrices in the preview. The correct
+interaction and write ordering of these two properties has **not** been
+validated on an actual X server.
+
+A caller-supplied device name, VID:PID, physical flag and output names are only
+**snapshot evidence**. They do not authenticate the live server, the physical
+panel, a mutable XInput ID, or a unique sysfs lifetime; **do not feed the
+preview directly to `xinput set-prop`**. A device may be replaced and KDE or
+another script may change either property between inspection and use.
+
+## Required before any live setter
+
+1. Authenticate the current X11 session and recheck stable physical device
+   identity, input type, output connection/geometry, both XInput properties and
+   independent rescue input immediately before an action. Refuse ambiguous or
+   changed evidence. Never treat the script's cache as actual readback.
+2. Test a two-property transaction and failure/timeout handling on a disposable
+   X server with a synthetic touchscreen. Read back the **effective** values
+   after each setter. An independently usable recovery owner must survive GUI
+   closure and restore only the values that still belong to that transaction;
+   do not overwrite external changes or assume an atomic XInput rollback.
+3. Only then consider a separately authorized, bounded GX650RX session trial
+   with visible user confirmation for direct lower, crossed upper, system
+   restore and disconnection/hotplug behavior. A Wayland backend needs its own
+   KDE API and recovery proof. Relative pointer movement needs separate click
+   and gesture acceptance rather than a matrix.
+
+Run the safe pure planner tests with an installed compatible Rust toolchain:
+
+```sh
+cargo +1.89.0 test --locked --lib touch_routing
+```
+
+Passing these tests verifies calculation/refusal logic only. It does not claim
+that XInput applies the preview, that live rollback works, or that any touch
+routing feature is available in the app. See the [model/surface evidence
+matrix](support-matrix.md) and the [Duo development gates](zephyrus-duo-plan.md).

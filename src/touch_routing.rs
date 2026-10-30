@@ -1,0 +1,344 @@
+//! Inert GX650RX/X11 touch-routing previews. This module never calls XInput.
+
+/// One requested lower-touchscreen routing behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchProfile {
+    /// Leave the session's current configuration untouched.
+    System,
+    /// Target the physical lower panel by absolute position.
+    Lower,
+    /// Target the physical upper panel by absolute position.
+    Upper,
+    /// Relative navigation has no verified implementation.
+    Relative,
+}
+
+/// A device candidate from a separately obtained X11 and physical-input inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TouchDevice {
+    pub name: String,
+    pub vendor: u16,
+    pub product: u16,
+    pub physical: bool,
+    pub finger: bool,
+}
+
+/// Current X11 output geometry, not a persistent panel identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TouchOutput {
+    pub name: String,
+    pub connected: bool,
+    pub enabled: bool,
+    pub x: i64,
+    pub y: i64,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    /// KScreen's unrotated rotation value is 1.
+    pub rotation: u32,
+}
+
+/// Nine row-major values of an XInput coordinate or libinput calibration matrix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchMatrix(pub [f64; 9]);
+
+impl TouchMatrix {
+    pub const IDENTITY: Self = Self([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+}
+
+/// Current, separately read XInput properties. Never infer them from a script cache.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchProperties {
+    pub calibration: TouchMatrix,
+    pub transformation: TouchMatrix,
+}
+
+/// A preview, not permission to apply a setter or evidence of a safe rollback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TouchRoutePreview {
+    pub device_name: String,
+    pub output_name: String,
+    pub before: TouchProperties,
+    pub proposed: TouchProperties,
+}
+
+/// Why a preview cannot be derived from this exact GX650RX/X11 inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchRouteError {
+    UnsupportedProfile,
+    AmbiguousDevice,
+    UnsupportedLayout,
+    InvalidProperties,
+}
+
+/// Preview an absolute mapping. No XInput call, state change, or restoration is performed.
+pub fn preview_touch_route(
+    profile: TouchProfile,
+    devices: &[TouchDevice],
+    outputs: &[TouchOutput],
+    before: TouchProperties,
+) -> Result<Option<TouchRoutePreview>, TouchRouteError> {
+    let target_name = match profile {
+        TouchProfile::System => return Ok(None),
+        TouchProfile::Relative => return Err(TouchRouteError::UnsupportedProfile),
+        TouchProfile::Lower => "DisplayPort-0",
+        TouchProfile::Upper => "eDP",
+    };
+
+    // Selection by a name/VID:PID snapshot is sufficient for a preview, never
+    // for authorizing an XInput write against a live, replaceable device.
+    let candidates: Vec<_> = devices
+        .iter()
+        .filter(|device| {
+            device.finger
+                && (device.name == "ELAN9009:00 04F3:2A5A"
+                    || (device.vendor == 0x04f3 && device.product == 0x2a5a))
+        })
+        .collect();
+    let [device] = candidates.as_slice() else {
+        return Err(TouchRouteError::AmbiguousDevice);
+    };
+    if !device.physical
+        || device.name != "ELAN9009:00 04F3:2A5A"
+        || device.vendor != 0x04f3
+        || device.product != 0x2a5a
+    {
+        return Err(TouchRouteError::AmbiguousDevice);
+    }
+
+    if outputs.len() != 2 {
+        return Err(TouchRouteError::UnsupportedLayout);
+    }
+    let [upper, lower] =
+        ["eDP", "DisplayPort-0"].map(|name| outputs.iter().find(|output| output.name == name));
+    let (Some(upper), Some(lower)) = (upper, lower) else {
+        return Err(TouchRouteError::UnsupportedLayout);
+    };
+    if outputs.iter().any(|output| {
+        !output.connected
+            || !output.enabled
+            || output.width == 0
+            || output.height == 0
+            || output.rotation != 1
+            || output.scale != 1.0
+    }) {
+        return Err(TouchRouteError::UnsupportedLayout);
+    }
+    let upper_right = i128::from(upper.x) + i128::from(upper.width);
+    let lower_right = i128::from(lower.x) + i128::from(lower.width);
+    let upper_bottom = i128::from(upper.y) + i128::from(upper.height);
+    if upper_bottom > i128::from(lower.y)
+        || upper_right <= i128::from(lower.x)
+        || lower_right <= i128::from(upper.x)
+    {
+        return Err(TouchRouteError::UnsupportedLayout);
+    }
+    let left = i128::from(upper.x).min(i128::from(lower.x));
+    let top = i128::from(upper.y);
+    let width = upper_right.max(lower_right) - left;
+    let height = i128::from(lower.y) + i128::from(lower.height) - top;
+    // Above the largest exactly representable f64 integer, converting desktop
+    // offsets can silently change the preview's target coordinates.
+    if width <= 0 || height <= 0 || width > (1_i128 << 53) || height > (1_i128 << 53) {
+        return Err(TouchRouteError::UnsupportedLayout);
+    }
+    let valid_matrix = |matrix: TouchMatrix| {
+        let determinant = matrix.0[0] * matrix.0[4] - matrix.0[1] * matrix.0[3];
+        matrix.0.iter().all(|value| value.is_finite())
+            && matrix.0[6..] == [0.0, 0.0, 1.0]
+            && determinant.is_finite()
+            && determinant.abs() > f64::EPSILON
+    };
+    if !valid_matrix(before.calibration) || !valid_matrix(before.transformation) {
+        return Err(TouchRouteError::InvalidProperties);
+    }
+    let target = if target_name == "eDP" { upper } else { lower };
+    let proposed = TouchProperties {
+        calibration: TouchMatrix::IDENTITY,
+        transformation: TouchMatrix([
+            f64::from(target.width) / width as f64,
+            0.0,
+            (i128::from(target.x) - left) as f64 / width as f64,
+            0.0,
+            f64::from(target.height) / height as f64,
+            (i128::from(target.y) - top) as f64 / height as f64,
+            0.0,
+            0.0,
+            1.0,
+        ]),
+    };
+    Ok(Some(TouchRoutePreview {
+        device_name: device.name.clone(),
+        output_name: target_name.into(),
+        before,
+        proposed,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device() -> TouchDevice {
+        TouchDevice {
+            name: "ELAN9009:00 04F3:2A5A".into(),
+            vendor: 0x04f3,
+            product: 0x2a5a,
+            physical: true,
+            finger: true,
+        }
+    }
+
+    fn outputs() -> Vec<TouchOutput> {
+        vec![
+            TouchOutput {
+                name: "eDP".into(),
+                connected: true,
+                enabled: true,
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2400,
+                scale: 1.0,
+                rotation: 1,
+            },
+            TouchOutput {
+                name: "DisplayPort-0".into(),
+                connected: true,
+                enabled: true,
+                x: 0,
+                y: 2400,
+                width: 3840,
+                height: 1100,
+                scale: 1.0,
+                rotation: 1,
+            },
+        ]
+    }
+
+    fn before() -> TouchProperties {
+        TouchProperties {
+            calibration: TouchMatrix([1.0, 0.0, 0.0, 0.0, 0.685714, 0.0, 0.0, 0.0, 1.0]),
+            transformation: TouchMatrix::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn gx650rx_absolute_profiles_preserve_each_target_corner() {
+        for (profile, target, scale_y, offset_y) in [
+            (TouchProfile::Upper, "eDP", 2400.0 / 3500.0, 0.0),
+            (
+                TouchProfile::Lower,
+                "DisplayPort-0",
+                1100.0 / 3500.0,
+                2400.0 / 3500.0,
+            ),
+        ] {
+            let plan = preview_touch_route(profile, &[device()], &outputs(), before())
+                .expect("valid layout")
+                .expect("absolute plan");
+            assert_eq!(plan.output_name, target);
+            assert_eq!(plan.before, before());
+            assert_eq!(plan.proposed.calibration, TouchMatrix::IDENTITY);
+            let matrix = plan.proposed.transformation.0;
+            assert_eq!(matrix[0], 1.0);
+            assert!((matrix[4] - scale_y).abs() < 1e-12);
+            assert!((matrix[5] - offset_y).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn no_op_and_relative_do_not_create_a_write_preview() {
+        assert_eq!(
+            preview_touch_route(TouchProfile::System, &[], &[], before()),
+            Ok(None)
+        );
+        assert_eq!(
+            preview_touch_route(TouchProfile::Relative, &[device()], &outputs(), before()),
+            Err(TouchRouteError::UnsupportedProfile)
+        );
+    }
+
+    #[test]
+    fn refuses_ambiguous_device_and_unsupported_geometry() {
+        let d = device();
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[d.clone(), d], &outputs(), before()),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+        let mut layout = outputs();
+        layout[1].scale = 1.5;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Lower, &[device()], &layout, before()),
+            Err(TouchRouteError::UnsupportedLayout)
+        );
+    }
+
+    #[test]
+    fn rejects_foreign_virtual_missing_or_stylus_candidates() {
+        let mut foreign = device();
+        foreign.product = 0x31f7;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[foreign], &outputs(), before()),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+        let mut virtual_device = device();
+        virtual_device.physical = false;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[virtual_device], &outputs(), before()),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+        let mut stylus = device();
+        stylus.finger = false;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[stylus], &outputs(), before()),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[], &outputs(), before()),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+    }
+
+    #[test]
+    fn uses_observed_offsets_and_refuses_nonvertical_layouts() {
+        let mut layout = outputs();
+        layout[0].x = -200;
+        layout[1].x = 100;
+        layout[0].y = -2400;
+        layout[1].y = 0;
+        let plan = preview_touch_route(TouchProfile::Lower, &[device()], &layout, before())
+            .expect("layout")
+            .expect("preview");
+        assert!((plan.proposed.transformation.0[2] - 300.0 / 4140.0).abs() < 1e-12);
+        assert!((plan.proposed.transformation.0[5] - 2400.0 / 3500.0).abs() < 1e-12);
+        layout[1].y = -2400;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Lower, &[device()], &layout, before()),
+            Err(TouchRouteError::UnsupportedLayout)
+        );
+    }
+
+    #[test]
+    fn rejects_unusable_readback_matrices_and_unrepresentable_desktop() {
+        let mut readback = before();
+        readback.calibration.0[4] = f64::NAN;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[device()], &outputs(), readback),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        readback.calibration.0[4] = 1e308;
+        readback.calibration.0[0] = 1e308;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[device()], &outputs(), readback),
+            Err(TouchRouteError::InvalidProperties)
+        );
+        let mut layout = outputs();
+        layout[0].x = i64::MIN;
+        layout[1].x = i64::MAX - 3840;
+        assert_eq!(
+            preview_touch_route(TouchProfile::Upper, &[device()], &layout, before()),
+            Err(TouchRouteError::UnsupportedLayout)
+        );
+    }
+}

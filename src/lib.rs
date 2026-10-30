@@ -6,3 +6,4 @@ pub mod numberpad_control;
 #[cfg(feature = "gui")]
 pub mod numberpad_service;
 mod package_guards;
+pub mod touch_routing;
