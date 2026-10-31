@@ -57,7 +57,10 @@ missing or replaced paths, mismatch and symlink escape. It **stats**, but never
 opens or reads, the event node. Neither these stat/path checks nor the captured
 parser authenticate the X server, the session, an HID report stream, or the
 physical display; concurrent replacement can still race these reads. No live
-reader combining XInput, sysfs and KScreen has been wired to the application.
+reader combining XInput, sysfs and KScreen has been wired to the application. The
+[logind/X11 session investigation](x11-session-observation.md) documents a
+process-membership check that failed in the current tool process; it does not
+establish whether the installed GUI launch path has the same limitation.
 
 A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical
