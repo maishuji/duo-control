@@ -126,12 +126,24 @@ access control; it has no TCP listener. It skips if no
 authenticated X11 host session or Xephyr/xinput tools are available. Run it
 with `python3 -m unittest tests.test_touch_routing_nested_x11 -v`.
 
-This is a **one-property virtual-pointer smoke**, not a two-property
-transaction: Xephyr's synthetic master does not expose the physical ELAN
-`libinput Calibration Matrix`, nor any finger or stylus events. It establishes
-neither GX650RX touchscreen routing nor independent rescue. Readback followed
-by a setter is not atomic, even in the nested test. Never substitute
-the host display for the nested display in this test.
+A second isolated test, `tests/test_touch_routing_nested_two_property.py`,
+creates an explicitly **synthetic** nine-float property on Xephyr's virtual
+pointer alongside its real coordinate transformation matrix. It exercises
+acknowledged two-property writes/readbacks/conditional return, a missing
+second setter, a client-process timeout *after* the second write,
+and external drift that stops return. Run it with
+`python3 -m unittest tests.test_touch_routing_nested_two_property -v`.
+
+The first test remains a **one-property virtual-pointer smoke**. The second
+has two XInput properties but its added one is **not** the actual
+`libinput Calibration Matrix`: Xephyr's synthetic master lacks the physical
+ELAN touchscreen, libinput calibration and finger/stylus events. The second
+test really times out and reaps a wrapper process **after** its XInput setter
+returns; it does not simulate a server-side setter that hangs or applies after
+a timeout. Neither test proves GX650RX routing, server-side write ordering
+under failure, survival after GUI loss, or an independently usable rescue. Readback followed by a setter is
+not atomic, even in these nested tests. Never substitute the host display
+for the nested display in either test.
 
 ## Required before any live setter
 
