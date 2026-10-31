@@ -199,6 +199,18 @@ def isolated_run(binary):
                     assert actions.nActions, f"no action on {widget.name}"
                     assert actions.doAction(0), f"action refused on {widget.name}"
 
+                assert tab_list.querySelection().selectChild(3), "select offline Sketch demo tab"
+                wait_for(lambda: find(app, pyatspi.ROLE_LABEL, "Offline sketch demonstration"), "offline sketch view")
+                sketch_hint = wait_for(lambda: next((n for n in nodes(app)
+                                    if n.getRole() == pyatspi.ROLE_LABEL
+                                    and "does not read the NumberPad" in n.name), None), "sketch isolation label")
+                assert "Nothing is saved" in sketch_hint.name
+                undo_sketch = wait_for(lambda: find(app, pyatspi.ROLE_PUSH_BUTTON, "Undo sketch stroke"), "sketch undo")
+                clear_sketch = wait_for(lambda: find(app, pyatspi.ROLE_PUSH_BUTTON, "Clear sketch"), "sketch clear")
+                click(undo_sketch)
+                click(clear_sketch)
+                assert tab_list.querySelection().selectChild(2), "return to NumberPad tab"
+
                 core_refreshes = 1
                 expected_service_calls = 1
 
