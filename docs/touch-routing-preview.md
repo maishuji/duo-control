@@ -22,8 +22,10 @@ other layouts, overlapping/side-by-side outputs, missing/ambiguous devices and
 malformed XInput matrix readback. A bounded parser accepts both XInput matrix
 lines from one captured `xinput --list-props` response, rejecting missing,
 duplicate, malformed and nonfinite values; it ignores XInput's separate
-`libinput Calibration Matrix Default` line. A second bounded parser reads the
-captured `Device Node` and decimal `Device Product ID` (VID:PID), refusing
+`libinput Calibration Matrix Default` line. A bounded XInput-list parser
+selects only the unique ELAN finger slave pointer ID, not the stylus entry; that
+numeric ID is ephemeral. Another bounded parser reads the captured `Device Node`
+and decimal `Device Product ID` (VID:PID), refusing
 missing/duplicate/malformed properties and non-event nodes. A read-only X11
 observation on 2026-10-31 found ELAN finger XInput ID 22, event10 and
 1267:10842 (`04f3:2a5a`); these IDs can change. Neither parser is a live

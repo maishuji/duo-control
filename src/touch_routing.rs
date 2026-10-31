@@ -328,6 +328,38 @@ fn valid_matrix(matrix: TouchMatrix) -> bool {
         && determinant.abs() > f64::EPSILON
 }
 
+/// Find the unique finger-device XInput ID from `xinput --list --short` output.
+/// A numeric ID is session-local evidence, never a persistent device identity.
+pub fn parse_xinput_touch_id(snapshot: &str) -> Result<u32, TouchRouteError> {
+    if snapshot.len() > 16_384 || snapshot.lines().count() > 128 {
+        return Err(TouchRouteError::InvalidProperties);
+    }
+    let mut candidate = None;
+    for line in snapshot.lines() {
+        if !line.contains("ELAN9009:00 04F3:2A5A") {
+            continue;
+        }
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if !fields.contains(&"[slave") || !fields.contains(&"pointer") {
+            continue;
+        }
+        let ids: Vec<_> = fields
+            .iter()
+            .filter_map(|field| field.strip_prefix("id="))
+            .collect();
+        let [id] = ids.as_slice() else {
+            return Err(TouchRouteError::InvalidProperties);
+        };
+        let id = id
+            .parse::<u32>()
+            .map_err(|_| TouchRouteError::InvalidProperties)?;
+        if id == 0 || candidate.replace(id).is_some() {
+            return Err(TouchRouteError::AmbiguousDevice);
+        }
+    }
+    candidate.ok_or(TouchRouteError::AmbiguousDevice)
+}
+
 /// Parse the device node and VID:PID from a captured XInput property listing.
 /// This neither identifies an active X server nor verifies the node in sysfs.
 pub fn parse_xinput_identity(snapshot: &str) -> Result<(String, u16, u16), TouchRouteError> {
@@ -513,6 +545,22 @@ mod tests {
             outputs,
             properties: before(),
         }
+    }
+
+    #[test]
+    fn captured_xinput_list_selects_unique_finger_slave_pointer_id() {
+        let listing = "⎜ ↳ ELAN9009:00 04F3:2A5A id=22 [slave pointer (2)]\n↳ ELAN9009:00 04F3:2A5A Stylus id=23 [slave keyboard (3)]\n";
+        assert_eq!(parse_xinput_touch_id(listing), Ok(22));
+        assert_eq!(
+            parse_xinput_touch_id("↳ ELAN9009:00 04F3:2A5A Stylus id=23 [slave keyboard (3)]"),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
+        assert_eq!(
+            parse_xinput_touch_id(
+                "↳ ELAN9009:00 04F3:2A5A id=22 [slave pointer (2)]\n↳ ELAN9009:00 04F3:2A5A id=24 [slave pointer (4)]"
+            ),
+            Err(TouchRouteError::AmbiguousDevice)
+        );
     }
 
     #[test]
