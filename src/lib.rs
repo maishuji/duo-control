@@ -1,6 +1,7 @@
 pub mod backlight;
 pub mod capabilities;
 pub mod display;
+pub mod draw;
 pub mod input;
 pub mod numberpad_control;
 #[cfg(feature = "gui")]
