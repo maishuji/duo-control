@@ -15,7 +15,7 @@ Duo Control is an independent Linux project whose long-term goal is to support k
   brightness slider. Persistent on/off and GUI brightness writes remain gated
   despite one owner-observed root-only ScreenPad brightness trial. Orca and
   Wayland are deferred; GUI release packaging remains open.
-- **Review persistent lower-screen control gates:** [Inert persistent on/off preflight](lower-screen-persistent-preview.md) — fake-only requested-versus-observed decisions and refusal paths, not an enabled GUI toggle, writer, or independent recovery owner.
+- **Review persistent lower-screen control gates:** [Inert persistent on/off preflight](lower-screen-persistent-preview.md) and [proposed recovery contract](persistent-display-recovery-contract.md) — fake-only decisions and failure gates, not an enabled GUI toggle, writer, or independent recovery owner.
 - **Understand the inert GX650RX X11 touchscreen preview:** [Touch routing planner and remaining gates](touch-routing-preview.md) — pure geometry/refusal tests, not a live XInput setter or a delivered GUI control.
 - **Explore DRAW groundwork without touching the pad:** [Offline drawing canvas model](draw-canvas-prototype.md) — bounded in-memory normalized strokes with an on-screen-pointer Sketch demo tab, not a physical driver mode or handwriting GUI. The [local IBus handwriting investigation](handwriting-ime-investigation.md) distinguishes installed keyboard engines from unverified recognition and focused text insertion.
 - **Check per-model coverage:** [ASUS Duo model and hardware-surface matrix](support-matrix.md) — read-only evidence and validation status for each model/surface pair; unknowns are not presented as unsupported.
