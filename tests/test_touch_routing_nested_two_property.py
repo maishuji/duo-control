@@ -4,6 +4,7 @@ The second property is synthetic, not libinput Calibration Matrix. This test
 cannot validate touchscreen routing or authorize a host XInput setter.
 """
 
+import json
 import os
 import selectors
 import shutil
@@ -136,6 +137,80 @@ class NestedTwoPropertyTests(unittest.TestCase):
             self.assertFalse(return_confirmed(proposed_ctm, proposed_synthetic, True))
             self.assertEqual((matrix(ctm_name), matrix(name)),
                              (proposed_ctm, external))
+
+            # This test-only rescue runs as a separate process after the
+            # writer subprocesses have exited. It does not rely on Python
+            # objects in the test runner, but still lacks session authority
+            # and an independent GUI lifecycle.
+            rescue_script = """
+import json, os, subprocess, sys
+contract = json.loads(sys.argv[1])
+if os.environ.get('DISPLAY') != contract['display'] or os.environ.get('DISPLAY') == contract['host']:
+    sys.exit(4)
+def xinput(*args):
+    return subprocess.run(('xinput', *args), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=5, check=True).stdout
+def matrix(name):
+    lines = [line.strip() for line in xinput('list-props', contract['pointer']).splitlines()
+             if line.strip().startswith(name + ' (')]
+    if len(lines) != 1:
+        sys.exit(5)
+    return [float(value) for value in lines[0].split(':', 1)[1].split(',')]
+def put(name, values):
+    xinput('set-prop', contract['pointer'], '--type=float', '--format=32',
+           name, *(str(value) for value in values))
+first, second = contract['first'], contract['second']
+if matrix(first) != contract['expected_first'] or matrix(second) != contract['expected_second']:
+    sys.exit(3)
+put(first, contract['saved_first'])
+if matrix(first) != contract['saved_first'] or matrix(second) != contract['expected_second']:
+    sys.exit(6)
+if contract.get('fail_after_first'):
+    sys.exit(8)
+put(second, contract['saved_second'])
+if matrix(first) != contract['saved_first'] or matrix(second) != contract['saved_second']:
+    sys.exit(7)
+"""
+            contract = {
+                "display": display, "host": os.environ["DISPLAY"],
+                "pointer": pointer, "first": ctm_name, "second": name,
+                "saved_first": saved_ctm, "saved_second": saved_synthetic,
+                "expected_first": proposed_ctm,
+                "expected_second": proposed_synthetic,
+            }
+
+            def rescue():
+                return subprocess.run(
+                    ("python3", "-c", rescue_script, json.dumps(contract)),
+                    env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                    text=True, timeout=10, check=False,
+                )
+
+            # A changed second property blocks the separate rescue process.
+            refused = rescue()
+            self.assertEqual(refused.returncode, 3, refused.stderr[:200])
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (proposed_ctm, external))
+            set_matrix(name, proposed_synthetic)
+            restored = rescue()
+            self.assertEqual(restored.returncode, 0, restored.stderr[:200])
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (saved_ctm, saved_synthetic))
+
+            # Interrupted return is not atomic: after a confirmed first
+            # restoration, the original two-property contract cannot safely
+            # be retried as though no write had happened.
+            set_matrix(ctm_name, proposed_ctm)
+            set_matrix(name, proposed_synthetic)
+            contract["fail_after_first"] = True
+            interrupted = rescue()
+            self.assertEqual(interrupted.returncode, 8, interrupted.stderr[:200])
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (saved_ctm, proposed_synthetic))
+            contract["fail_after_first"] = False
+            self.assertEqual(rescue().returncode, 3)
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (saved_ctm, proposed_synthetic))
         finally:
             if server.poll() is None:
                 server.terminate()

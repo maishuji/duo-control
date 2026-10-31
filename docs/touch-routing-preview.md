@@ -130,8 +130,12 @@ A second isolated test, `tests/test_touch_routing_nested_two_property.py`,
 creates an explicitly **synthetic** nine-float property on Xephyr's virtual
 pointer alongside its real coordinate transformation matrix. It exercises
 acknowledged two-property writes/readbacks/conditional return, a missing
-second setter, a client-process timeout *after* the second write,
-and external drift that stops return. Run it with
+second setter, a client-process timeout *after* the second write, and
+external drift that stops return. A separate test-only subprocess also reads
+both properties from the nested server, refuses changed evidence, and restores
+and verifies both saved values after the writing processes have exited. An
+injected interruption after restoring only the first property leaves a mixed
+state; retrying the original contract refuses rather than guessing a return. Run it with
 `python3 -m unittest tests.test_touch_routing_nested_two_property -v`.
 
 The first test remains a **one-property virtual-pointer smoke**. The second
@@ -141,7 +145,11 @@ ELAN touchscreen, libinput calibration and finger/stylus events. The second
 test really times out and reaps a wrapper process **after** its XInput setter
 returns; it does not simulate a server-side setter that hangs or applies after
 a timeout. Neither test proves GX650RX routing, server-side write ordering
-under failure, survival after GUI loss, or an independently usable rescue. Readback followed by a setter is
+under failure, survival after GUI loss, or an independently deployable rescue.
+The test-only rescue subprocess has no authenticated session/identity owner,
+atomic compare-and-set, persistent lifetime or GUI-loss supervision. The
+mixed-state case still needs a separately designed recovery policy; passing
+this test does not make an interrupted two-property restore safe. Readback followed by a setter is
 not atomic, even in these nested tests. Never substitute the host display
 for the nested display in either test.
 
