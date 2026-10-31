@@ -1,5 +1,7 @@
 //! Inert GX650RX/X11 touch-routing previews. This module never calls XInput.
 
+pub mod sysfs;
+
 /// One requested lower-touchscreen routing behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchProfile {

@@ -46,6 +46,17 @@ binds these values to the real X server, sysfs lifetime or an independent
 recovery owner. Fake tests cover replacement with a reused XInput ID, session,
 node, property, device and layout drift; none is a host read or write.
 
+The separate read-only `touch_routing::sysfs` binder checks that a captured
+`/dev/input/eventN` is a character node with the same major/minor reported by
+`/sys/class/input/eventN/dev`, the expected ELAN input name, and a resolved
+sysfs path under an allowed root; it records filesystem/inode evidence and
+refuses changed evidence on a later call. Six fixture/metadata tests cover
+missing or replaced paths, mismatch and symlink escape. It **stats**, but never
+opens or reads, the event node. Neither these stat/path checks nor the captured
+parser authenticate the X server, the session, an HID report stream, or the
+physical display; concurrent replacement can still race these reads. No live
+reader combining XInput, sysfs and KScreen has been wired to the application.
+
 A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical
 panel, a mutable XInput ID, or a unique sysfs lifetime; **do not feed the
