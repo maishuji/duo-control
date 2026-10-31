@@ -51,15 +51,19 @@ check. It must not be used as a live rescue implementation.
 `tests/test_touch_routing_nested_x11.py` starts its own Xephyr server using
 `-displayfd` and creates a **virtual master pointer inside that server only**.
 It reads its original XInput coordinate transformation matrix, sets a
-half-height matrix, reads it back, restores the original even when assertions
-fail, verifies the return, and terminates the nested server. It skips if no
+half-height matrix, reads it back, restores the original only if the value
+still matches its own write, verifies the return, and terminates the nested
+server. A separate nested client then changes the matrix and verifies that
+the return check refuses to overwrite it. The server does not disable X11
+access control; it has no TCP listener. It skips if no
 authenticated X11 host session or Xephyr/xinput tools are available. Run it
 with `python3 -m unittest tests.test_touch_routing_nested_x11 -v`.
 
 This is a **one-property virtual-pointer smoke**, not a two-property
 transaction: Xephyr's synthetic master does not expose the physical ELAN
 `libinput Calibration Matrix`, nor any finger or stylus events. It establishes
-neither GX650RX touchscreen routing nor independent rescue. Never substitute
+neither GX650RX touchscreen routing nor independent rescue. Readback followed
+by a setter is not atomic, even in the nested test. Never substitute
 the host display for the nested display in this test.
 
 ## Required before any live setter

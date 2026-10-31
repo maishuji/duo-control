@@ -19,7 +19,7 @@ class NestedTouchRoutingTests(unittest.TestCase):
             self.skipTest("Xephyr and xinput are required for this optional test")
 
         server = subprocess.Popen(
-            ("Xephyr", "-ac", "-displayfd", "1", "-screen", "640x480x24",
+            ("Xephyr", "-displayfd", "1", "-screen", "640x480x24",
              "-nolisten", "tcp", "-noreset"),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -67,14 +67,32 @@ class NestedTouchRoutingTests(unittest.TestCase):
 
             original = ctm()
             proposed = [1.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]
+
+            def restore_if_unchanged(expected):
+                if ctm() != expected:
+                    return False
+                xinput("set-prop", pointer, "Coordinate Transformation Matrix",
+                       *(str(value) for value in original))
+                return True
             try:
                 xinput("set-prop", pointer, "Coordinate Transformation Matrix",
                        *(str(value) for value in proposed))
                 self.assertEqual(ctm(), proposed)
             finally:
-                xinput("set-prop", pointer, "Coordinate Transformation Matrix",
-                       *(str(value) for value in original))
+                # This is still only a nested single-property check. Do not
+                # overwrite a different value observed after our trial.
+                restore_if_unchanged(proposed)
             self.assertEqual(ctm(), original)
+
+            # Another client in the disposable server may change the value.
+            # Do not replace it with our earlier snapshot during cleanup.
+            xinput("set-prop", pointer, "Coordinate Transformation Matrix",
+                   *(str(value) for value in proposed))
+            external = [1.0, 0.0, 0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 1.0]
+            xinput("set-prop", pointer, "Coordinate Transformation Matrix",
+                   *(str(value) for value in external))
+            self.assertFalse(restore_if_unchanged(proposed))
+            self.assertEqual(ctm(), external)
         finally:
             if server.poll() is None:
                 server.terminate()

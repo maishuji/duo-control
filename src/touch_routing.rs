@@ -65,8 +65,9 @@ pub struct TouchRoutePreview {
 }
 
 impl TouchRoutePreview {
-    /// Suggest the old matrices only while a hypothetical trial still owns both
-    /// effective properties and its input/output snapshots match. Never writes.
+    /// Suggest the old matrices only when a hypothetical trial's readbacks and
+    /// input/output snapshots still match. Matching values do not prove ownership.
+    /// Never writes.
     ///
     /// `observed_after` must be a separately confirmed effective readback after
     /// the trial; this does not authenticate its caller or prevent a race with
