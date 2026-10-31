@@ -57,7 +57,13 @@ missing or replaced paths, mismatch and symlink escape. It **stats**, but never
 opens or reads, the event node. Neither these stat/path checks nor the captured
 parser authenticate the X server, the session, an HID report stream, or the
 physical display; concurrent replacement can still race these reads. No live
-reader combining XInput, sysfs and KScreen has been wired to the application. The
+production reader combining XInput, sysfs and KScreen has been wired to the
+application. An injectable `touch_routing::observe::ObservationSource` now
+assembles their caller-provided read-only outputs into an owned **unverified**
+snapshot and inert upper/lower previews. Fake tests refuse stylus/duplicate
+candidates, mismatched VID:PID or sysfs binding, malformed matrices, changed
+outputs and missing/non-X11 session labels. There is still no host XInput
+runner, session authentication, or write authorization. The
 [logind/X11 session investigation](x11-session-observation.md) documents a
 process-membership check that failed in the current tool process; it does not
 establish whether the installed GUI launch path has the same limitation.
