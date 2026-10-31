@@ -1,5 +1,6 @@
 //! Inert GX650RX/X11 touch-routing previews. This module never calls XInput.
 
+pub mod host;
 pub mod observe;
 pub mod sysfs;
 

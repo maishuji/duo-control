@@ -1,10 +1,11 @@
 # GX650RX X11 touchscreen routing preview
 
 `src/touch_routing.rs` is an **inert geometry planner and captured-output
-parser**, not a touchscreen control. It has no XInput executor, CLI command,
-GUI switch, session reader, or persistent profile. The default binary does
-not invoke it. It does not open input event streams or change any desktop
-setting.
+parser**, not a touchscreen control. Its separate host observation adapter
+executes only read-only XInput listings; there is no XInput setter, CLI
+command, GUI switch, authenticated session reader, or persistent profile.
+The default binary does not invoke it. It does not open input event streams
+or change any desktop setting.
 
 ## Scope and geometry
 
@@ -57,13 +58,17 @@ missing or replaced paths, mismatch and symlink escape. It **stats**, but never
 opens or reads, the event node. Neither these stat/path checks nor the captured
 parser authenticate the X server, the session, an HID report stream, or the
 physical display; concurrent replacement can still race these reads. No live
-production reader combining XInput, sysfs and KScreen has been wired to the
-application. An injectable `touch_routing::observe::ObservationSource` now
-assembles their caller-provided read-only outputs into an owned **unverified**
-snapshot and inert upper/lower previews. Fake tests refuse stylus/duplicate
-candidates, mismatched VID:PID or sysfs binding, malformed matrices, changed
-outputs and missing/non-X11 session labels. There is still no host XInput
-runner, session authentication, or write authorization. The
+reader has been wired to the application. An injectable
+`touch_routing::observe::ObservationSource` assembles read-only outputs into
+an owned **unverified** snapshot and inert upper/lower previews. The separate
+`touch_routing::host::HostObservationSource` reads KScreen and sysfs, and runs
+pinned `/usr/bin/xinput --list --short` and `--list-props <numeric-id>` with a
+five-second timeout and a 64-KiB limit per output stream. Fake tests check
+command arguments, failures, timeout/reaping and size limits; observation
+fixtures refuse stylus/duplicate candidates, mismatched VID:PID or sysfs
+binding, malformed matrices, changed outputs and missing/non-X11 session
+labels. The host adapter has no setter, session authentication or write
+authorization. Even two matching snapshots do not eliminate races. The
 [logind/X11 session investigation](x11-session-observation.md) documents a
 process-membership check that failed in the current tool process; it does not
 establish whether the installed GUI launch path has the same limitation.

@@ -1,7 +1,8 @@
 //! Injectable, read-only assembly of unverified X11 touch-routing evidence.
 //!
-//! No source in this module starts a subprocess, opens an input event stream,
-//! or writes state. A real adapter remains separate and unimplemented.
+//! This module does not start subprocesses, open input event streams or write
+//! state. The separate host adapter runs bounded read-only commands; neither
+//! module authenticates the caller's desktop session or permits a setter.
 
 use std::io;
 
