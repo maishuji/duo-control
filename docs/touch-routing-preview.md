@@ -113,6 +113,29 @@ the host display for the nested display in this test.
 
 ## Required before any live setter
 
+The read-only host adapter is **not** an application action and its snapshots
+are not capabilities. A live GX650RX setter remains blocked by two independent
+gates:
+
+- **Process/session binding:** run the normally installed GUI, identify its
+  exact PID, query logind for that PID, and verify the returned active local
+  X11 session matches the X server and KScreen being inspected. In the editor
+  process this PID query failed even though its inherited `XDG_SESSION_ID`
+  named an active session; never promote that environment label to authority.
+  Refuse logout, a changed server, a missing/ambiguous ELAN node or changed
+  output geometry rather than guessing from an earlier capture.
+- **Independent recovery:** first prove both XInput properties and every
+  failure ordering on an isolated *synthetic touchscreen*, including a setter
+  that may have applied despite a timeout, partial readback, GUI termination,
+  external changes, loss of the nested server, and a rescue path that does not
+  depend on the GUI or the remapped finger surface. The existing Xephyr test
+  exposes only a virtual pointer CTM, **not** the ELAN's libinput calibration
+  property; repeating that one-property test cannot satisfy this gate.
+
+Until both gates are established, keep the GUI/CLI routing choice unavailable
+rather than offering an unsafe best-effort restore. The relative mode also
+remains unavailable pending separate pointer/click/gesture validation.
+
 1. Authenticate the current X11 session and recheck stable physical device
    identity, input type, output connection/geometry, both XInput properties and
    independent rescue input immediately before an action. Refuse ambiguous or
