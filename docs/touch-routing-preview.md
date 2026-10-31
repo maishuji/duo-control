@@ -135,7 +135,10 @@ external drift that stops return. A separate test-only subprocess also reads
 both properties from the nested server, refuses changed evidence, and restores
 and verifies both saved values after the writing processes have exited. An
 injected interruption after restoring only the first property leaves a mixed
-state; retrying the original contract refuses rather than guessing a return. Run it with
+state; retrying the original contract refuses rather than guessing a return.
+The test then explicitly selects a second-only continuation from known
+readbacks; it refuses drift and restores the remaining property on the nested
+pointer when its expected values still match. Run it with
 `python3 -m unittest tests.test_touch_routing_nested_two_property -v`.
 
 The first test remains a **one-property virtual-pointer smoke**. The second
@@ -148,8 +151,9 @@ a timeout. Neither test proves GX650RX routing, server-side write ordering
 under failure, survival after GUI loss, or an independently deployable rescue.
 The test-only rescue subprocess has no authenticated session/identity owner,
 atomic compare-and-set, persistent lifetime or GUI-loss supervision. The
-mixed-state case still needs a separately designed recovery policy; passing
-this test does not make an interrupted two-property restore safe. Readback followed by a setter is
+mixed-state case still needs a durable, independently supervised checkpoint
+and authenticated identity policy; passing this test does not make an
+interrupted two-property restore safe on a real device. Readback followed by a setter is
 not atomic, even in these nested tests. Never substitute the host display
 for the nested display in either test.
 

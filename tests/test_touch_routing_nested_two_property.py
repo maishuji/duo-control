@@ -160,6 +160,13 @@ def put(name, values):
     xinput('set-prop', contract['pointer'], '--type=float', '--format=32',
            name, *(str(value) for value in values))
 first, second = contract['first'], contract['second']
+if contract.get('resume_second'):
+    if matrix(first) != contract['saved_first'] or matrix(second) != contract['expected_second']:
+        sys.exit(3)
+    put(second, contract['saved_second'])
+    if matrix(first) != contract['saved_first'] or matrix(second) != contract['saved_second']:
+        sys.exit(7)
+    sys.exit(0)
 if matrix(first) != contract['expected_first'] or matrix(second) != contract['expected_second']:
     sys.exit(3)
 put(first, contract['saved_first'])
@@ -211,6 +218,18 @@ if matrix(first) != contract['saved_first'] or matrix(second) != contract['saved
             self.assertEqual(rescue().returncode, 3)
             self.assertEqual((matrix(ctm_name), matrix(name)),
                              (saved_ctm, proposed_synthetic))
+
+            # A distinct, explicitly selected second-only contract can
+            # continue from a separately confirmed mixed-state readback.
+            contract["resume_second"] = True
+            set_matrix(name, external)
+            self.assertEqual(rescue().returncode, 3)
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (saved_ctm, external))
+            set_matrix(name, proposed_synthetic)
+            self.assertEqual(rescue().returncode, 0)
+            self.assertEqual((matrix(ctm_name), matrix(name)),
+                             (saved_ctm, saved_synthetic))
         finally:
             if server.poll() is None:
                 server.terminate()
