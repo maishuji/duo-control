@@ -72,9 +72,9 @@ fixtures refuse stylus/duplicate candidates, mismatched VID:PID or sysfs
 binding, malformed matrices, changed outputs and missing/non-X11 session
 labels. The host adapter has no setter, session authentication or write
 authorization. Even two matching snapshots do not eliminate races. The
-[logind/X11 session investigation](x11-session-observation.md) documents a
-process-membership check that failed in the current tool process; it does not
-establish whether the installed GUI launch path has the same limitation.
+[logind/X11 session investigation](x11-session-observation.md) documents PID
+membership checks that failed for the tool and existing KDE user services; it
+does not establish the installed GUI's exact launch-path behavior.
 
 A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical
@@ -139,13 +139,15 @@ The read-only host adapter is **not** an application action and its snapshots
 are not capabilities. A live GX650RX setter remains blocked by two independent
 gates:
 
-- **Process/session binding:** run the normally installed GUI, identify its
-  exact PID, query logind for that PID, and verify the returned active local
-  X11 session matches the X server and KScreen being inspected. In the editor
-  process this PID query failed even though its inherited `XDG_SESSION_ID`
-  named an active session; never promote that environment label to authority.
-  Refuse logout, a changed server, a missing/ambiguous ELAN node or changed
-  output geometry rather than guessing from an earlier capture.
+- **Server/session binding:** run the normally installed GUI and identify the
+  authenticated X server it reaches, then establish a trustworthy link between
+  that server, active local seat/session, KScreen and physical input. A logind
+  PID query failed for the editor process **and** for existing KWin, Plasma and
+  KDED user-service processes, although inherited `XDG_SESSION_ID` names an
+  active X11 session. Neither PID failure nor a matching environment label
+  authorizes a setter; an alternative binding is not yet verified. Refuse
+  logout, a changed server, missing/ambiguous ELAN node or changed output
+  geometry rather than guessing from an earlier capture.
 - **Independent recovery:** first prove both XInput properties and every
   failure ordering on an isolated *synthetic touchscreen*, including a setter
   that may have applied despite a timeout, partial readback, GUI termination,
