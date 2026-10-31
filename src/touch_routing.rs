@@ -326,6 +326,72 @@ fn valid_matrix(matrix: TouchMatrix) -> bool {
         && determinant.abs() > f64::EPSILON
 }
 
+/// Parse the device node and VID:PID from a captured XInput property listing.
+/// This neither identifies an active X server nor verifies the node in sysfs.
+pub fn parse_xinput_identity(snapshot: &str) -> Result<(String, u16, u16), TouchRouteError> {
+    if snapshot.len() > 16_384 || snapshot.lines().count() > 128 {
+        return Err(TouchRouteError::InvalidProperties);
+    }
+    let mut node = None;
+    let mut product = None;
+    for line in snapshot.lines().map(str::trim) {
+        let (remainder, slot) = if let Some(rest) = line.strip_prefix("Device Node (") {
+            (rest, &mut node)
+        } else if let Some(rest) = line.strip_prefix("Device Product ID (") {
+            let value = parse_identity_property(rest)?;
+            let (vendor, device) = value
+                .split_once(',')
+                .ok_or(TouchRouteError::InvalidProperties)?;
+            let vendor = vendor
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| TouchRouteError::InvalidProperties)?;
+            let device = device
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| TouchRouteError::InvalidProperties)?;
+            if product.replace((vendor, device)).is_some() {
+                return Err(TouchRouteError::InvalidProperties);
+            }
+            continue;
+        } else {
+            continue;
+        };
+        let value = parse_identity_property(remainder)?;
+        let path = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or(TouchRouteError::InvalidProperties)?;
+        let number = path
+            .strip_prefix("/dev/input/event")
+            .ok_or(TouchRouteError::InvalidProperties)?;
+        if number.is_empty()
+            || number.len() > 10
+            || !number.bytes().all(|c| c.is_ascii_digit())
+            || slot.replace(path.to_owned()).is_some()
+        {
+            return Err(TouchRouteError::InvalidProperties);
+        }
+    }
+    let (vendor, device) = product.ok_or(TouchRouteError::InvalidProperties)?;
+    Ok((
+        node.ok_or(TouchRouteError::InvalidProperties)?,
+        vendor,
+        device,
+    ))
+}
+
+fn parse_identity_property(text: &str) -> Result<&str, TouchRouteError> {
+    let (id, value) = text
+        .split_once("): ")
+        .or_else(|| text.split_once("):\t"))
+        .ok_or(TouchRouteError::InvalidProperties)?;
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(TouchRouteError::InvalidProperties);
+    }
+    Ok(value.trim())
+}
+
 /// Parse both XInput matrix properties from one captured `xinput --list-props` response.
 ///
 /// This parser does not query the X server or identify a live device. A caller
@@ -444,6 +510,36 @@ mod tests {
             device,
             outputs,
             properties: before(),
+        }
+    }
+
+    #[test]
+    fn captured_xinput_properties_report_node_and_decimal_vid_pid() {
+        let snapshot =
+            "Device Node (321):\t\"/dev/input/event10\"\nDevice Product ID (322):\t1267, 10842\n";
+        assert_eq!(
+            parse_xinput_identity(snapshot),
+            Ok(("/dev/input/event10".into(), 0x04f3, 0x2a5a))
+        );
+    }
+
+    #[test]
+    fn captured_identity_refuses_duplicate_missing_or_malformed_properties() {
+        let node = "Device Node (321): \"/dev/input/event10\"\n";
+        let ids = "Device Product ID (322): 1267, 10842\n";
+        for snapshot in [
+            node.to_owned(),
+            ids.to_owned(),
+            format!("{node}{node}{ids}"),
+            format!("{node}{ids}{ids}"),
+            format!("{node}Device Product ID (322): 1267, 99999"),
+            format!("Device Node (321): \"/tmp/fake\"\n{ids}"),
+            format!("Device Node (321): \"/dev/input/event10\" trailing\n{ids}"),
+        ] {
+            assert_eq!(
+                parse_xinput_identity(&snapshot),
+                Err(TouchRouteError::InvalidProperties)
+            );
         }
     }
 

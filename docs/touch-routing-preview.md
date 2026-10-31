@@ -22,10 +22,14 @@ other layouts, overlapping/side-by-side outputs, missing/ambiguous devices and
 malformed XInput matrix readback. A bounded parser accepts both XInput matrix
 lines from one captured `xinput --list-props` response, rejecting missing,
 duplicate, malformed and nonfinite values; it ignores XInput's separate
-`libinput Calibration Matrix Default` line. This is not a live device reader or
-proof that two properties form an atomic snapshot. A `System` profile returns
-no plan; a `Relative` profile is refused because it cannot be derived from an absolute
-coordinate transformation. Upper/lower absolute previews derive a normalized
+`libinput Calibration Matrix Default` line. A second bounded parser reads the
+captured `Device Node` and decimal `Device Product ID` (VID:PID), refusing
+missing/duplicate/malformed properties and non-event nodes. A read-only X11
+observation on 2026-10-31 found ELAN finger XInput ID 22, event10 and
+1267:10842 (`04f3:2a5a`); these IDs can change. Neither parser is a live
+reader or proof that two properties form an atomic snapshot. A `System` profile
+returns no plan; a `Relative` profile is refused because it cannot be derived
+from an absolute coordinate transformation. Upper/lower absolute previews derive a normalized
 rectangle from the **observed** output positions and sizes, not the fixed
 fractions in the owner's script. They propose resetting the libinput calibration
 matrix to identity and applying a target-region XInput coordinate transformation
