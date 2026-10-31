@@ -33,6 +33,15 @@ matrix, while retaining both observed matrices in the preview. The correct
 interaction and write ordering of these two properties has **not** been
 validated on an actual X server.
 
+The additional pure `preview_observed_touch_route` compares two *caller-supplied*
+X11 session labels, XInput IDs, device nodes, physical lifetime labels, device
+metadata, full layouts and matrix readbacks before producing the same inert
+preview. It rejects empty provenance and any changed value; equality is not
+a trusted read-only adapter. There is still no source that obtains, validates or
+binds these values to the real X server, sysfs lifetime or an independent
+recovery owner. Fake tests cover replacement with a reused XInput ID, session,
+node, property, device and layout drift; none is a host read or write.
+
 A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical
 panel, a mutable XInput ID, or a unique sysfs lifetime; **do not feed the

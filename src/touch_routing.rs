@@ -45,6 +45,57 @@ pub struct TouchOutput {
     pub rotation: u32,
 }
 
+/// Caller-supplied provenance for one captured read-only X11 observation.
+/// Labels do not authenticate a server, device node or physical device.
+#[derive(Debug, Clone, Copy)]
+pub struct TouchObservation<'a> {
+    /// Session/server label supplied by the caller.
+    pub session: &'a str,
+    /// Ephemeral XInput device ID; not sufficient on its own.
+    pub xinput_id: u32,
+    /// Device node reported for the selected device.
+    pub device_node: &'a str,
+    /// Stable-for-this-lifetime physical input identity supplied by the caller.
+    pub lifetime: &'a str,
+    /// One captured physical touch candidate.
+    pub device: &'a TouchDevice,
+    /// All captured output geometries.
+    pub outputs: &'a [TouchOutput],
+    /// Both captured XInput matrices.
+    pub properties: TouchProperties,
+}
+
+/// Compare two caller-supplied captures before deriving an inert preview.
+///
+/// Equal labels and snapshots are not authentication or write authorization;
+/// there is no host reader, recovery worker or atomic XInput transaction here.
+pub fn preview_observed_touch_route(
+    profile: TouchProfile,
+    baseline: TouchObservation<'_>,
+    fresh: TouchObservation<'_>,
+) -> Result<Option<TouchRoutePreview>, TouchRouteError> {
+    if baseline.session.is_empty()
+        || baseline.lifetime.is_empty()
+        || baseline.device_node.is_empty()
+        || baseline.xinput_id == 0
+        || fresh.session != baseline.session
+        || fresh.lifetime != baseline.lifetime
+        || fresh.device_node != baseline.device_node
+        || fresh.xinput_id != baseline.xinput_id
+        || fresh.device != baseline.device
+        || fresh.outputs != baseline.outputs
+        || fresh.properties != baseline.properties
+    {
+        return Err(TouchRouteError::ChangedSincePreview);
+    }
+    preview_touch_route(
+        profile,
+        std::slice::from_ref(fresh.device),
+        fresh.outputs,
+        fresh.properties,
+    )
+}
+
 /// Nine row-major values of an XInput coordinate or libinput calibration matrix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchMatrix(pub [f64; 9]);
@@ -379,6 +430,115 @@ mod tests {
             calibration: TouchMatrix([1.0, 0.0, 0.0, 0.0, 0.685714, 0.0, 0.0, 0.0, 1.0]),
             transformation: TouchMatrix::IDENTITY,
         }
+    }
+
+    fn observation<'a>(
+        device: &'a TouchDevice,
+        outputs: &'a [TouchOutput],
+    ) -> TouchObservation<'a> {
+        TouchObservation {
+            session: "x11-session-a",
+            xinput_id: 17,
+            device_node: "/dev/input/event8",
+            lifetime: "physical-kobject-a",
+            device,
+            outputs,
+            properties: before(),
+        }
+    }
+
+    #[test]
+    fn stable_captured_identity_can_produce_only_an_inert_preview() {
+        let device = device();
+        let outputs = outputs();
+        let seen = observation(&device, &outputs);
+        let preview = preview_observed_touch_route(TouchProfile::Lower, seen, seen)
+            .expect("matching observations")
+            .expect("absolute preview");
+        assert_eq!(preview.output_name, "DisplayPort-0");
+    }
+
+    #[test]
+    fn captured_identity_refuses_reused_xinput_id_and_session_or_property_drift() {
+        let device = device();
+        let outputs = outputs();
+        let seen = observation(&device, &outputs);
+        for changed in [
+            TouchObservation {
+                lifetime: "replacement",
+                ..seen
+            },
+            TouchObservation {
+                session: "other-session",
+                ..seen
+            },
+            TouchObservation {
+                device_node: "/dev/input/event9",
+                ..seen
+            },
+            TouchObservation {
+                properties: TouchProperties {
+                    calibration: TouchMatrix::IDENTITY,
+                    ..seen.properties
+                },
+                ..seen
+            },
+        ] {
+            assert_eq!(
+                preview_observed_touch_route(TouchProfile::Upper, seen, changed),
+                Err(TouchRouteError::ChangedSincePreview)
+            );
+        }
+    }
+
+    #[test]
+    fn captured_observation_refuses_missing_provenance_and_layout_change() {
+        let device = device();
+        let outputs = outputs();
+        let baseline = observation(&device, &outputs);
+        for invalid in [
+            TouchObservation {
+                session: "",
+                ..baseline
+            },
+            TouchObservation {
+                lifetime: "",
+                ..baseline
+            },
+            TouchObservation {
+                device_node: "",
+                ..baseline
+            },
+            TouchObservation {
+                xinput_id: 0,
+                ..baseline
+            },
+        ] {
+            assert_eq!(
+                preview_observed_touch_route(TouchProfile::Lower, invalid, invalid),
+                Err(TouchRouteError::ChangedSincePreview)
+            );
+        }
+        let mut changed_outputs = outputs.clone();
+        changed_outputs[1].y += 1;
+        assert_eq!(
+            preview_observed_touch_route(
+                TouchProfile::Lower,
+                baseline,
+                observation(&device, &changed_outputs)
+            ),
+            Err(TouchRouteError::ChangedSincePreview)
+        );
+        let mut changed_device = device.clone();
+        changed_device.finger = false;
+        assert_eq!(
+            preview_observed_touch_route(
+                TouchProfile::Lower,
+                baseline,
+                observation(&changed_device, &outputs)
+            ),
+            Err(TouchRouteError::ChangedSincePreview)
+        );
     }
 
     #[test]
