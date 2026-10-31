@@ -44,7 +44,12 @@ post-trial readback is close to the proposed matrices, and both current
 properties exactly match that post-trial readback. It refuses drift of either
 property. **This is not a rollback:** it has no writer, independent process,
 trusted device lifetime, timeout or protection against a change after the
-check. It must not be used as a live rescue implementation.
+check. `conditional_partial_return` handles only the narrower case where one
+property has a confirmed post-write readback and the other is exactly its
+pre-trial value. It refuses a missing readback, changed other property or
+external drift; if a timed-out second setter took effect, there is no safe
+partial-return suggestion. Neither method proves ownership or writes anything.
+They must not be used as live rescue implementations.
 
 ## Disposable X11 smoke
 

@@ -13,6 +13,13 @@ pub enum TouchProfile {
     Relative,
 }
 
+/// The exact XInput property hypothetically changed by one trial step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchProperty {
+    Calibration,
+    Transformation,
+}
+
 /// A device candidate from a separately obtained X11 and physical-input inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TouchDevice {
@@ -65,6 +72,54 @@ pub struct TouchRoutePreview {
 }
 
 impl TouchRoutePreview {
+    fn matches_snapshots(&self, device: &TouchDevice, outputs: &[TouchOutput]) -> bool {
+        device == &self.device_snapshot
+            && outputs.len() == 2
+            && outputs.iter().find(|output| output.name == "eDP") == Some(&self.output_snapshots[0])
+            && outputs.iter().find(|output| output.name == "DisplayPort-0")
+                == Some(&self.output_snapshots[1])
+    }
+
+    /// Suggest only the previously observed value of the first property after
+    /// a *confirmed* partial trial. A second setter that may have taken effect
+    /// without a readback makes this path refuse. This method performs no write.
+    pub fn conditional_partial_return(
+        &self,
+        property: TouchProperty,
+        device: &TouchDevice,
+        outputs: &[TouchOutput],
+        observed_after: Option<TouchMatrix>,
+        current: TouchProperties,
+    ) -> Result<TouchMatrix, TouchRouteError> {
+        if !self.matches_snapshots(device, outputs) {
+            return Err(TouchRouteError::ChangedSincePreview);
+        }
+        let (saved, proposed, current_changed, other_saved, other_current) = match property {
+            TouchProperty::Calibration => (
+                self.before.calibration,
+                self.proposed.calibration,
+                current.calibration,
+                self.before.transformation,
+                current.transformation,
+            ),
+            TouchProperty::Transformation => (
+                self.before.transformation,
+                self.proposed.transformation,
+                current.transformation,
+                self.before.calibration,
+                current.calibration,
+            ),
+        };
+        if other_current != other_saved
+            || !observed_after.is_some_and(|confirmed| {
+                near_proposal(confirmed, proposed) && current_changed == confirmed
+            })
+        {
+            return Err(TouchRouteError::UnownedMapping);
+        }
+        Ok(saved)
+    }
+
     /// Suggest the old matrices only when a hypothetical trial's readbacks and
     /// input/output snapshots still match. Matching values do not prove ownership.
     /// Never writes.
@@ -79,22 +134,10 @@ impl TouchRoutePreview {
         observed_after: TouchProperties,
         current: TouchProperties,
     ) -> Result<TouchProperties, TouchRouteError> {
-        if device != &self.device_snapshot
-            || outputs.len() != 2
-            || outputs.iter().find(|output| output.name == "eDP") != Some(&self.output_snapshots[0])
-            || outputs.iter().find(|output| output.name == "DisplayPort-0")
-                != Some(&self.output_snapshots[1])
-        {
+        if !self.matches_snapshots(device, outputs) {
             return Err(TouchRouteError::ChangedSincePreview);
         }
-        let near_proposal = |actual: TouchMatrix, proposed: TouchMatrix| {
-            valid_matrix(actual)
-                && actual
-                    .0
-                    .iter()
-                    .zip(proposed.0)
-                    .all(|(actual, proposed)| (actual - proposed).abs() <= 0.000001)
-        };
+
         if !near_proposal(observed_after.calibration, self.proposed.calibration)
             || !near_proposal(observed_after.transformation, self.proposed.transformation)
             || observed_after != current
@@ -213,6 +256,15 @@ pub fn preview_touch_route(
         before,
         proposed,
     }))
+}
+
+fn near_proposal(actual: TouchMatrix, proposed: TouchMatrix) -> bool {
+    valid_matrix(actual)
+        && actual
+            .0
+            .iter()
+            .zip(proposed.0)
+            .all(|(actual, proposed)| (actual - proposed).abs() <= 0.000001)
 }
 
 fn valid_matrix(matrix: TouchMatrix) -> bool {
@@ -499,6 +551,106 @@ mod tests {
         assert_eq!(
             plan.conditional_return(&device(), &outputs(), unrelated, unrelated),
             Err(TouchRouteError::UnownedMapping)
+        );
+    }
+
+    #[test]
+    fn partial_second_setter_failure_only_suggests_return_of_confirmed_first_property() {
+        let plan = preview_touch_route(TouchProfile::Lower, &[device()], &outputs(), before())
+            .expect("layout")
+            .expect("preview");
+        let half_applied = TouchProperties {
+            calibration: plan.proposed.calibration,
+            transformation: before().transformation,
+        };
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Calibration,
+                &device(),
+                &outputs(),
+                Some(plan.proposed.calibration),
+                half_applied,
+            ),
+            Ok(before().calibration)
+        );
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Calibration,
+                &device(),
+                &outputs(),
+                None,
+                half_applied,
+            ),
+            Err(TouchRouteError::UnownedMapping)
+        );
+        let mut after_timeout = half_applied;
+        after_timeout.transformation = plan.proposed.transformation;
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Calibration,
+                &device(),
+                &outputs(),
+                Some(plan.proposed.calibration),
+                after_timeout,
+            ),
+            Err(TouchRouteError::UnownedMapping)
+        );
+        let mut drifted = half_applied;
+        drifted.calibration.0[5] = 0.1;
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Calibration,
+                &device(),
+                &outputs(),
+                Some(plan.proposed.calibration),
+                drifted,
+            ),
+            Err(TouchRouteError::UnownedMapping)
+        );
+    }
+
+    #[test]
+    fn partial_transformation_return_refuses_changed_layout_or_device() {
+        let plan = preview_touch_route(TouchProfile::Upper, &[device()], &outputs(), before())
+            .expect("layout")
+            .expect("preview");
+        let half_applied = TouchProperties {
+            calibration: before().calibration,
+            transformation: plan.proposed.transformation,
+        };
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Transformation,
+                &device(),
+                &outputs(),
+                Some(plan.proposed.transformation),
+                half_applied,
+            ),
+            Ok(before().transformation)
+        );
+        let mut layout = outputs();
+        layout[1].y += 1;
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Transformation,
+                &device(),
+                &layout,
+                Some(plan.proposed.transformation),
+                half_applied,
+            ),
+            Err(TouchRouteError::ChangedSincePreview)
+        );
+        let mut replaced = device();
+        replaced.product = 0x31f7;
+        assert_eq!(
+            plan.conditional_partial_return(
+                TouchProperty::Transformation,
+                &replaced,
+                &outputs(),
+                Some(plan.proposed.transformation),
+                half_applied,
+            ),
+            Err(TouchRouteError::ChangedSincePreview)
         );
     }
 
