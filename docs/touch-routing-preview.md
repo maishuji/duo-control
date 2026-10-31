@@ -63,7 +63,10 @@ reader has been wired to the application. An injectable
 an owned **unverified** snapshot and inert upper/lower previews. The separate
 `touch_routing::host::HostObservationSource` reads KScreen and sysfs, and runs
 pinned `/usr/bin/xinput --list --short` and `--list-props <numeric-id>` with a
-five-second timeout and a 64-KiB limit per output stream. Fake tests check
+five-second timeout and a 64-KiB limit per output stream. The assembler ignores
+disconnected KScreen connectors when selecting the two active surfaces, but
+refuses any third connected connector or a disconnected connector marked enabled.
+Its full KScreen inventory remains part of the drift comparison. Fake tests check
 command arguments, failures, timeout/reaping and size limits; observation
 fixtures refuse stylus/duplicate candidates, mismatched VID:PID or sysfs
 binding, malformed matrices, changed outputs and missing/non-X11 session
@@ -90,6 +93,25 @@ pre-trial value. It refuses a missing readback, changed other property or
 external drift; if a timed-out second setter took effect, there is no safe
 partial-return suggestion. Neither method proves ownership or writes anything.
 They must not be used as live rescue implementations.
+
+## Read-only X11 observation smoke
+
+On 2026-11-01, the active GX650RX X11 KScreen inventory contained two
+connected enabled outputs (`eDP` and `DisplayPort-0`) and ten disconnected
+connectors. Initially the assembler refused the full inventory as an
+unsupported layout; a regression test now covers disconnected connectors,
+while still refusing a third connected output. An explicit, normally ignored
+Rust test then captured two equal **unverified** snapshots through the real
+read-only host adapter. Run only on the intended X11 host with access to the
+existing KScreen service:
+
+```sh
+cargo +1.89.0 test --locked --lib touch_routing::host::tests::reads_unverified_snapshot_on_current_x11_session -- --ignored
+```
+
+This does not establish PID-to-logind session membership, the physical display
+behind either connector, or a race-free snapshot; it makes no routing changes.
+The test does not run in the default suite or on a different host by design.
 
 ## Disposable X11 smoke
 

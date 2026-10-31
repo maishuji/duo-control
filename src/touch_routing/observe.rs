@@ -121,11 +121,21 @@ pub fn observe_touch_route(
         return Err(ObserveError::InconsistentSource);
     }
     let kscreen_outputs = source.kscreen_outputs().map_err(ObserveError::Source)?;
-    if kscreen_outputs.len() != 2 {
+    if kscreen_outputs
+        .iter()
+        .any(|output| !output.connected && output.enabled)
+    {
+        return Err(ObserveError::Route(TouchRouteError::UnsupportedLayout));
+    }
+    let connected_outputs: Vec<_> = kscreen_outputs
+        .iter()
+        .filter(|output| output.connected)
+        .collect();
+    if connected_outputs.len() != 2 {
         return Err(ObserveError::Route(TouchRouteError::UnsupportedLayout));
     }
     let mut projected = Vec::with_capacity(2);
-    for output in &kscreen_outputs {
+    for output in connected_outputs {
         if !matches!(output.name.as_str(), "eDP" | "DisplayPort-0")
             || !output.connected
             || !output.enabled
@@ -404,6 +414,30 @@ mod tests {
         ));
         let mut source = fake();
         source.outputs[1].connected = false;
+        assert!(matches!(
+            observe_touch_route(&source, session(), None),
+            Err(ObserveError::Route(TouchRouteError::UnsupportedLayout))
+        ));
+    }
+
+    #[test]
+    fn ignores_disconnected_kscreen_connectors_but_refuses_extra_connected_outputs() {
+        let mut source = fake();
+        let mut disconnected = output("HDMI-A-1", 0, 1080, false);
+        disconnected.connected = false;
+        disconnected.enabled = false;
+        disconnected.current_mode = None;
+        source.outputs.push(disconnected);
+        let snapshot = observe_touch_route(&source, session(), None)
+            .expect("disconnected connectors do not change active geometry");
+        assert_eq!(snapshot.outputs.len(), 2);
+        assert_eq!(snapshot.kscreen_outputs.len(), 3);
+        source.outputs[2].enabled = true;
+        assert!(matches!(
+            observe_touch_route(&source, session(), None),
+            Err(ObserveError::Route(TouchRouteError::UnsupportedLayout))
+        ));
+        source.outputs[2].connected = true;
         assert!(matches!(
             observe_touch_route(&source, session(), None),
             Err(ObserveError::Route(TouchRouteError::UnsupportedLayout))

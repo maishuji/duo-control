@@ -188,6 +188,27 @@ mod tests {
         }
     }
 
+    /// Opt-in evidence capture; inherited session labels remain untrusted.
+    #[test]
+    #[ignore = "read-only GX650RX/X11 session check; never authenticates the caller"]
+    fn reads_unverified_snapshot_on_current_x11_session() {
+        use super::super::observe::{SessionContext, observe_touch_route};
+
+        let session_type = std::env::var("XDG_SESSION_TYPE").expect("XDG_SESSION_TYPE");
+        let session_id = std::env::var("XDG_SESSION_ID").expect("XDG_SESSION_ID");
+        let display = std::env::var("DISPLAY").expect("DISPLAY");
+        let context = SessionContext {
+            session_type: &session_type,
+            session_id: &session_id,
+            display: &display,
+        };
+        let source = HostObservationSource::new();
+        let first = observe_touch_route(&source, context, None).expect("first read-only capture");
+        let second = observe_touch_route(&source, context, Some(&first))
+            .expect("unchanged second read-only capture");
+        assert_eq!(first, second);
+    }
+
     #[test]
     fn allows_only_listing_and_numeric_property_arguments() {
         let _guard = EXECUTABLE_FIXTURE.lock().unwrap();
