@@ -1,4 +1,5 @@
 pub mod panel_backlight;
+pub mod persistent;
 #[cfg(all(feature = "experimental-screenpad-brightness", test))]
 mod screenpad_transaction;
 #[cfg(feature = "experimental-screenpad-brightness")]
