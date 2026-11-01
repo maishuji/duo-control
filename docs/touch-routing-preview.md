@@ -113,6 +113,49 @@ This does not establish PID-to-logind session membership, the physical display
 behind either connector, or a race-free snapshot; it makes no routing changes.
 The test does not run in the default suite or on a different host by design.
 
+## Isolated headless Xorg test environment
+
+An **optional** `tests/test_touch_routing_isolated_xorg.py` smoke starts the
+real Xorg server with a dummy video module inside bubblewrap: read-only host
+filesystem, isolated `/dev`, empty `/sys`, separate `/tmp` and `/run`, no
+inherited desktop display or Xauthority, no network and no host input/DRM
+device nodes. It creates temporary X11 authorization and checks only a virtual
+pointer; it never creates a kernel uinput device or loads the ELAN. The normal
+Python suite skips this test unless `DUO_TEST_DUMMY_DRIVER` names an existing,
+locally verified `dummy_drv.so`. It never installs or downloads a package.
+
+On the 2026-11-01 Debian host, `xserver-xorg-video-dummy` version
+`1:0.4.0-1` was downloaded **only** into ignored `.private/` and checked
+against apt metadata SHA256
+`4a91e5851e872a0de4ea0137d835d97c68191c760053ddfc0c5809370d8568dc`.
+No system package was installed. The following optional local setup needs
+Debian apt network access and writes only to the ignored lab directory:
+
+```sh
+mkdir -p .private/x11-isolated-lab/package
+cd .private/x11-isolated-lab
+apt download xserver-xorg-video-dummy=1:0.4.0-1
+sha256sum 'xserver-xorg-video-dummy_1%3a0.4.0-1_amd64.deb'
+dpkg-deb --extract 'xserver-xorg-video-dummy_1%3a0.4.0-1_amd64.deb' package
+```
+
+Verify the checksum against the **current trusted apt metadata** before
+extracting; the above digest is evidence from this host, not a promise that a
+future repository version has the same archive. From the repository root:
+
+```sh
+DUO_TEST_DUMMY_DRIVER=.private/x11-isolated-lab/package/usr/lib/xorg/modules/drivers/dummy_drv.so python3 -m unittest tests.test_touch_routing_isolated_xorg -v
+```
+
+This optional test passed here with the isolated dummy driver, including an
+Xorg log check for `AutoAddDevices=false` and no DRM/udev device additions.
+Earlier, hiding only `/dev` did **not** prevent Xorg from discovering host GPU
+metadata through `/sys`; the test now hides both. This is an environment gate,
+not a two-property libinput test: connecting a synthetic uinput touchscreen
+would still create a **kernel-global** input device visible to the active host
+session. Do not add it without separately isolating that side effect and
+proving Xorg sees only the intended event node.
+
 ## Disposable X11 smoke
 
 `tests/test_touch_routing_nested_x11.py` starts its own Xephyr server using
