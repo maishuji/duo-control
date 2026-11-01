@@ -221,8 +221,13 @@ restores calibration then CTM with readback after each write. This watcher does
 not depend on the GUI writer remaining alive, but **the fixture still owns the
 Xorg server and starts the watcher**. It has no durable record, session or
 device-lifetime authentication, independent supervision after fixture death,
-or safe policy for a setter with ambiguous completion. It is not a production
-recovery owner.
+or safe policy for a **server-side** setter with ambiguous completion. A
+separate failure injection makes the writer exit nonzero *after* both setter
+subprocesses and readbacks completed. The watcher observes both proposed
+values but refuses to restore automatically without the writer's success
+acknowledgement; the disposable server is discarded. This tests a lost
+**client** acknowledgement, not a setter that timed out inside Xorg. It is
+not a production recovery owner.
 
 This proves a two-property setter/readback path exists with a real libinput
 virtual touchscreen, **not** that the application's proposed matrices route

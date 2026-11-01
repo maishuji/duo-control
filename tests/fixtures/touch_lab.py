@@ -131,7 +131,7 @@ def put(label, values):
         label, *(str(value) for value in values))
 a, b = "Coordinate Transformation Matrix", "libinput Calibration Matrix"
 saved, expected = contract["saved"], contract["expected"]
-if sys.argv[1] == "write-and-exit":
+if sys.argv[1] in ("write-and-exit", "write-without-ack"):
     if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
         raise RuntimeError("writer baseline drift")
     put(a, expected[0])
@@ -140,7 +140,9 @@ if sys.argv[1] == "write-and-exit":
     put(b, expected[1])
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("second readback failed")
-    os._exit(0)  # Test-only abrupt client exit after both acknowledged writes.
+    # The second case simulates a lost client acknowledgement *after* both
+    # setter subprocesses completed; this is not a server-side timeout.
+    os._exit(9 if sys.argv[1] == "write-without-ack" else 0)
 elif sys.argv[1] == "write-first-and-exit":
     if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
         raise RuntimeError("first-only writer baseline drift")
@@ -148,18 +150,23 @@ elif sys.argv[1] == "write-first-and-exit":
     if [matrix(a), matrix(b)] != [tuple(expected[0]), tuple(saved[1])]:
         raise RuntimeError("first-only write readback failed")
     os._exit(0)
-elif sys.argv[1] == "watch":
+elif sys.argv[1] in ("watch", "watch-unknown"):
     if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
         raise RuntimeError("watcher baseline drift")
     # This separate test-only process owns the writer-child wait and return.
-    writer = subprocess.run((sys.executable, "-c", sys.argv[3],
-                             "write-and-exit", sys.argv[2]),
+    action = "write-without-ack" if sys.argv[1] == "watch-unknown" else "write-and-exit"
+    writer = subprocess.run((sys.executable, "-c", sys.argv[3], action, sys.argv[2]),
                             stdin=subprocess.DEVNULL, capture_output=True,
                             text=True, timeout=2, check=False)
-    if writer.returncode != 0:
-        raise RuntimeError("writer exited without confirmed acknowledgement")
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("watcher readback drift: refuse")
+    if sys.argv[1] == "watch-unknown":
+        if writer.returncode == 0:
+            raise RuntimeError("unknown-completion fixture unexpectedly acknowledged")
+        print("isolated watcher refused unacknowledged second write")
+        sys.exit(0)  # No return, even though both setter values are visible.
+    if writer.returncode != 0:
+        raise RuntimeError("writer exited without confirmed acknowledgement")
     put(b, saved[1])
     if [matrix(a), matrix(b)] != [tuple(expected[0]), tuple(saved[1])]:
         raise RuntimeError("watcher partial return mismatch")
@@ -200,7 +207,11 @@ else:
                 or (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal)):
             raise RuntimeError("isolated watcher did not return both properties")
         print("separate synthetic watcher triggered return", flush=True)
-        run(sys.executable, "-c", worker, "write-and-exit", contract, env=env)
+        unknown = run(sys.executable, "-c", worker, "watch-unknown", contract, worker, env=env)
+        if ("isolated watcher refused unacknowledged second write" not in unknown.stdout
+                or (matrix(ctm), matrix(cal)) != (proposed_ctm, proposed_cal)):
+            raise RuntimeError("watcher returned or misread uncertain write")
+        print("synthetic unacknowledged write retained for independent review", flush=True)
         external_cal = (.8, 0., 0., 0., 1., 0., 0., 0., 1.)
         put(cal, external_cal)  # Synthetic external change, only in disposable Xorg.
         if (matrix(ctm), matrix(cal)) != (proposed_ctm, external_cal):
@@ -340,6 +351,7 @@ EndSection
                     "abrupt synthetic writer exit and separate returner passed" not in result.stdout or
                     "first-only synthetic libinput partial return passed" not in result.stdout or
                     "separate synthetic watcher triggered return" not in result.stdout or
+                    "synthetic unacknowledged write retained for independent review" not in result.stdout or
                     "synthetic external calibration drift refused without overwrite" not in result.stdout):
                 raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
             print("sandbox summary:", result.stdout.strip()[:600], flush=True)
