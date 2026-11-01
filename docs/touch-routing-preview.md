@@ -288,8 +288,11 @@ with a recovery route usable from the still-working upper screen. The GUI
 cannot be the sole keeper of saved XInput properties or the only way to
 restore those saved values. The inert `System` profile performs no write and
 is **not** a restoration command. A detached writer subprocess or an on-disk JSON file alone
-is not such an owner. No service, **durable** recovery record, process lock,
-or production setter is implemented for touch routing today.
+is not such an owner. `src/touch_routing/journal.rs` can prepare a single,
+opaque, file-and-directory-synced record in a caller-provided private directory;
+it neither serializes a writer after preparation nor stores a typed checkpoint.
+There is still **no durable recovery checkpoint**, independent service, process
+lock, or production setter for touch routing.
 
 `src/touch_routing/checkpoint.rs` now models an **in-memory, inert checkpoint**
 from a caller-supplied preview and baseline observation. Preparation refuses
@@ -311,11 +314,16 @@ It has **no session identity or physical lifetime proof, durable storage,
 authenticated reader, writer or independent owner**.
 Neither cloning it nor calling a suggestion is permission to change XInput.
 The writer and any rescue process must eventually be serialized by one owner.
-Before any production setter, specify the per-user record directory,
-exclusive lock, atomic-write/fsync ordering, permissions and recovery after
-restart
-before allowing even the first setter. A persisted record is evidence for
-investigation, not authorization to replay a mapping in a new session.
+Before any production setter, bind an authenticated owner to a typed
+checkpoint with a per-user record directory, exclusive lock across the entire
+transaction, atomic and ordered fsyncs for every state transition, permissions
+and tested recovery after restart, before allowing even the first setter.
+The opaque journal's exclusive creation and one-time sync prove only one
+prepared-file primitive: a crash can leave an incomplete entry, which must
+remain a refusal, not trigger automatic replay. Its caller-supplied path and
+payload are not verified device/session identity or a recovery channel. A
+persisted record is evidence for investigation, not authorization to replay a
+mapping in a new session.
 
 The remaining transitions to prove with fakes, then in the explicitly opt-in
 synthetic libinput session, are:

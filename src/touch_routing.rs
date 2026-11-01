@@ -3,6 +3,7 @@
 
 pub mod checkpoint;
 pub mod host;
+pub mod journal;
 pub mod observe;
 pub mod sysfs;
 
