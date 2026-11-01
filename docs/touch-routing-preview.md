@@ -36,9 +36,11 @@ from an absolute coordinate transformation. Upper/lower absolute previews derive
 rectangle from the **observed** output positions and sizes, not the fixed
 fractions in the owner's script. They propose resetting the libinput calibration
 matrix to identity and applying a target-region XInput coordinate transformation
-matrix, while retaining both observed matrices in the preview. The correct
-interaction and write ordering of these two properties has **not** been
-validated on an actual X server.
+matrix, while retaining both observed matrices in the preview. The exact
+planner-generated matrices and their interaction on the physical ELAN have
+**not** been validated. A separate disposable libinput touchscreen
+trial below confirms only that two properties can be changed and restored on
+an isolated X server.
 
 The additional pure `preview_observed_touch_route` compares two *caller-supplied*
 X11 session labels, XInput IDs, device nodes, physical lifetime labels, device
@@ -153,8 +155,42 @@ Earlier, hiding only `/dev` did **not** prevent Xorg from discovering host GPU
 metadata through `/sys`; the test now hides both. This is an environment gate,
 not a two-property libinput test: connecting a synthetic uinput touchscreen
 would still create a **kernel-global** input device visible to the active host
-session. Do not add it without separately isolating that side effect and
-proving Xorg sees only the intended event node.
+session. Do not add it to this default smoke: the separately authorized local
+trial below accepts that bounded side effect and proves Xorg sees only the
+intended event node.
+
+### Authorized, bounded local uinput experiment (2026-11-01)
+
+With the owner's explicit permission for a limited test on this workstation,
+we built a local **no-event** uinput touchscreen in ignored `.private/` (not an
+installed service or a shipped test). The helper has a 10-second alarm,
+parent-death termination and a distinct device name. A bubblewrap-contained
+Xorg dummy server received **only that event node** under `/dev/input`;
+`/dev/dri`, host X sockets, Xauthority and other input nodes were absent. For
+libinput to resolve the node, this experiment exposed host `/sys` **read-only**
+in the sandbox: Xorg could enumerate PCI GPU metadata, but had no access to the
+GPU device nodes. This differs from the optional, fully sysfs-hidden smoke
+above. uinput itself remains kernel-global: the host X server briefly listed
+the disposable device, even though it was never touched or configured there.
+
+The isolated server loaded `SyntheticTouch` as a libinput touchscreen and
+exposed both the actual `Coordinate Transformation Matrix` and `libinput
+Calibration Matrix`. Two bounded `xinput set-prop` commands targeted **only
+that isolated name and display**, with readback after each write. A second
+readback confirmed both original values after their return. No touch events
+were emitted. After each experiment, the synthetic sysfs entry and host
+XInput listing were checked: the disposable device was gone and the ELAN
+remained. The local lab source and logs are ignored and not a repeatable CI
+gate; no operator should run them by substituting the host `DISPLAY`.
+
+This proves a two-property setter/readback path exists with a real libinput
+virtual touchscreen, **not** that the application's proposed matrices route
+contacts correctly, that a timeout or crash can be recovered, that real ELAN
+properties are safe to change, or that X11 GUI/session identity is trusted.
+Next, make a reproducible opt-in fixture with strict device/display guards and
+exercise interrupted return with an independent recovery owner inside the
+sandbox. Only after that and the separate installed-GUI/session gate should a
+specifically authorized, reversible physical trial be considered.
 
 ## Disposable X11 smoke
 
