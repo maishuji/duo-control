@@ -210,7 +210,12 @@ independently supervised rescue service, an owner/GUI crash, an ambiguous
 server-side setter timeout or physical routing. A separate injected calibration
 change on the same synthetic device makes the returner refuse without changing
 either property; the disposable Xorg is then stopped, not used as a recipe for
-restoring externally changed physical state.
+restoring externally changed physical state. A separate first-only trial
+confirms that when the CTM setter completed but the calibration setter was
+never started, another short-lived client restores **only the CTM**, provided
+the calibration still equals its saved value. These controlled cases do not
+model a second setter that times out after applying or the loss of the Xorg
+owner.
 
 This proves a two-property setter/readback path exists with a real libinput
 virtual touchscreen, **not** that the application's proposed matrices route

@@ -141,6 +141,19 @@ if sys.argv[1] == "write-and-exit":
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("second readback failed")
     os._exit(0)  # Test-only abrupt client exit after both acknowledged writes.
+elif sys.argv[1] == "write-first-and-exit":
+    if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
+        raise RuntimeError("first-only writer baseline drift")
+    put(a, expected[0])
+    if [matrix(a), matrix(b)] != [tuple(expected[0]), tuple(saved[1])]:
+        raise RuntimeError("first-only write readback failed")
+    os._exit(0)
+elif sys.argv[1] == "return-first":
+    if [matrix(a), matrix(b)] != [tuple(expected[0]), tuple(saved[1])]:
+        raise RuntimeError("first-only state drift: return refused")
+    put(a, saved[0])
+    if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
+        raise RuntimeError("first-only return readback failed")
 elif sys.argv[1] == "return":
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("external drift: return refused")
@@ -158,6 +171,11 @@ else:
         if (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal):
             raise RuntimeError("post-worker return drift")
         print("abrupt synthetic writer exit and separate returner passed", flush=True)
+        run(sys.executable, "-c", worker, "write-first-and-exit", contract, env=env)
+        run(sys.executable, "-c", worker, "return-first", contract, env=env)
+        if (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal):
+            raise RuntimeError("post-first-only return drift")
+        print("first-only synthetic libinput partial return passed", flush=True)
         run(sys.executable, "-c", worker, "write-and-exit", contract, env=env)
         external_cal = (.8, 0., 0., 0., 1., 0., 0., 0., 1.)
         put(cal, external_cal)  # Synthetic external change, only in disposable Xorg.
@@ -296,9 +314,10 @@ EndSection
                                     capture_output=True, text=True, timeout=7, check=False)
             if (result.returncode or "both synthetic properties restored" not in result.stdout or
                     "abrupt synthetic writer exit and separate returner passed" not in result.stdout or
+                    "first-only synthetic libinput partial return passed" not in result.stdout or
                     "synthetic external calibration drift refused without overwrite" not in result.stdout):
                 raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
-            print("sandbox summary:", result.stdout.strip()[:300], flush=True)
+            print("sandbox summary:", result.stdout.strip()[:600], flush=True)
             log = scratch / "Xorg.log"
             if log.exists():
                 for line in log.read_text(errors="replace").splitlines():

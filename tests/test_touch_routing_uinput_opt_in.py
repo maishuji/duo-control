@@ -46,6 +46,7 @@ class OptInUinputTests(unittest.TestCase):
             self.assertIn("both real libinput properties wrote and read back", result.stdout)
             self.assertIn("both synthetic properties restored", result.stdout)
             self.assertIn("abrupt synthetic writer exit and separate returner passed", result.stdout)
+            self.assertIn("first-only synthetic libinput partial return passed", result.stdout)
             self.assertIn("synthetic external calibration drift refused without overwrite", result.stdout)
             self.assertIn("synthetic node removed: True", result.stdout)
         finally:
