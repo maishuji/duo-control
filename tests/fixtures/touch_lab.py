@@ -296,7 +296,7 @@ EndSection
                                     capture_output=True, text=True, timeout=7, check=False)
             if (result.returncode or "both synthetic properties restored" not in result.stdout or
                     "abrupt synthetic writer exit and separate returner passed" not in result.stdout or
-                                        "synthetic external calibration drift refused without overwrite" not in result.stdout):
+                    "synthetic external calibration drift refused without overwrite" not in result.stdout):
                 raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
             print("sandbox summary:", result.stdout.strip()[:300], flush=True)
             log = scratch / "Xorg.log"

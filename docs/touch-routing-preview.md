@@ -201,8 +201,8 @@ python3 -B -m unittest tests.test_touch_routing_uinput_opt_in -v
 This briefly creates a kernel-global touchscreen. It does not generate contacts
 or write to the host ELAN. The test skips without the opt-in variable and
 validates return readback both in-process and with separate, short-lived
-writer/returner clients in the sandbox. The writer deliberately exits abruptly after both acknowledged
-writes; the returner starts afterward. The fixture disappearance is checked
+writer/returner clients in the sandbox. The writer deliberately exits
+abruptly after both acknowledged writes; the returner starts afterward. The fixture disappearance is checked
 in host sysfs and XInput; if cleanup fails, stop testing and inspect the host
 before retrying. The client returner is manually invoked while its Xorg/uinput
 owner is still alive: this **tests a writer-client crash**, not a durable,
