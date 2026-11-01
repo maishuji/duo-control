@@ -3,7 +3,7 @@
 //! A candidate is not a write authorization. In particular, the caller-supplied
 //! identity and layout evidence cannot prove an independent recovery owner.
 
-use super::DisplayOutput;
+use super::{DisplayMode, DisplayOutput, DisplayPosition};
 
 /// Explicit desired state, rather than a blind inversion of the last reading.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +63,8 @@ pub enum Refusal {
     MissingMode,
     /// There is not exactly one connected enabled primary output with a mode.
     PrimaryUnavailable,
+    /// The request or supplied target states do not describe an On-to-Off transition.
+    WrongTransition,
 }
 
 /// An inert suggestion; neither the requested nor proposed state is a confirmed new observation.
@@ -161,6 +163,113 @@ pub fn preflight(
     })
 }
 
+/// Owned, inert restoration hint from caller-supplied evidence; never write authorization.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecoverySuggestion {
+    /// Mode reported for the target before it was disabled.
+    pub saved_mode: DisplayMode,
+    /// Target position reported before it was disabled.
+    pub position: DisplayPosition,
+}
+
+/// Preview an explicit On after a confirmed Off, without reading or changing the host.
+///
+/// All observations and identities are caller-supplied and unauthenticated. Matching
+/// snapshots cannot prove device identity or prevent a later layout change; callers
+/// must not treat this suggestion as authorization for a persistent write.
+pub fn recovery_preview(
+    baseline: Observation<'_>,
+    confirmed_off: Observation<'_>,
+    current_off: Observation<'_>,
+    target_name: &str,
+    requested: RequestedState,
+) -> Result<RecoverySuggestion, Refusal> {
+    let observations = [baseline, confirmed_off, current_off];
+    if observations
+        .iter()
+        .any(|observation| observation.session.is_empty() || observation.target_identity.is_empty())
+    {
+        return Err(Refusal::MissingIdentity);
+    }
+    if observations
+        .iter()
+        .any(|observation| observation.session != baseline.session)
+    {
+        return Err(Refusal::SessionChanged);
+    }
+    if observations
+        .iter()
+        .any(|observation| observation.target_identity != baseline.target_identity)
+    {
+        return Err(Refusal::TargetReplaced);
+    }
+    if requested != RequestedState::On {
+        return Err(Refusal::WrongTransition);
+    }
+    if confirmed_off.outputs != current_off.outputs {
+        return Err(Refusal::LayoutChanged);
+    }
+
+    let unique_target = |outputs: &[DisplayOutput]| -> Result<usize, Refusal> {
+        let mut matches = outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| output.name == target_name);
+        let (index, _) = matches.next().ok_or(Refusal::TargetMissing)?;
+        if matches.next().is_some() {
+            return Err(Refusal::AmbiguousTarget);
+        }
+        Ok(index)
+    };
+    let before_index = unique_target(baseline.outputs)?;
+    let off_index = unique_target(confirmed_off.outputs)?;
+    let before = &baseline.outputs[before_index];
+    let off = &confirmed_off.outputs[off_index];
+    if !before.connected || !off.connected {
+        return Err(Refusal::Disconnected);
+    }
+    if before.primary || off.primary {
+        return Err(Refusal::PrimaryTarget);
+    }
+    if !before.enabled || off.enabled || off.current_mode.is_some() {
+        return Err(Refusal::WrongTransition);
+    }
+    let saved_mode = before.current_mode.clone().ok_or(Refusal::MissingMode)?;
+
+    if baseline.outputs.len() != confirmed_off.outputs.len() || before_index != off_index {
+        return Err(Refusal::LayoutChanged);
+    }
+    let mut expected_off = before.clone();
+    expected_off.enabled = false;
+    expected_off.current_mode = None;
+    if &expected_off != off
+        || baseline
+            .outputs
+            .iter()
+            .zip(confirmed_off.outputs)
+            .enumerate()
+            .any(|(index, (original, confirmed))| index != before_index && original != confirmed)
+    {
+        return Err(Refusal::LayoutChanged);
+    }
+    let valid_primaries = |outputs: &[DisplayOutput]| {
+        let mut primaries = outputs.iter().filter(|output| output.primary);
+        primaries.next().is_some_and(|primary| {
+            primary.name != target_name
+                && primary.connected
+                && primary.enabled
+                && primary.current_mode.is_some()
+        }) && primaries.next().is_none()
+    };
+    if !valid_primaries(baseline.outputs) || !valid_primaries(confirmed_off.outputs) {
+        return Err(Refusal::PrimaryUnavailable);
+    }
+    Ok(RecoverySuggestion {
+        saved_mode,
+        position: before.position,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +307,300 @@ mod tests {
             target_identity: "owner-mapped-target-1",
             gui_available: true,
         }
+    }
+
+    fn off_layout() -> Vec<DisplayOutput> {
+        let mut outputs = layout();
+        outputs[1].enabled = false;
+        outputs[1].current_mode = None;
+        outputs
+    }
+
+    #[test]
+    fn recovery_previews_saved_mode_and_position_without_mutating_evidence() {
+        let mut before = layout();
+        before[1].position = DisplayPosition { x: 1920, y: 75 };
+        let mut off = before.clone();
+        off[1].enabled = false;
+        off[1].current_mode = None;
+        let saved = before[1].clone();
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On,
+            ),
+            Ok(RecoverySuggestion {
+                saved_mode: saved.current_mode.clone().expect("test mode"),
+                position: saved.position,
+            })
+        );
+        assert_eq!(before[1], saved);
+        assert_eq!(off[1].current_mode, None);
+    }
+
+    #[test]
+    fn recovery_refuses_missing_mode_and_wrong_transition() {
+        let mut before = layout();
+        let off = off_layout();
+        before[1].current_mode = None;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::MissingMode)
+        );
+        let before = layout();
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::Off
+            ),
+            Err(Refusal::WrongTransition)
+        );
+        let mut not_disabled = off.clone();
+        not_disabled[1].enabled = true;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&not_disabled),
+                observation(&not_disabled),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::WrongTransition)
+        );
+        let mut mode_retained = off.clone();
+        mode_retained[1].current_mode = before[1].current_mode.clone();
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&mode_retained),
+                observation(&mode_retained),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::WrongTransition)
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_other_output_drift_and_stale_off_snapshot() {
+        let before = layout();
+        let mut off = off_layout();
+        off[0].position.x += 10;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::LayoutChanged)
+        );
+        let off = off_layout();
+        let mut current = off.clone();
+        current[0].scale = 1.25;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&current),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::LayoutChanged)
+        );
+        let mut changed_target = off.clone();
+        changed_target[1].position.x = 20;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&changed_target),
+                observation(&changed_target),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::LayoutChanged)
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_replacement_session_change_and_missing_identity() {
+        let before = layout();
+        let off = off_layout();
+        let confirmed = observation(&off);
+        for (changed, reason) in [
+            (
+                Observation {
+                    target_identity: "replacement",
+                    ..confirmed
+                },
+                Refusal::TargetReplaced,
+            ),
+            (
+                Observation {
+                    session: "new-session",
+                    ..confirmed
+                },
+                Refusal::SessionChanged,
+            ),
+            (
+                Observation {
+                    session: "",
+                    ..confirmed
+                },
+                Refusal::MissingIdentity,
+            ),
+            (
+                Observation {
+                    target_identity: "",
+                    ..confirmed
+                },
+                Refusal::MissingIdentity,
+            ),
+        ] {
+            assert_eq!(
+                recovery_preview(
+                    observation(&before),
+                    confirmed,
+                    changed,
+                    "lower",
+                    RequestedState::On
+                ),
+                Err(reason)
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_refuses_ambiguous_targets_and_missing_primary() {
+        let mut before = layout();
+        before.push(output("lower", true, false));
+        let mut off = before.clone();
+        for target in off.iter_mut().filter(|output| output.name == "lower") {
+            target.enabled = false;
+            target.current_mode = None;
+        }
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::AmbiguousTarget)
+        );
+        let mut before = layout();
+        before[0].primary = false;
+        let mut off = before.clone();
+        off[1].enabled = false;
+        off[1].current_mode = None;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::PrimaryUnavailable)
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_disconnection_primary_target_and_extra_primary() {
+        let before = layout();
+        let mut off = off_layout();
+        off[1].connected = false;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::Disconnected)
+        );
+        let mut before = layout();
+        before[1].primary = true;
+        let mut off = before.clone();
+        off[1].enabled = false;
+        off[1].current_mode = None;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::PrimaryTarget)
+        );
+        let mut before = layout();
+        before.push(output("external", true, true));
+        let mut off = before.clone();
+        off[1].enabled = false;
+        off[1].current_mode = None;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::PrimaryUnavailable)
+        );
+        let mut before = layout();
+        let mut another_primary = output("external", false, true);
+        another_primary.current_mode = None;
+        before.push(another_primary);
+        let mut off = before.clone();
+        off[1].enabled = false;
+        off[1].current_mode = None;
+        assert_eq!(
+            recovery_preview(
+                observation(&before),
+                observation(&off),
+                observation(&off),
+                "lower",
+                RequestedState::On
+            ),
+            Err(Refusal::PrimaryUnavailable)
+        );
+    }
+
+    #[test]
+    fn recovery_can_preview_after_gui_loss() {
+        let before = layout();
+        let off = off_layout();
+        let gone = Observation {
+            gui_available: false,
+            ..observation(&off)
+        };
+        assert!(
+            recovery_preview(
+                observation(&before),
+                gone,
+                gone,
+                "lower",
+                RequestedState::On
+            )
+            .is_ok()
+        );
     }
 
     #[test]
