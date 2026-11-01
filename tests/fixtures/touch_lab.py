@@ -1,0 +1,258 @@
+"""Explicit opt-in, no-contact uinput fixture and device-isolated Xorg probe.
+
+Never emits contacts or changes host XInput properties. Creates one disposable
+kernel-global device, passes ONLY its event node to a namespace, and removes it.
+"""
+import os
+from pathlib import Path
+import selectors
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+NAME = "Duo Control Disposable Test Touchscreen (NO EVENTS)"
+ROOT = Path(__file__).parent
+MODULE = Path(os.environ.get("DUO_TEST_DUMMY_DRIVER", ""))
+HELPER_SOURCE = ROOT / "synthetic_touch_no_events.c"
+
+RUNNER = r'''
+import os, secrets, selectors, subprocess, sys
+name = "SyntheticTouch"
+node = sys.argv[1]
+if os.environ.get("DISPLAY") or os.environ.get("XAUTHORITY") or os.path.exists("/dev/dri"):
+    raise RuntimeError("host desktop or GPU visible")
+if not os.path.exists(node):
+    raise RuntimeError("only synthetic input node missing")
+if os.listdir("/dev/input") != [os.path.basename(node)]:
+    raise RuntimeError("unexpected physical input node exposed")
+def run(*args, **kwargs):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=4, check=True, **kwargs)
+token = secrets.token_hex(16)
+run("xauth", "-f", "/tmp/auth", "add", ":0", "MIT-MAGIC-COOKIE-1", token)
+server = subprocess.Popen(
+    ("/usr/lib/xorg/Xorg", "-displayfd", "1", "-config", "/mnt/dummy.conf",
+     "-layout", "Isolated", "-configdir", "/mnt/empty-config",
+     "-auth", "/tmp/auth", "-logfile", "/tmp/Xorg.log",
+     "-nolisten", "tcp", "-noreset"),
+    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    close_fds=True, start_new_session=True, bufsize=0,
+)
+try:
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(server.stdout, selectors.EVENT_READ)
+        if not selector.select(3):
+            raise RuntimeError("Xorg did not allocate a display")
+        number = os.read(server.stdout.fileno(), 32).strip()
+    finally:
+        selector.close()
+    if not number.isdigit():
+        raise RuntimeError("invalid display allocation")
+    display = ":" + number.decode("ascii")
+    run("xauth", "-f", "/tmp/auth", "add", display,
+        "MIT-MAGIC-COOKIE-1", token)
+    env = dict(os.environ, DISPLAY=display, XAUTHORITY="/tmp/auth")
+    listing = run("xinput", "--list", "--short", env=env).stdout
+    if listing.count(name) != 1:
+        raise RuntimeError("synthetic libinput device missing/ambiguous in isolated XInput")
+    else:
+        props = run("xinput", "--list-props", name, env=env).stdout
+        print("isolated XInput synthetic device present", flush=True)
+        print("CTM:", "Coordinate Transformation Matrix (" in props, flush=True)
+        print("libinput calibration:", "libinput Calibration Matrix (" in props, flush=True)
+        def matrix(label):
+            lines = [line.strip() for line in run("xinput", "--list-props", name, env=env).stdout.splitlines()
+                     if line.strip().startswith(label + " (")]
+            if len(lines) != 1:
+                raise RuntimeError("missing or ambiguous matrix: " + label)
+            values = tuple(float(value) for value in lines[0].split(":", 1)[1].split(","))
+            if len(values) != 9:
+                raise RuntimeError("wrong matrix size: " + label)
+            return values
+        def put(label, values):
+            run("xinput", "set-prop", name, "--type=float", "--format=32",
+                label, *(str(value) for value in values), env=env)
+        ctm = "Coordinate Transformation Matrix"
+        cal = "libinput Calibration Matrix"
+        saved_ctm, saved_cal = matrix(ctm), matrix(cal)
+        proposed_ctm = (1., 0., 0., 0., .5, 0., 0., 0., 1.)
+        proposed_cal = (.75, 0., 0., 0., 1., 0., 0., 0., 1.)
+        try:
+            put(ctm, proposed_ctm)
+            if matrix(ctm) != proposed_ctm:
+                raise RuntimeError("CTM readback mismatch")
+            put(cal, proposed_cal)
+            if matrix(cal) != proposed_cal:
+                raise RuntimeError("calibration readback mismatch")
+            if matrix(ctm) != proposed_ctm:
+                raise RuntimeError("CTM drift")
+            print("both real libinput properties wrote and read back", flush=True)
+        finally:
+            if server.poll() is None:
+                # No host device can be reached from this isolated namespace.
+                if matrix(ctm) == proposed_ctm and matrix(cal) == proposed_cal:
+                    put(cal, saved_cal)
+                    put(ctm, saved_ctm)
+                    if (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal):
+                        raise RuntimeError("synthetic return readback failed")
+                    print("both synthetic properties restored", flush=True)
+                else:
+                    print("synthetic drift: do not overwrite", flush=True)
+finally:
+    if server.poll() is None:
+        server.terminate()
+        try:
+            server.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait(timeout=1)
+    server.stdout.close()
+'''
+
+
+def sys_names():
+    return [path for path in Path("/sys/class/input").glob("event*/device/name")
+            if path.read_text().strip() == NAME]
+
+
+def main():
+    if os.environ.get("DUO_TEST_UINPUT_TOUCH") != "I_ACCEPT_TEMPORARY_HOST_DEVICE":
+        raise RuntimeError("explicit uinput host-device opt-in required")
+    if not MODULE.is_file() or not HELPER_SOURCE.is_file() or sys_names():
+        raise RuntimeError("missing dummy driver/source or existing synthetic device")
+    with tempfile.TemporaryDirectory(prefix="duo-uinput-helper-") as binary_dir:
+        helper_binary = Path(binary_dir) / "synthetic_touch"
+        subprocess.run(("cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-o", str(helper_binary), str(HELPER_SOURCE)),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       check=True, timeout=5)
+        return probe(helper_binary)
+
+
+def probe(helper_binary):
+    helper = subprocess.Popen((str(helper_binary), str(os.getpid())),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, close_fds=True, bufsize=0)
+    try:
+        selector = selectors.DefaultSelector()
+        try:
+            selector.register(helper.stdout, selectors.EVENT_READ)
+            if not selector.select(2) or os.read(helper.stdout.fileno(), 32).strip() != b"READY":
+                raise RuntimeError("synthetic helper did not become ready")
+        finally:
+            selector.close()
+        for _ in range(20):
+            found = sys_names()
+            if len(found) == 1:
+                break
+            time.sleep(0.1)
+        if len(found) != 1:
+            raise RuntimeError("synthetic event node missing or ambiguous")
+        node = Path("/dev/input") / found[0].parts[-3]
+        metadata = node.stat()
+        if not stat.S_ISCHR(metadata.st_mode) or found[0].read_text().strip() != NAME:
+            raise RuntimeError("event node identity mismatch")
+        for _ in range(20):
+            if os.access(node, os.R_OK):
+                break
+            time.sleep(0.1)
+        if not os.access(node, os.R_OK):
+            raise RuntimeError("synthetic event node inaccessible after udev")
+        major, minor = os.major(metadata.st_rdev), os.minor(metadata.st_rdev)
+        if major != 13:
+            raise RuntimeError("synthetic event has unexpected major")
+        udev = Path(f"/run/udev/data/c{major}:{minor}")
+        if not udev.is_file() or "E:ID_INPUT_TOUCHSCREEN=1" not in udev.read_text().splitlines():
+            raise RuntimeError("synthetic touchscreen udev classification missing")
+        with tempfile.TemporaryDirectory(prefix="duo-touch-lab-") as temp:
+            root = Path(temp)
+            (root / "modules/drivers").mkdir(parents=True)
+            shutil.copyfile(MODULE, root / "modules/drivers/dummy_drv.so")
+            scratch = root / "scratch"
+            scratch.mkdir()
+            (root / "empty-config").mkdir()
+            (root / "dummy.conf").write_text('''
+Section "ServerFlags"
+ Option "AutoAddDevices" "false"
+ Option "AllowEmptyInput" "true"
+EndSection
+Section "Files"
+ ModulePath "/mnt/modules"
+ ModulePath "/usr/lib/xorg/modules"
+EndSection
+Section "Device"
+ Identifier "Dummy"
+ Driver "dummy"
+ VideoRam 16384
+EndSection
+Section "Monitor"
+ Identifier "Virtual"
+ HorizSync 28-80
+ VertRefresh 48-75
+EndSection
+Section "Screen"
+ Identifier "Screen"
+ Device "Dummy"
+ Monitor "Virtual"
+ DefaultDepth 24
+ SubSection "Display"
+  Depth 24
+  Modes "640x480"
+ EndSubSection
+EndSection
+Section "InputDevice"
+ Identifier "SyntheticTouch"
+ Driver "libinput"
+ Option "Device" "/dev/input/''' + node.name + '''"
+EndSection
+Section "ServerLayout"
+ Identifier "Isolated"
+ Screen 0 "Screen" 0 0
+ InputDevice "SyntheticTouch" "SendCoreEvents"
+EndSection
+''')
+            cmd = ("bwrap", "--ro-bind", "/", "/", "--dev", "/dev",
+                   "--dir", "/dev/input", "--dev-bind", str(node), str(node),
+                   "--ro-bind", "/sys", "/sys", "--proc", "/proc", "--tmpfs", "/run",
+                   "--dir", "/run/udev", "--dir", "/run/udev/data",
+                   "--ro-bind", str(udev), str(udev),
+                   "--bind", temp, "/mnt", "--bind", str(scratch), "/tmp",
+                   "--unshare-all", "--uid", "0", "--gid", "0", "--clearenv",
+                   "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+                   "--die-with-parent", "/usr/bin/python3", "-c", RUNNER, str(node))
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=7, check=False)
+            if result.returncode or "both synthetic properties restored" not in result.stdout:
+                raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
+            print("sandbox summary:", result.stdout.strip()[:300], flush=True)
+            log = scratch / "Xorg.log"
+            if log.exists():
+                for line in log.read_text(errors="replace").splitlines():
+                    if any(marker in line for marker in ("SyntheticTouch", "libinput: ",
+                                                        "(EE) PreInit", "(EE) libinput")):
+                        print("log:", line[:250], flush=True)
+    finally:
+        if helper.poll() is None:
+            helper.terminate()
+            try:
+                helper.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+                helper.wait(timeout=1)
+        helper.stdout.close()
+        helper.stderr.close()
+        for _ in range(30):
+            if not sys_names():
+                break
+            time.sleep(0.1)
+        print("synthetic node removed:", not sys_names(), flush=True)
+        if sys_names():
+            raise RuntimeError("synthetic node persisted after trial")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -162,8 +162,10 @@ intended event node.
 ### Authorized, bounded local uinput experiment (2026-11-01)
 
 With the owner's explicit permission for a limited test on this workstation,
-we built a local **no-event** uinput touchscreen in ignored `.private/` (not an
-installed service or a shipped test). The helper has a 10-second alarm,
+we first built a local **no-event** uinput touchscreen in ignored `.private/`
+(not an installed service). The same bounded experiment now has an explicitly
+opt-in regression fixture in `tests/test_touch_routing_uinput_opt_in.py` and
+`tests/fixtures/`. The helper has a 10-second alarm,
 parent-death termination and a distinct device name. A bubblewrap-contained
 Xorg dummy server received **only that event node** under `/dev/input`;
 `/dev/dri`, host X sockets, Xauthority and other input nodes were absent. For
@@ -180,16 +182,33 @@ that isolated name and display**, with readback after each write. A second
 readback confirmed both original values after their return. No touch events
 were emitted. After each experiment, the synthetic sysfs entry and host
 XInput listing were checked: the disposable device was gone and the ELAN
-remained. The local lab source and logs are ignored and not a repeatable CI
-gate; no operator should run them by substituting the host `DISPLAY`.
+remained. The ignored exploratory lab logs are never committed. The opt-in
+fixture compiles its helper into a temporary directory, checks the exact
+host ELAN before and after, enforces an explicit acknowledgement, and refuses
+absent or ambiguous isolated XInput properties. It is **not** a default CI
+gate and must never be run by substituting the host `DISPLAY`.
+
+For the owner-authorized GX650RX X11 workstation only, with a locally verified
+Debian dummy video module extracted without system installation as described
+above, run this bounded optional test from the repository root:
+
+```sh
+DUO_TEST_UINPUT_TOUCH=I_ACCEPT_TEMPORARY_HOST_DEVICE \
+DUO_TEST_DUMMY_DRIVER=.private/x11-isolated-lab/package/usr/lib/xorg/modules/drivers/dummy_drv.so \
+python3 -B -m unittest tests.test_touch_routing_uinput_opt_in -v
+```
+
+This briefly creates a kernel-global touchscreen. It does not generate contacts
+or write to the host ELAN. The test skips without the opt-in variable, validates
+return readback and checks fixture disappearance in host sysfs and XInput; if
+cleanup fails, stop testing and inspect the host before retrying.
 
 This proves a two-property setter/readback path exists with a real libinput
 virtual touchscreen, **not** that the application's proposed matrices route
 contacts correctly, that a timeout or crash can be recovered, that real ELAN
 properties are safe to change, or that X11 GUI/session identity is trusted.
-Next, make a reproducible opt-in fixture with strict device/display guards and
-exercise interrupted return with an independent recovery owner inside the
-sandbox. Only after that and the separate installed-GUI/session gate should a
+Next, exercise interrupted return with an independent recovery owner inside
+the sandbox. Only after that and the separate installed-GUI/session gate should a
 specifically authorized, reversible physical trial be considered.
 
 ## Disposable X11 smoke
