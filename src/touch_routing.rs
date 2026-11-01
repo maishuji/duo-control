@@ -80,9 +80,9 @@ pub fn preview_observed_touch_route(
     baseline: TouchObservation<'_>,
     fresh: TouchObservation<'_>,
 ) -> Result<Option<TouchRoutePreview>, TouchRouteError> {
-    if baseline.session.is_empty()
-        || baseline.lifetime.is_empty()
-        || baseline.device_node.is_empty()
+    if baseline.session.trim().is_empty()
+        || baseline.lifetime.trim().is_empty()
+        || baseline.device_node.trim().is_empty()
         || baseline.xinput_id == 0
         || fresh.session != baseline.session
         || fresh.lifetime != baseline.lifetime
@@ -649,6 +649,18 @@ mod tests {
         for invalid in [
             TouchObservation {
                 session: "",
+                ..baseline
+            },
+            TouchObservation {
+                session: " \t ",
+                ..baseline
+            },
+            TouchObservation {
+                lifetime: " \t ",
+                ..baseline
+            },
+            TouchObservation {
+                device_node: " \t ",
                 ..baseline
             },
             TouchObservation {

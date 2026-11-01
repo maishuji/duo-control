@@ -301,9 +301,12 @@ The checkpoint tracks whether the first and second setters were started and
 separately acknowledged with exact full-matrix readbacks.
 Until acknowledgement, even matching current values remain uncertain. Its
 first-only or two-value return *suggestions* refuse changed caller-supplied
-device, layout and property snapshots. Eighteen fake tests cover missing
-or whitespace-only provenance, timeout after an applied second value,
-transitions, interrupted returns and cloned pending/partial records.
+device, layout and property snapshots. The first-only return must also be
+marked uncertain before its setter and separately acknowledged with a full
+baseline readback; a missing, failed or mismatched acknowledgement forbids a
+blind retry. Twenty fake tests cover missing or whitespace-only provenance,
+timeout after an applied second value, transitions, interrupted first-only and
+two-value returns, and cloned pending/partial records.
 It has **no session identity or physical lifetime proof, durable storage,
 authenticated reader, writer or independent owner**.
 Neither cloning it nor calling a suggestion is permission to change XInput.
@@ -324,9 +327,10 @@ synthetic libinput session, are:
 2. Treat a second setter that might have applied before a client or **server**
    timeout as `uncertain`, even if readback equals the proposed values. Do not
    treat matching bytes as proof of ownership or perform a blind return.
-3. The inert checkpoint now marks each proposed return step uncertain before
-   it would be issued, and only suggests the remaining transformation from a
-   separately confirmed calibration-only return with matching fresh evidence.
+3. The inert checkpoint now marks each proposed return step (including a
+   first-only return) uncertain before it would be issued, and only suggests
+   the remaining transformation from a separately confirmed calibration-only
+   return with matching fresh evidence.
    It refuses a blind retry after either missing acknowledgement. This is a
    *fake-only state model*, not a crash-tested, durably retained return record
    or an atomic two-property rollback.

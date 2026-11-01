@@ -73,6 +73,7 @@ pub struct TouchCheckpoint {
     state: CheckpointState,
     first_pending: bool,
     second_pending: bool,
+    first_only_return_pending: bool,
     return_pending: Option<TouchProperty>,
 }
 
@@ -100,6 +101,7 @@ impl TouchCheckpoint {
             state: CheckpointState::Prepared,
             first_pending: false,
             second_pending: false,
+            first_only_return_pending: false,
             return_pending: None,
         })
     }
@@ -164,6 +166,36 @@ impl TouchCheckpoint {
             return Err(CheckpointError::EvidenceMismatch);
         }
         self.state = CheckpointState::BothConfirmed;
+        Ok(())
+    }
+
+    /// Record the first-only return attempt before any external setter.
+    /// An unacknowledged attempt remains uncertain; this performs no I/O.
+    pub fn begin_first_only_return(&mut self) -> Result<(), CheckpointError> {
+        if self.state != CheckpointState::FirstConfirmed {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.state = CheckpointState::Uncertain;
+        self.first_only_return_pending = true;
+        Ok(())
+    }
+
+    /// Confirm a first-only return only with explicit success and a separate,
+    /// caller-supplied full-property readback equal to the saved baseline.
+    /// Equality is not authentication or setter authorization; no I/O is performed.
+    pub fn acknowledge_first_only_return(
+        &mut self,
+        success: bool,
+        readback: Option<TouchProperties>,
+    ) -> Result<(), CheckpointError> {
+        if !self.first_only_return_pending {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.first_only_return_pending = false;
+        if !success || readback != Some(self.preview.before) {
+            return Err(CheckpointError::EvidenceMismatch);
+        }
+        self.state = CheckpointState::Returned;
         Ok(())
     }
 
@@ -685,6 +717,106 @@ mod tests {
                 checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
                 Err(CheckpointError::EvidenceMismatch)
             );
+        }
+    }
+
+    #[test]
+    fn first_only_return_for_either_property_requires_separate_full_readback() {
+        for first in [TouchProperty::Calibration, TouchProperty::Transformation] {
+            let (preview, device, outputs) = fixture();
+            let mut checkpoint = prepare_for_test(preview.clone(), first);
+            assert_eq!(
+                checkpoint.begin_first_only_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            checkpoint.begin_first().unwrap();
+            checkpoint
+                .acknowledge_first(true, Some(half(&preview, first)))
+                .unwrap();
+            assert_eq!(
+                checkpoint.acknowledge_first_only_return(true, Some(preview.before)),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert!(
+                matches!(checkpoint.suggest_for_test(&device, &outputs, half(&preview, first)), Ok(ReturnSuggestion::First { property, .. }) if property == first)
+            );
+            checkpoint.begin_first_only_return().unwrap();
+            assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+            assert_eq!(
+                checkpoint.begin_first_only_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint.begin_second(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            let pending_clone = checkpoint.clone();
+            assert_eq!(pending_clone.state(), CheckpointState::Uncertain);
+            for current in [half(&preview, first), preview.before] {
+                assert_eq!(
+                    pending_clone.suggest_for_test(&device, &outputs, current),
+                    Err(CheckpointError::Unconfirmed)
+                );
+            }
+            checkpoint
+                .acknowledge_first_only_return(true, Some(preview.before))
+                .unwrap();
+            assert_eq!(checkpoint.state(), CheckpointState::Returned);
+            assert_eq!(
+                checkpoint.suggest_for_test(&device, &outputs, preview.before),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.begin_first_only_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint.acknowledge_first_only_return(true, Some(preview.before)),
+                Err(CheckpointError::InvalidTransition)
+            );
+        }
+    }
+
+    #[test]
+    fn first_only_return_missing_failed_or_wrong_readback_never_allows_blind_retry() {
+        for first in [TouchProperty::Calibration, TouchProperty::Transformation] {
+            let (preview, device, outputs) = fixture();
+            for (success, readback) in [
+                (false, Some(preview.before)),
+                (true, None),
+                (true, Some(half(&preview, first))),
+                (true, Some(preview.proposed)),
+            ] {
+                let mut checkpoint = prepare_for_test(preview.clone(), first);
+                checkpoint.begin_first().unwrap();
+                checkpoint
+                    .acknowledge_first(true, Some(half(&preview, first)))
+                    .unwrap();
+                checkpoint.begin_first_only_return().unwrap();
+                assert_eq!(
+                    checkpoint.acknowledge_first_only_return(success, readback),
+                    Err(CheckpointError::EvidenceMismatch)
+                );
+                assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+                for current in [half(&preview, first), preview.before] {
+                    assert_eq!(
+                        checkpoint.suggest_for_test(&device, &outputs, current),
+                        Err(CheckpointError::Unconfirmed)
+                    );
+                }
+                assert_eq!(
+                    checkpoint.begin_first_only_return(),
+                    Err(CheckpointError::InvalidTransition)
+                );
+                assert_eq!(
+                    checkpoint.acknowledge_first_only_return(true, Some(preview.before)),
+                    Err(CheckpointError::InvalidTransition)
+                );
+                assert_eq!(
+                    checkpoint.begin_second(),
+                    Err(CheckpointError::InvalidTransition)
+                );
+            }
         }
     }
 
