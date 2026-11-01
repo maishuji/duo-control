@@ -19,7 +19,7 @@ MODULE = Path(os.environ.get("DUO_TEST_DUMMY_DRIVER", ""))
 HELPER_SOURCE = ROOT / "synthetic_touch_no_events.c"
 
 RUNNER = r'''
-import os, secrets, selectors, subprocess, sys
+import json, os, secrets, selectors, subprocess, sys
 name = "SyntheticTouch"
 node = sys.argv[1]
 if os.environ.get("DISPLAY") or os.environ.get("XAUTHORITY") or os.path.exists("/dev/dri"):
@@ -102,6 +102,61 @@ try:
                     print("both synthetic properties restored", flush=True)
                 else:
                     print("synthetic drift: do not overwrite", flush=True)
+        # The writer and returner are separate short-lived clients, with the
+        # Xorg and uinput fixture still owned by this test process.
+        contract = json.dumps({"display": display, "node": node, "device": name,
+                               "saved": [saved_ctm, saved_cal],
+                               "expected": [proposed_ctm, proposed_cal]})
+        worker = r"""
+import json, os, subprocess, sys
+contract = json.loads(sys.argv[2])
+if (os.environ.get("DISPLAY") != contract["display"] or
+    os.listdir("/dev/input") != [os.path.basename(contract["node"])] or
+    os.path.exists("/dev/dri")):
+    raise RuntimeError("isolated worker identity changed")
+def run(*args):
+    return subprocess.run(("xinput", *args), capture_output=True, text=True,
+                          check=True, timeout=2, stdin=subprocess.DEVNULL).stdout
+def matrix(label):
+    lines = [line.strip() for line in run("--list-props", contract["device"]).splitlines()
+             if line.strip().startswith(label + " (")]
+    if len(lines) != 1:
+        raise RuntimeError("missing/ambiguous matrix")
+    values = tuple(float(x) for x in lines[0].split(":", 1)[1].split(","))
+    if len(values) != 9:
+        raise RuntimeError("invalid matrix")
+    return values
+def put(label, values):
+    run("set-prop", contract["device"], "--type=float", "--format=32",
+        label, *(str(value) for value in values))
+a, b = "Coordinate Transformation Matrix", "libinput Calibration Matrix"
+saved, expected = contract["saved"], contract["expected"]
+if sys.argv[1] == "write":
+    if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
+        raise RuntimeError("writer baseline drift")
+    put(a, expected[0])
+    if matrix(a) != tuple(expected[0]):
+        raise RuntimeError("first readback failed")
+    put(b, expected[1])
+    if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
+        raise RuntimeError("second readback failed")
+elif sys.argv[1] == "return":
+    if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
+        raise RuntimeError("external drift: return refused")
+    put(b, saved[1])
+    if [matrix(a), matrix(b)] != [tuple(expected[0]), tuple(saved[1])]:
+        raise RuntimeError("partial return readback failed")
+    put(a, saved[0])
+    if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
+        raise RuntimeError("return readback failed")
+else:
+    raise RuntimeError("unexpected worker action")
+"""
+        run(sys.executable, "-c", worker, "write", contract, env=env)
+        run(sys.executable, "-c", worker, "return", contract, env=env)
+        if (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal):
+            raise RuntimeError("post-worker return drift")
+        print("separate synthetic writer and returner passed", flush=True)
 finally:
     if server.poll() is None:
         server.terminate()
@@ -226,7 +281,8 @@ EndSection
                    "--die-with-parent", "/usr/bin/python3", "-c", RUNNER, str(node))
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=7, check=False)
-            if result.returncode or "both synthetic properties restored" not in result.stdout:
+            if (result.returncode or "both synthetic properties restored" not in result.stdout or
+                    "separate synthetic writer and returner passed" not in result.stdout):
                 raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
             print("sandbox summary:", result.stdout.strip()[:300], flush=True)
             log = scratch / "Xorg.log"
