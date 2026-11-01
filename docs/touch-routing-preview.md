@@ -201,10 +201,13 @@ python3 -B -m unittest tests.test_touch_routing_uinput_opt_in -v
 This briefly creates a kernel-global touchscreen. It does not generate contacts
 or write to the host ELAN. The test skips without the opt-in variable, validates return readback both
 in-process and with separate, short-lived writer/returner clients in the
-sandbox, and checks fixture disappearance in host sysfs and XInput; if cleanup
-fails, stop testing and inspect the host before retrying. The client returner
-is manually invoked while its Xorg/uinput owner is still alive: it is **not**
-a durable, independently supervised rescue service or a crash/timeout test.
+sandbox. The writer deliberately exits abruptly after both acknowledged
+writes; the returner starts afterward. The fixture disappearance is checked
+in host sysfs and XInput; if cleanup fails, stop testing and inspect the host
+before retrying. The client returner is manually invoked while its Xorg/uinput
+owner is still alive: this **tests a writer-client crash**, not a durable,
+independently supervised rescue service, an owner/GUI crash, an ambiguous
+server-side setter timeout or physical routing.
 
 This proves a two-property setter/readback path exists with a real libinput
 virtual touchscreen, **not** that the application's proposed matrices route

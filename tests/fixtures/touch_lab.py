@@ -131,7 +131,7 @@ def put(label, values):
         label, *(str(value) for value in values))
 a, b = "Coordinate Transformation Matrix", "libinput Calibration Matrix"
 saved, expected = contract["saved"], contract["expected"]
-if sys.argv[1] == "write":
+if sys.argv[1] == "write-and-exit":
     if [matrix(a), matrix(b)] != [tuple(x) for x in saved]:
         raise RuntimeError("writer baseline drift")
     put(a, expected[0])
@@ -140,6 +140,7 @@ if sys.argv[1] == "write":
     put(b, expected[1])
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("second readback failed")
+    os._exit(0)  # Test-only abrupt client exit after both acknowledged writes.
 elif sys.argv[1] == "return":
     if [matrix(a), matrix(b)] != [tuple(x) for x in expected]:
         raise RuntimeError("external drift: return refused")
@@ -152,11 +153,11 @@ elif sys.argv[1] == "return":
 else:
     raise RuntimeError("unexpected worker action")
 """
-        run(sys.executable, "-c", worker, "write", contract, env=env)
+        run(sys.executable, "-c", worker, "write-and-exit", contract, env=env)
         run(sys.executable, "-c", worker, "return", contract, env=env)
         if (matrix(ctm), matrix(cal)) != (saved_ctm, saved_cal):
             raise RuntimeError("post-worker return drift")
-        print("separate synthetic writer and returner passed", flush=True)
+        print("abrupt synthetic writer exit and separate returner passed", flush=True)
 finally:
     if server.poll() is None:
         server.terminate()
@@ -282,7 +283,7 @@ EndSection
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=7, check=False)
             if (result.returncode or "both synthetic properties restored" not in result.stdout or
-                    "separate synthetic writer and returner passed" not in result.stdout):
+                    "abrupt synthetic writer exit and separate returner passed" not in result.stdout):
                 raise RuntimeError("isolated Xorg trial failed: " + result.stdout[:300] + result.stderr[:200])
             print("sandbox summary:", result.stdout.strip()[:300], flush=True)
             log = scratch / "Xorg.log"
