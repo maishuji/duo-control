@@ -1,6 +1,7 @@
 //! GX650RX/X11 touch-routing previews and read-only observations.
 //! No host setter or application action is exposed.
 
+pub mod checkpoint;
 pub mod host;
 pub mod observe;
 pub mod sysfs;

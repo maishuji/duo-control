@@ -288,25 +288,32 @@ with a recovery route usable from the still-working upper screen. The GUI
 cannot be the sole keeper of saved XInput properties or the only way to
 restore those saved values. The inert `System` profile performs no write and
 is **not** a restoration command. A detached writer subprocess or an on-disk JSON file alone
-is not such an owner. No service, recovery record, process lock, or production
-setter is implemented for touch routing today.
+is not such an owner. No service, **durable** recovery record, process lock,
+or production setter is implemented for touch routing today.
 
-The next safe implementation slice is an **inert checkpoint and state machine**
-that records the pre-trial CTM and real libinput calibration, proposed matrices,
-which setter was started and separately acknowledged, confirmed readbacks,
-and enough server/device/layout provenance to *refuse* a changed observation.
-Its writer and rescue process must be serialized by one owner. If durability
-is required, specify the per-user record directory, exclusive lock,
+`src/touch_routing/checkpoint.rs` now models an **in-memory, inert checkpoint**
+from a caller-supplied preview. It tracks whether the first and second setters
+were started and separately acknowledged with exact full-matrix readbacks.
+Until acknowledgement, even matching current values remain uncertain. Its
+first-only or two-value return *suggestions* refuse changed caller-supplied
+device, layout and property snapshots. Ten fake tests cover missing evidence,
+timeout after an applied second value, transitions and a cloned pending record.
+It has **no session identity or physical lifetime proof, durable storage,
+return-step lifecycle, authenticated reader, writer or independent owner**.
+Neither cloning it nor calling a suggestion is permission to change XInput.
+The writer and any rescue process must eventually be serialized by one owner.
+Before any production setter, specify the per-user record directory, exclusive lock,
 atomic-write/fsync ordering, permissions and recovery behavior after restart
 before allowing even the first setter. A persisted record is evidence for
 investigation, not authorization to replay a mapping in a new session.
 
-Test the following transitions with fakes **before** trying them on the
-opt-in synthetic libinput touchscreen:
+The remaining transitions to prove with fakes, then in the explicitly opt-in
+synthetic libinput session, are:
 
-1. Prepare the checkpoint before a write; reject a second writer or a GUI
-   closure that loses the recovery path. A confirmed first-only write may be
-   returned *only* while the untouched property still equals its saved value.
+1. Persist a narrowly scoped checkpoint before any write, serialize a single
+   writer and reject a GUI closure that loses the recovery path. The current
+   model covers only the inert first-only suggestion, not persistence or a
+   writer.
 2. Treat a second setter that might have applied before a client or **server**
    timeout as `uncertain`, even if readback equals the proposed values. Do not
    treat matching bytes as proof of ownership or perform a blind return.
