@@ -41,7 +41,21 @@ session. The Xorg process's cgroup was `/system.slice/sddm.service`, **not**
 `session-3.scope`; a filtered inspection of its launch arguments found
 `-seat seat0` and an `-auth` flag. The authorization path and cookie were
 neither printed nor stored. PIDs, session IDs and socket names are ephemeral.
-No input events or XInput setters were used.
+No input events or XInput setters were used. The optional, read-only
+`tests/test_touch_routing_x11_peer.py` makes this check repeatable: its default
+tests reject non-UNIX transport and verify local peer extraction with an
+in-process socket pair; its host probe runs only when explicitly requested:
+
+```sh
+DUO_TEST_X11_PEER=READ_ONLY_LOCAL_X11 python3 -B -m unittest tests.test_touch_routing_x11_peer -v
+```
+
+It opens two authenticated Xlib connections, checks that both are Unix-domain
+and have the same peer credentials, then closes both. It does not print an
+Xauthority cookie, invoke KScreen/XInput or change any server property. It
+passed on this X11 workstation on 2026-11-01; equal credentials across two
+connections do not establish a persistent server identity or user-session
+membership.
 
 This binds the authenticated Xlib **transport** to one local server process
 and independently corroborates that Xorg advertises seat0. It does **not**
