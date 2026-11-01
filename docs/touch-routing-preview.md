@@ -292,13 +292,18 @@ is not such an owner. No service, **durable** recovery record, process lock,
 or production setter is implemented for touch routing today.
 
 `src/touch_routing/checkpoint.rs` now models an **in-memory, inert checkpoint**
-from a caller-supplied preview. It tracks whether the first and second setters
-were started and separately acknowledged with exact full-matrix readbacks.
+from a caller-supplied preview and baseline observation. Preparation refuses
+missing session, XInput ID, event-node or lifetime labels, a changed device,
+full output layout or saved matrices; a later suggestion compares those same
+caller-supplied labels and snapshots again (including reused numeric IDs with
+a changed lifetime). These comparisons do **not** authenticate the labels.
+The checkpoint tracks whether the first and second setters were started and
+separately acknowledged with exact full-matrix readbacks.
 Until acknowledgement, even matching current values remain uncertain. Its
 first-only or two-value return *suggestions* refuse changed caller-supplied
-device, layout and property snapshots. Fourteen fake tests cover missing
-evidence, timeout after an applied second value, transitions, interrupted
-returns and cloned pending/partial records.
+device, layout and property snapshots. Eighteen fake tests cover missing
+or whitespace-only provenance, timeout after an applied second value,
+transitions, interrupted returns and cloned pending/partial records.
 It has **no session identity or physical lifetime proof, durable storage,
 authenticated reader, writer or independent owner**.
 Neither cloning it nor calling a suggestion is permission to change XInput.

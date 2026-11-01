@@ -21,6 +21,8 @@ pub enum CheckpointState {
 pub enum CheckpointError {
     InvalidTransition,
     EvidenceMismatch,
+    MissingProvenance,
+    ChangedProvenance,
     ChangedSnapshot,
     Unconfirmed,
 }
@@ -35,10 +37,38 @@ pub enum ReturnSuggestion {
     Both(TouchProperties),
 }
 
+/// Caller-supplied labels are comparison data, not session or device authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TouchProvenance {
+    session: String,
+    xinput_id: u32,
+    device_node: String,
+    lifetime: String,
+}
+
+impl TouchProvenance {
+    fn capture(observation: TouchObservation<'_>) -> Result<Self, CheckpointError> {
+        if observation.session.trim().is_empty()
+            || observation.xinput_id == 0
+            || observation.device_node.trim().is_empty()
+            || observation.lifetime.trim().is_empty()
+        {
+            return Err(CheckpointError::MissingProvenance);
+        }
+        Ok(Self {
+            session: observation.session.to_owned(),
+            xinput_id: observation.xinput_id,
+            device_node: observation.device_node.to_owned(),
+            lifetime: observation.lifetime.to_owned(),
+        })
+    }
+}
+
 /// In-memory record of caller-asserted setter outcomes and separate readbacks.
 #[derive(Debug, Clone)]
 pub struct TouchCheckpoint {
     preview: TouchRoutePreview,
+    provenance: TouchProvenance,
     first: TouchProperty,
     state: CheckpointState,
     first_pending: bool,
@@ -47,16 +77,31 @@ pub struct TouchCheckpoint {
 }
 
 impl TouchCheckpoint {
-    /// Prepare a record before any setter; neither this nor later methods do I/O.
-    pub fn prepare(preview: TouchRoutePreview, first: TouchProperty) -> Self {
-        Self {
+    /// Prepare only from a complete caller-supplied baseline matching the preview.
+    /// Equality does not authenticate a session/device or authorize any setter.
+    pub fn prepare(
+        preview: TouchRoutePreview,
+        first: TouchProperty,
+        baseline: TouchObservation<'_>,
+    ) -> Result<Self, CheckpointError> {
+        let provenance = TouchProvenance::capture(baseline)?;
+        if baseline.device != &preview.device_snapshot
+            || baseline.outputs != preview.output_snapshots
+        {
+            return Err(CheckpointError::ChangedSnapshot);
+        }
+        if baseline.properties != preview.before {
+            return Err(CheckpointError::EvidenceMismatch);
+        }
+        Ok(Self {
             preview,
+            provenance,
             first,
             state: CheckpointState::Prepared,
             first_pending: false,
             second_pending: false,
             return_pending: None,
-        }
+        })
     }
 
     /// Inspect the evidence stage; a clone does not authenticate or persist it.
@@ -200,13 +245,12 @@ impl TouchCheckpoint {
         }
     }
 
-    /// Suggest only confirmed saved values if the supplied device, layout, and
-    /// current properties still match this record exactly. Never writes.
+    /// Suggest only confirmed saved values if fresh, caller-supplied evidence
+    /// matches the stored provenance and expected state. Equality is not
+    /// authentication or write authorization; this method never reads or writes.
     pub fn suggest_return(
         &self,
-        device: &TouchDevice,
-        outputs: &[TouchOutput],
-        current: TouchProperties,
+        fresh: TouchObservation<'_>,
     ) -> Result<ReturnSuggestion, CheckpointError> {
         if !matches!(
             self.state,
@@ -216,6 +260,13 @@ impl TouchCheckpoint {
         ) {
             return Err(CheckpointError::Unconfirmed);
         }
+        let provenance = TouchProvenance::capture(fresh)?;
+        if provenance != self.provenance {
+            return Err(CheckpointError::ChangedProvenance);
+        }
+        let device = fresh.device;
+        let outputs = fresh.outputs;
+        let current = fresh.properties;
         if device != &self.preview.device_snapshot || outputs != self.preview.output_snapshots {
             return Err(CheckpointError::ChangedSnapshot);
         }
@@ -247,6 +298,55 @@ impl TouchCheckpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn observation<'a>(
+        device: &'a TouchDevice,
+        outputs: &'a [TouchOutput],
+        properties: TouchProperties,
+    ) -> TouchObservation<'a> {
+        TouchObservation {
+            session: "x11-session-a",
+            xinput_id: 17,
+            device_node: "/dev/input/event8",
+            lifetime: "physical-kobject-a",
+            device,
+            outputs,
+            properties,
+        }
+    }
+
+    fn prepare_for_test(preview: TouchRoutePreview, first: TouchProperty) -> TouchCheckpoint {
+        TouchCheckpoint::prepare(
+            preview.clone(),
+            first,
+            observation(
+                &preview.device_snapshot,
+                &preview.output_snapshots,
+                preview.before,
+            ),
+        )
+        .unwrap()
+    }
+
+    trait SuggestForTest {
+        fn suggest_for_test(
+            &self,
+            device: &TouchDevice,
+            outputs: &[TouchOutput],
+            properties: TouchProperties,
+        ) -> Result<ReturnSuggestion, CheckpointError>;
+    }
+
+    impl SuggestForTest for TouchCheckpoint {
+        fn suggest_for_test(
+            &self,
+            device: &TouchDevice,
+            outputs: &[TouchOutput],
+            properties: TouchProperties,
+        ) -> Result<ReturnSuggestion, CheckpointError> {
+            self.suggest_return(observation(device, outputs, properties))
+        }
+    }
 
     fn fixture() -> (TouchRoutePreview, TouchDevice, [TouchOutput; 2]) {
         let device = TouchDevice {
@@ -304,7 +404,7 @@ mod tests {
     }
 
     fn both_confirmed(preview: &TouchRoutePreview) -> TouchCheckpoint {
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         checkpoint.begin_first().unwrap();
         checkpoint
             .acknowledge_first(true, Some(half(preview, TouchProperty::Calibration)))
@@ -324,16 +424,199 @@ mod tests {
     }
 
     #[test]
+    fn preparation_rejects_missing_or_ambiguous_provenance() {
+        let (preview, device, outputs) = fixture();
+        let baseline = observation(&device, &outputs, preview.before);
+        for invalid in [
+            TouchObservation {
+                session: "",
+                ..baseline
+            },
+            TouchObservation {
+                session: " \t ",
+                ..baseline
+            },
+            TouchObservation {
+                device_node: " \t ",
+                ..baseline
+            },
+            TouchObservation {
+                lifetime: " \t ",
+                ..baseline
+            },
+            TouchObservation {
+                xinput_id: 0,
+                ..baseline
+            },
+            TouchObservation {
+                device_node: "",
+                ..baseline
+            },
+            TouchObservation {
+                lifetime: "",
+                ..baseline
+            },
+        ] {
+            assert!(matches!(
+                TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration, invalid),
+                Err(CheckpointError::MissingProvenance)
+            ));
+        }
+    }
+
+    #[test]
+    fn preparation_refuses_mismatched_device_layout_or_saved_matrices() {
+        let (preview, device, outputs) = fixture();
+        let baseline = observation(&device, &outputs, preview.before);
+        let mut different_device = device.clone();
+        different_device.product += 1;
+        let mut reordered = outputs.clone();
+        reordered.swap(0, 1);
+        let mut extra = outputs.to_vec();
+        extra.push(outputs[0].clone());
+        let mut drifted = preview.before;
+        drifted.transformation.0[5] += 0.1;
+        for invalid in [
+            TouchObservation {
+                device: &different_device,
+                ..baseline
+            },
+            TouchObservation {
+                outputs: &reordered,
+                ..baseline
+            },
+            TouchObservation {
+                outputs: &extra,
+                ..baseline
+            },
+        ] {
+            assert!(matches!(
+                TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration, invalid),
+                Err(CheckpointError::ChangedSnapshot)
+            ));
+        }
+        assert!(matches!(
+            TouchCheckpoint::prepare(
+                preview,
+                TouchProperty::Calibration,
+                TouchObservation {
+                    properties: drifted,
+                    ..baseline
+                },
+            ),
+            Err(CheckpointError::EvidenceMismatch)
+        ));
+    }
+
+    #[test]
+    fn fresh_observation_refuses_changed_or_missing_provenance_even_with_reused_id() {
+        let (preview, device, outputs) = fixture();
+        let checkpoint = both_confirmed(&preview);
+        let fresh = observation(&device, &outputs, preview.proposed);
+        assert_eq!(
+            checkpoint.suggest_return(fresh),
+            Ok(ReturnSuggestion::Both(preview.before))
+        );
+        for changed in [
+            TouchObservation {
+                session: "other-session",
+                ..fresh
+            },
+            TouchObservation {
+                xinput_id: 18,
+                ..fresh
+            },
+            TouchObservation {
+                device_node: "/dev/input/event9",
+                ..fresh
+            },
+            TouchObservation {
+                lifetime: "replacement",
+                ..fresh
+            },
+        ] {
+            assert_eq!(
+                checkpoint.suggest_return(changed),
+                Err(CheckpointError::ChangedProvenance)
+            );
+        }
+        for missing in [
+            TouchObservation {
+                session: "",
+                ..fresh
+            },
+            TouchObservation {
+                xinput_id: 0,
+                ..fresh
+            },
+            TouchObservation {
+                device_node: "",
+                ..fresh
+            },
+            TouchObservation {
+                lifetime: "",
+                ..fresh
+            },
+        ] {
+            assert_eq!(
+                checkpoint.suggest_return(missing),
+                Err(CheckpointError::MissingProvenance)
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_observation_requires_exact_full_layout_device_and_state_matrices() {
+        let (preview, device, outputs) = fixture();
+        let checkpoint = both_confirmed(&preview);
+        let fresh = observation(&device, &outputs, preview.proposed);
+        let mut different_device = device.clone();
+        different_device.product += 1;
+        let mut reordered = outputs.clone();
+        reordered.swap(0, 1);
+        let mut extra = outputs.to_vec();
+        extra.push(outputs[0].clone());
+        for changed in [
+            TouchObservation {
+                device: &different_device,
+                ..fresh
+            },
+            TouchObservation {
+                outputs: &reordered,
+                ..fresh
+            },
+            TouchObservation {
+                outputs: &extra,
+                ..fresh
+            },
+        ] {
+            assert_eq!(
+                checkpoint.suggest_return(changed),
+                Err(CheckpointError::ChangedSnapshot)
+            );
+        }
+        let mut drifted = preview.proposed;
+        drifted.calibration.0[5] += 0.1;
+        assert_eq!(
+            checkpoint.suggest_return(TouchObservation {
+                properties: drifted,
+                ..fresh
+            }),
+            Err(CheckpointError::EvidenceMismatch)
+        );
+    }
+
+    #[test]
     fn prepared_without_first_attempt_cannot_accept_readback_as_acknowledgement() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         assert_eq!(
             checkpoint.acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration))),
             Err(CheckpointError::InvalidTransition)
         );
         assert_eq!(checkpoint.state(), CheckpointState::Prepared);
         assert_eq!(
-            checkpoint.suggest_return(
+            checkpoint.suggest_for_test(
                 &device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -345,12 +628,12 @@ mod tests {
     #[test]
     fn clone_after_first_begins_without_acknowledgement_cannot_suggest_return() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         checkpoint.begin_first().unwrap();
         let restarted = checkpoint.clone();
         assert_eq!(restarted.state(), CheckpointState::Uncertain);
         assert_eq!(
-            restarted.suggest_return(
+            restarted.suggest_for_test(
                 &device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -358,7 +641,7 @@ mod tests {
             Err(CheckpointError::Unconfirmed)
         );
         assert_eq!(
-            restarted.suggest_return(&device, &outputs, preview.proposed),
+            restarted.suggest_for_test(&device, &outputs, preview.proposed),
             Err(CheckpointError::Unconfirmed)
         );
         assert_eq!(
@@ -376,10 +659,10 @@ mod tests {
     fn first_only_requires_success_and_exact_readback_with_untouched_second() {
         for first in [TouchProperty::Calibration, TouchProperty::Transformation] {
             let (preview, device, outputs) = fixture();
-            let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), first);
+            let mut checkpoint = prepare_for_test(preview.clone(), first);
             assert_eq!(checkpoint.state(), CheckpointState::Prepared);
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, half(&preview, first)),
+                checkpoint.suggest_for_test(&device, &outputs, half(&preview, first)),
                 Err(CheckpointError::Unconfirmed)
             );
             checkpoint.begin_first().unwrap();
@@ -392,14 +675,14 @@ mod tests {
             };
             assert_eq!(checkpoint.state(), CheckpointState::FirstConfirmed);
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, half(&preview, first)),
+                checkpoint.suggest_for_test(&device, &outputs, half(&preview, first)),
                 Ok(ReturnSuggestion::First {
                     property: first,
                     value: saved
                 })
             );
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, preview.proposed),
+                checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
                 Err(CheckpointError::EvidenceMismatch)
             );
         }
@@ -408,7 +691,7 @@ mod tests {
     #[test]
     fn second_timeout_after_applied_is_uncertain_even_when_current_matches_proposal() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         checkpoint.begin_first().unwrap();
         checkpoint
             .acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration)))
@@ -420,7 +703,7 @@ mod tests {
         );
         assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.proposed),
+            checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
             Err(CheckpointError::Unconfirmed)
         );
     }
@@ -428,7 +711,7 @@ mod tests {
     #[test]
     fn missing_second_acknowledgement_stays_uncertain_even_with_matching_values() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         checkpoint.begin_first().unwrap();
         checkpoint
             .acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration)))
@@ -437,11 +720,11 @@ mod tests {
         let restarted = checkpoint.clone();
         assert_eq!(restarted.state(), CheckpointState::Uncertain);
         assert_eq!(
-            restarted.suggest_return(&device, &outputs, preview.proposed),
+            restarted.suggest_for_test(&device, &outputs, preview.proposed),
             Err(CheckpointError::Unconfirmed)
         );
         assert_eq!(
-            restarted.suggest_return(
+            restarted.suggest_for_test(
                 &device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -464,7 +747,7 @@ mod tests {
     #[test]
     fn drift_in_device_layout_or_current_refuses_return() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         checkpoint.begin_first().unwrap();
         checkpoint
             .acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration)))
@@ -472,7 +755,7 @@ mod tests {
         let mut different_device = device.clone();
         different_device.product += 1;
         assert_eq!(
-            checkpoint.suggest_return(
+            checkpoint.suggest_for_test(
                 &different_device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -482,7 +765,7 @@ mod tests {
         let mut different_outputs = outputs.clone();
         different_outputs[1].y += 1;
         assert_eq!(
-            checkpoint.suggest_return(
+            checkpoint.suggest_for_test(
                 &device,
                 &different_outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -490,7 +773,7 @@ mod tests {
             Err(CheckpointError::ChangedSnapshot)
         );
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.before),
+            checkpoint.suggest_for_test(&device, &outputs, preview.before),
             Err(CheckpointError::EvidenceMismatch)
         );
     }
@@ -498,7 +781,7 @@ mod tests {
     #[test]
     fn clone_for_fake_restart_preserves_stage_but_adds_no_evidence() {
         let (preview, device, outputs) = fixture();
-        let mut original = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut original = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         original.begin_first().unwrap();
         original
             .acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration)))
@@ -506,7 +789,7 @@ mod tests {
         let restarted = original.clone();
         assert_eq!(restarted.state(), CheckpointState::FirstConfirmed);
         assert!(matches!(
-            restarted.suggest_return(
+            restarted.suggest_for_test(
                 &device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -523,7 +806,7 @@ mod tests {
     #[test]
     fn competing_transition_cannot_promote_or_reconfirm_checkpoint() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
         assert_eq!(
             checkpoint.acknowledge_second(true, Some(preview.proposed)),
             Err(CheckpointError::InvalidTransition)
@@ -539,7 +822,7 @@ mod tests {
         );
         assert_eq!(checkpoint.state(), CheckpointState::FirstConfirmed);
         assert_eq!(
-            checkpoint.suggest_return(
+            checkpoint.suggest_for_test(
                 &device,
                 &outputs,
                 half(&preview, TouchProperty::Calibration)
@@ -554,8 +837,7 @@ mod tests {
     #[test]
     fn confirmed_two_property_return_needs_success_and_distinct_readback() {
         let (preview, device, outputs) = fixture();
-        let mut checkpoint =
-            TouchCheckpoint::prepare(preview.clone(), TouchProperty::Transformation);
+        let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Transformation);
         checkpoint.begin_first().unwrap();
         checkpoint
             .acknowledge_first(true, Some(half(&preview, TouchProperty::Transformation)))
@@ -566,11 +848,11 @@ mod tests {
             .unwrap();
         assert_eq!(checkpoint.state(), CheckpointState::BothConfirmed);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.proposed),
+            checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
             Ok(ReturnSuggestion::Both(preview.before))
         );
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.before),
+            checkpoint.suggest_for_test(&device, &outputs, preview.before),
             Err(CheckpointError::EvidenceMismatch)
         );
     }
@@ -586,7 +868,7 @@ mod tests {
         checkpoint.begin_calibration_return().unwrap();
         assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.proposed),
+            checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
             Err(CheckpointError::Unconfirmed)
         );
         checkpoint
@@ -594,7 +876,7 @@ mod tests {
             .unwrap();
         assert_eq!(checkpoint.state(), CheckpointState::PartialReturn);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+            checkpoint.suggest_for_test(&device, &outputs, calibration_returned(&preview)),
             Ok(ReturnSuggestion::First {
                 property: TouchProperty::Transformation,
                 value: preview.before.transformation
@@ -603,7 +885,7 @@ mod tests {
         checkpoint.begin_transformation_return().unwrap();
         assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.before),
+            checkpoint.suggest_for_test(&device, &outputs, preview.before),
             Err(CheckpointError::Unconfirmed)
         );
         checkpoint
@@ -611,7 +893,7 @@ mod tests {
             .unwrap();
         assert_eq!(checkpoint.state(), CheckpointState::Returned);
         assert_eq!(
-            checkpoint.suggest_return(&device, &outputs, preview.before),
+            checkpoint.suggest_for_test(&device, &outputs, preview.before),
             Err(CheckpointError::Unconfirmed)
         );
         assert_eq!(
@@ -639,7 +921,7 @@ mod tests {
         let restarted = checkpoint.clone();
         let partial = calibration_returned(&preview);
         assert_eq!(
-            restarted.suggest_return(&device, &outputs, partial),
+            restarted.suggest_for_test(&device, &outputs, partial),
             Ok(ReturnSuggestion::First {
                 property: TouchProperty::Transformation,
                 value: preview.before.transformation
@@ -648,20 +930,20 @@ mod tests {
         let mut changed_device = device.clone();
         changed_device.product += 1;
         assert_eq!(
-            restarted.suggest_return(&changed_device, &outputs, partial),
+            restarted.suggest_for_test(&changed_device, &outputs, partial),
             Err(CheckpointError::ChangedSnapshot)
         );
         let mut changed_outputs = outputs.clone();
         changed_outputs[0].y += 1;
         assert_eq!(
-            restarted.suggest_return(&device, &changed_outputs, partial),
+            restarted.suggest_for_test(&device, &changed_outputs, partial),
             Err(CheckpointError::ChangedSnapshot)
         );
         let mut drifted = partial;
         drifted.transformation.0[5] += 0.1;
         for current in [preview.before, preview.proposed, drifted] {
             assert_eq!(
-                restarted.suggest_return(&device, &outputs, current),
+                restarted.suggest_for_test(&device, &outputs, current),
                 Err(CheckpointError::EvidenceMismatch)
             );
         }
@@ -689,7 +971,7 @@ mod tests {
             let interrupted = checkpoint.clone();
             assert_eq!(interrupted.state(), CheckpointState::Uncertain);
             assert_eq!(
-                interrupted.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                interrupted.suggest_for_test(&device, &outputs, calibration_returned(&preview)),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
@@ -702,11 +984,11 @@ mod tests {
             );
             assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, preview.proposed),
+                checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                checkpoint.suggest_for_test(&device, &outputs, calibration_returned(&preview)),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
@@ -751,7 +1033,7 @@ mod tests {
             let interrupted = checkpoint.clone();
             assert_eq!(interrupted.state(), CheckpointState::Uncertain);
             assert_eq!(
-                interrupted.suggest_return(&device, &outputs, preview.before),
+                interrupted.suggest_for_test(&device, &outputs, preview.before),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
@@ -760,11 +1042,11 @@ mod tests {
             );
             assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                checkpoint.suggest_for_test(&device, &outputs, calibration_returned(&preview)),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, preview.before),
+                checkpoint.suggest_for_test(&device, &outputs, preview.before),
                 Err(CheckpointError::Unconfirmed)
             );
             assert_eq!(
@@ -787,8 +1069,7 @@ mod tests {
             (true, Some(preview.before)),
             (true, Some(preview.proposed)),
         ] {
-            let mut checkpoint =
-                TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+            let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
             checkpoint.begin_first().unwrap();
             assert_eq!(
                 checkpoint.acknowledge_first(success, evidence),
@@ -796,7 +1077,7 @@ mod tests {
             );
             assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
             assert_eq!(
-                checkpoint.suggest_return(
+                checkpoint.suggest_for_test(
                     &device,
                     &outputs,
                     half(&preview, TouchProperty::Calibration)
@@ -809,8 +1090,7 @@ mod tests {
             );
         }
         for evidence in [None, Some(half(&preview, TouchProperty::Calibration))] {
-            let mut checkpoint =
-                TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+            let mut checkpoint = prepare_for_test(preview.clone(), TouchProperty::Calibration);
             checkpoint.begin_first().unwrap();
             checkpoint
                 .acknowledge_first(true, Some(half(&preview, TouchProperty::Calibration)))
@@ -822,7 +1102,7 @@ mod tests {
             );
             assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
             assert_eq!(
-                checkpoint.suggest_return(&device, &outputs, preview.proposed),
+                checkpoint.suggest_for_test(&device, &outputs, preview.proposed),
                 Err(CheckpointError::Unconfirmed)
             );
         }
