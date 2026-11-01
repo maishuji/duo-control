@@ -29,6 +29,39 @@ The process cgroup was under `user@1000.service/.../plasma-plasmashell.service`,
 
 A follow-up read-only check on 2026-11-01 found that `GetSessionByPID` also rejects the already-running KDE user-service processes `plasmashell`, `kwin_x11` and `kded5`. Meanwhile, `loginctl show-session 3` still reported the local X11 session active on seat0 and `:0`. These PIDs are ephemeral. A normally packaged Duo Control GUI was not running, so its exact launch-path behavior remains unknown. On this KDE desktop, requiring `GetSessionByPID` to succeed for every GUI PID would exclude even core desktop processes; this cannot be the sole admission gate.
 
+## Authenticated X11 transport peer (2026-11-01)
+
+On the same active X11 workstation, an Xlib `XOpenDisplay(NULL)` connection
+succeeded. `XConnectionNumber` returned the connection's Unix-domain socket
+file descriptor. Read-only `SO_PEERCRED` on **that authenticated connection**
+identified a root-owned Xorg process (PID 1030 at capture time), matching the
+peer of `/tmp/.X11-unix/X0`. The active `loginctl` session was X11 session 3,
+user 1000, local on `seat0`, with `Display=:0`; the seat had one listed active
+session. The Xorg process's cgroup was `/system.slice/sddm.service`, **not**
+`session-3.scope`; a filtered inspection of its launch arguments found
+`-seat seat0` and an `-auth` flag. The authorization path and cookie were
+neither printed nor stored. PIDs, session IDs and socket names are ephemeral.
+No input events or XInput setters were used.
+
+This binds the authenticated Xlib **transport** to one local server process
+and independently corroborates that Xorg advertises seat0. It does **not**
+prove that the separately launched KScreen query, XInput subprocess or
+installed GUI connects to the *same process*, that a particular output is a
+physical panel, or that the Xorg process can be mapped to logind session 3 by
+PID membership. `sddm.service` may manage multiple X servers; a matching
+`DISPLAY`, seat string or Xorg PID observed at different times is not a
+race-free authorization. A malicious or stale server may expose an X11 socket
+under a matching path; successful Xlib authentication establishes access to
+that server, not its authorization to change this particular laptop.
+
+A prospective **read-only** collector can capture peer credentials from the
+actual authenticated connection, reject non-local transports and changed
+server lifetimes, and cross-check a second connection immediately before use.
+That is only one ingredient of an admission policy: KScreen and XInput would
+need to be bound to the same server and active local session, with device
+lifetime, geometry and independent recovery verified separately. Until those
+gates are implemented and tested, it must not enable routing writes.
+
 ## Consequence for a read-only collector
 
 A collector can safely gather an **untrusted snapshot** by querying the X server it can connect to, resolving its device node through sysfs, and reading KScreen geometry. A successful XInput query proves only that the request reached an X server using the process's current display/authentication environment. It does not prove that this is the intended logind seat/session or that the named output is the physical lower panel. A successful `loginctl show-session "$XDG_SESSION_ID"` proves that the supplied session ID exists, not that the caller belongs to it. An `XDG_SESSION_ID`, `DISPLAY`, connector name, XInput ID, `/dev/input/eventN`, inode or EDID field alone is not a sufficient identity contract.
@@ -38,7 +71,7 @@ Keep any collector explicitly observational: label provenance as unverified, fai
 ## Safe next checks
 
 1. On the normal desktop launch path, record the GUI PID, cgroup and relevant session labels without exposing Xauthority contents; check `GetSessionByPID` but treat failure as a documented outcome, not a reason to trust the labels instead.
-2. Investigate whether the authenticated X11 connection can be bound to one local server and seat independently of environment text, and whether KScreen is reading that same server. Reject an ambiguous server, remote session or changed connection. This alternative contract is **not implemented or verified**.
+2. The Xlib transport-peer experiment above binds one authenticated connection to a local Xorg PID, but no application collector exists. Bind *the installed GUI's*, XInput's and KScreen's actual connections to the same server and seat using independently checked evidence; reject an ambiguous server, remote session or changed connection. This full alternative contract is **not implemented or verified**.
 3. Repeat across logout/login and a second local session when available; changing only `DISPLAY` or `XDG_SESSION_ID` must never make a mismatched session appear verified.
 4. Keep checks read-only. Do not move app or KDE services into different systemd scopes, alter authentication, or change input/display settings merely to make a PID query pass.
 
