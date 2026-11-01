@@ -11,6 +11,8 @@ pub enum CheckpointState {
     Prepared,
     FirstConfirmed,
     BothConfirmed,
+    PartialReturn,
+    Returned,
     Uncertain,
 }
 
@@ -41,6 +43,7 @@ pub struct TouchCheckpoint {
     state: CheckpointState,
     first_pending: bool,
     second_pending: bool,
+    return_pending: Option<TouchProperty>,
 }
 
 impl TouchCheckpoint {
@@ -52,6 +55,7 @@ impl TouchCheckpoint {
             state: CheckpointState::Prepared,
             first_pending: false,
             second_pending: false,
+            return_pending: None,
         }
     }
 
@@ -118,6 +122,71 @@ impl TouchCheckpoint {
         Ok(())
     }
 
+    /// Record the calibration return attempt before any external setter.
+    /// A missing acknowledgement leaves the checkpoint uncertain.
+    pub fn begin_calibration_return(&mut self) -> Result<(), CheckpointError> {
+        if self.state != CheckpointState::BothConfirmed {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.state = CheckpointState::Uncertain;
+        self.return_pending = Some(TouchProperty::Calibration);
+        Ok(())
+    }
+
+    /// Confirm calibration's return only with explicit success and a separate,
+    /// caller-supplied full-property readback. No read is performed here.
+    pub fn acknowledge_calibration_return(
+        &mut self,
+        success: bool,
+        readback: Option<TouchProperties>,
+    ) -> Result<(), CheckpointError> {
+        if self.return_pending != Some(TouchProperty::Calibration) {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.return_pending = None;
+        if !success || readback != Some(self.partial_return_properties()) {
+            return Err(CheckpointError::EvidenceMismatch);
+        }
+        self.state = CheckpointState::PartialReturn;
+        Ok(())
+    }
+
+    /// Record the remaining transformation return attempt before any external setter.
+    /// A missing acknowledgement leaves the checkpoint uncertain.
+    pub fn begin_transformation_return(&mut self) -> Result<(), CheckpointError> {
+        if self.state != CheckpointState::PartialReturn {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.state = CheckpointState::Uncertain;
+        self.return_pending = Some(TouchProperty::Transformation);
+        Ok(())
+    }
+
+    /// Confirm the final return only with explicit success and a separate,
+    /// caller-supplied full-property readback. No read is performed here.
+    pub fn acknowledge_transformation_return(
+        &mut self,
+        success: bool,
+        readback: Option<TouchProperties>,
+    ) -> Result<(), CheckpointError> {
+        if self.return_pending != Some(TouchProperty::Transformation) {
+            return Err(CheckpointError::InvalidTransition);
+        }
+        self.return_pending = None;
+        if !success || readback != Some(self.preview.before) {
+            return Err(CheckpointError::EvidenceMismatch);
+        }
+        self.state = CheckpointState::Returned;
+        Ok(())
+    }
+
+    fn partial_return_properties(&self) -> TouchProperties {
+        TouchProperties {
+            calibration: self.preview.before.calibration,
+            transformation: self.preview.proposed.transformation,
+        }
+    }
+
     fn half_applied(&self) -> TouchProperties {
         match self.first {
             TouchProperty::Calibration => TouchProperties {
@@ -141,7 +210,9 @@ impl TouchCheckpoint {
     ) -> Result<ReturnSuggestion, CheckpointError> {
         if !matches!(
             self.state,
-            CheckpointState::FirstConfirmed | CheckpointState::BothConfirmed
+            CheckpointState::FirstConfirmed
+                | CheckpointState::BothConfirmed
+                | CheckpointState::PartialReturn
         ) {
             return Err(CheckpointError::Unconfirmed);
         }
@@ -161,6 +232,12 @@ impl TouchCheckpoint {
             }
             CheckpointState::BothConfirmed if current == self.preview.proposed => {
                 Ok(ReturnSuggestion::Both(self.preview.before))
+            }
+            CheckpointState::PartialReturn if current == self.partial_return_properties() => {
+                Ok(ReturnSuggestion::First {
+                    property: TouchProperty::Transformation,
+                    value: self.preview.before.transformation,
+                })
             }
             _ => Err(CheckpointError::EvidenceMismatch),
         }
@@ -223,6 +300,26 @@ mod tests {
                 calibration: preview.before.calibration,
                 transformation: preview.proposed.transformation,
             },
+        }
+    }
+
+    fn both_confirmed(preview: &TouchRoutePreview) -> TouchCheckpoint {
+        let mut checkpoint = TouchCheckpoint::prepare(preview.clone(), TouchProperty::Calibration);
+        checkpoint.begin_first().unwrap();
+        checkpoint
+            .acknowledge_first(true, Some(half(preview, TouchProperty::Calibration)))
+            .unwrap();
+        checkpoint.begin_second().unwrap();
+        checkpoint
+            .acknowledge_second(true, Some(preview.proposed))
+            .unwrap();
+        checkpoint
+    }
+
+    fn calibration_returned(preview: &TouchRoutePreview) -> TouchProperties {
+        TouchProperties {
+            calibration: preview.before.calibration,
+            transformation: preview.proposed.transformation,
         }
     }
 
@@ -476,6 +573,209 @@ mod tests {
             checkpoint.suggest_return(&device, &outputs, preview.before),
             Err(CheckpointError::EvidenceMismatch)
         );
+    }
+
+    #[test]
+    fn two_confirmed_return_steps_require_full_readbacks_in_order() {
+        let (preview, device, outputs) = fixture();
+        let mut checkpoint = both_confirmed(&preview);
+        assert_eq!(
+            checkpoint.acknowledge_calibration_return(true, Some(calibration_returned(&preview))),
+            Err(CheckpointError::InvalidTransition)
+        );
+        checkpoint.begin_calibration_return().unwrap();
+        assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+        assert_eq!(
+            checkpoint.suggest_return(&device, &outputs, preview.proposed),
+            Err(CheckpointError::Unconfirmed)
+        );
+        checkpoint
+            .acknowledge_calibration_return(true, Some(calibration_returned(&preview)))
+            .unwrap();
+        assert_eq!(checkpoint.state(), CheckpointState::PartialReturn);
+        assert_eq!(
+            checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+            Ok(ReturnSuggestion::First {
+                property: TouchProperty::Transformation,
+                value: preview.before.transformation
+            })
+        );
+        checkpoint.begin_transformation_return().unwrap();
+        assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+        assert_eq!(
+            checkpoint.suggest_return(&device, &outputs, preview.before),
+            Err(CheckpointError::Unconfirmed)
+        );
+        checkpoint
+            .acknowledge_transformation_return(true, Some(preview.before))
+            .unwrap();
+        assert_eq!(checkpoint.state(), CheckpointState::Returned);
+        assert_eq!(
+            checkpoint.suggest_return(&device, &outputs, preview.before),
+            Err(CheckpointError::Unconfirmed)
+        );
+        assert_eq!(
+            checkpoint.begin_calibration_return(),
+            Err(CheckpointError::InvalidTransition)
+        );
+        assert_eq!(
+            checkpoint.begin_transformation_return(),
+            Err(CheckpointError::InvalidTransition)
+        );
+        assert_eq!(
+            checkpoint.acknowledge_transformation_return(true, Some(preview.before)),
+            Err(CheckpointError::InvalidTransition)
+        );
+    }
+
+    #[test]
+    fn partial_return_clone_needs_exact_fresh_evidence_to_suggest_continuation() {
+        let (preview, device, outputs) = fixture();
+        let mut checkpoint = both_confirmed(&preview);
+        checkpoint.begin_calibration_return().unwrap();
+        checkpoint
+            .acknowledge_calibration_return(true, Some(calibration_returned(&preview)))
+            .unwrap();
+        let restarted = checkpoint.clone();
+        let partial = calibration_returned(&preview);
+        assert_eq!(
+            restarted.suggest_return(&device, &outputs, partial),
+            Ok(ReturnSuggestion::First {
+                property: TouchProperty::Transformation,
+                value: preview.before.transformation
+            })
+        );
+        let mut changed_device = device.clone();
+        changed_device.product += 1;
+        assert_eq!(
+            restarted.suggest_return(&changed_device, &outputs, partial),
+            Err(CheckpointError::ChangedSnapshot)
+        );
+        let mut changed_outputs = outputs.clone();
+        changed_outputs[0].y += 1;
+        assert_eq!(
+            restarted.suggest_return(&device, &changed_outputs, partial),
+            Err(CheckpointError::ChangedSnapshot)
+        );
+        let mut drifted = partial;
+        drifted.transformation.0[5] += 0.1;
+        for current in [preview.before, preview.proposed, drifted] {
+            assert_eq!(
+                restarted.suggest_return(&device, &outputs, current),
+                Err(CheckpointError::EvidenceMismatch)
+            );
+        }
+        assert_eq!(
+            checkpoint.begin_calibration_return(),
+            Err(CheckpointError::InvalidTransition)
+        );
+        assert_eq!(
+            checkpoint.acknowledge_calibration_return(true, Some(partial)),
+            Err(CheckpointError::InvalidTransition)
+        );
+    }
+
+    #[test]
+    fn missing_or_failed_calibration_return_evidence_blocks_all_retries() {
+        let (preview, device, outputs) = fixture();
+        for (success, readback) in [
+            (false, Some(calibration_returned(&preview))),
+            (true, None),
+            (true, Some(preview.before)),
+            (true, Some(preview.proposed)),
+        ] {
+            let mut checkpoint = both_confirmed(&preview);
+            checkpoint.begin_calibration_return().unwrap();
+            let interrupted = checkpoint.clone();
+            assert_eq!(interrupted.state(), CheckpointState::Uncertain);
+            assert_eq!(
+                interrupted.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.begin_calibration_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint.acknowledge_calibration_return(success, readback),
+                Err(CheckpointError::EvidenceMismatch)
+            );
+            assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+            assert_eq!(
+                checkpoint.suggest_return(&device, &outputs, preview.proposed),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.begin_calibration_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint.begin_transformation_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint
+                    .acknowledge_calibration_return(true, Some(calibration_returned(&preview))),
+                Err(CheckpointError::InvalidTransition)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_failed_transformation_return_evidence_blocks_all_retries() {
+        let (preview, device, outputs) = fixture();
+        for (success, readback) in [
+            (false, Some(preview.before)),
+            (true, None),
+            (true, Some(calibration_returned(&preview))),
+            (true, Some(preview.proposed)),
+        ] {
+            let mut checkpoint = both_confirmed(&preview);
+            assert_eq!(
+                checkpoint.begin_transformation_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            checkpoint.begin_calibration_return().unwrap();
+            checkpoint
+                .acknowledge_calibration_return(true, Some(calibration_returned(&preview)))
+                .unwrap();
+            assert_eq!(
+                checkpoint.acknowledge_transformation_return(true, Some(preview.before)),
+                Err(CheckpointError::InvalidTransition)
+            );
+            checkpoint.begin_transformation_return().unwrap();
+            let interrupted = checkpoint.clone();
+            assert_eq!(interrupted.state(), CheckpointState::Uncertain);
+            assert_eq!(
+                interrupted.suggest_return(&device, &outputs, preview.before),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.acknowledge_transformation_return(success, readback),
+                Err(CheckpointError::EvidenceMismatch)
+            );
+            assert_eq!(checkpoint.state(), CheckpointState::Uncertain);
+            assert_eq!(
+                checkpoint.suggest_return(&device, &outputs, calibration_returned(&preview)),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.suggest_return(&device, &outputs, preview.before),
+                Err(CheckpointError::Unconfirmed)
+            );
+            assert_eq!(
+                checkpoint.begin_transformation_return(),
+                Err(CheckpointError::InvalidTransition)
+            );
+            assert_eq!(
+                checkpoint.acknowledge_transformation_return(true, Some(preview.before)),
+                Err(CheckpointError::InvalidTransition)
+            );
+        }
     }
 
     #[test]

@@ -296,14 +296,16 @@ from a caller-supplied preview. It tracks whether the first and second setters
 were started and separately acknowledged with exact full-matrix readbacks.
 Until acknowledgement, even matching current values remain uncertain. Its
 first-only or two-value return *suggestions* refuse changed caller-supplied
-device, layout and property snapshots. Ten fake tests cover missing evidence,
-timeout after an applied second value, transitions and a cloned pending record.
+device, layout and property snapshots. Fourteen fake tests cover missing
+evidence, timeout after an applied second value, transitions, interrupted
+returns and cloned pending/partial records.
 It has **no session identity or physical lifetime proof, durable storage,
-return-step lifecycle, authenticated reader, writer or independent owner**.
+authenticated reader, writer or independent owner**.
 Neither cloning it nor calling a suggestion is permission to change XInput.
 The writer and any rescue process must eventually be serialized by one owner.
-Before any production setter, specify the per-user record directory, exclusive lock,
-atomic-write/fsync ordering, permissions and recovery behavior after restart
+Before any production setter, specify the per-user record directory,
+exclusive lock, atomic-write/fsync ordering, permissions and recovery after
+restart
 before allowing even the first setter. A persisted record is evidence for
 investigation, not authorization to replay a mapping in a new session.
 
@@ -317,9 +319,12 @@ synthetic libinput session, are:
 2. Treat a second setter that might have applied before a client or **server**
    timeout as `uncertain`, even if readback equals the proposed values. Do not
    treat matching bytes as proof of ownership or perform a blind return.
-3. Read back each return step. If recovery stops after returning one property,
-   retain the mixed-state record and require an explicit, separately verified
-   continuation; do not retry the entire two-property return.
+3. The inert checkpoint now marks each proposed return step uncertain before
+   it would be issued, and only suggests the remaining transformation from a
+   separately confirmed calibration-only return with matching fresh evidence.
+   It refuses a blind retry after either missing acknowledgement. This is a
+   *fake-only state model*, not a crash-tested, durably retained return record
+   or an atomic two-property rollback.
 4. Refuse if the authenticated server, active seat, XInput/sysfs device
    lifetime, output geometry, or either property drifts. Do not turn a refused
    automatic return into a silent success; preserve a primary-screen rescue
