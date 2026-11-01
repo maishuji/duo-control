@@ -281,6 +281,52 @@ interrupted two-property restore safe on a real device. Readback followed by a s
 not atomic, even in these nested tests. Never substitute the host display
 for the nested display in either test.
 
+## Recovery-owner design to prove (not implemented)
+
+A prospective X11 routing owner must remain reachable after the GUI closes,
+with a recovery route usable from the still-working upper screen. The GUI
+cannot be the sole keeper of saved XInput properties or the only way to
+restore those saved values. The inert `System` profile performs no write and
+is **not** a restoration command. A detached writer subprocess or an on-disk JSON file alone
+is not such an owner. No service, recovery record, process lock, or production
+setter is implemented for touch routing today.
+
+The next safe implementation slice is an **inert checkpoint and state machine**
+that records the pre-trial CTM and real libinput calibration, proposed matrices,
+which setter was started and separately acknowledged, confirmed readbacks,
+and enough server/device/layout provenance to *refuse* a changed observation.
+Its writer and rescue process must be serialized by one owner. If durability
+is required, specify the per-user record directory, exclusive lock,
+atomic-write/fsync ordering, permissions and recovery behavior after restart
+before allowing even the first setter. A persisted record is evidence for
+investigation, not authorization to replay a mapping in a new session.
+
+Test the following transitions with fakes **before** trying them on the
+opt-in synthetic libinput touchscreen:
+
+1. Prepare the checkpoint before a write; reject a second writer or a GUI
+   closure that loses the recovery path. A confirmed first-only write may be
+   returned *only* while the untouched property still equals its saved value.
+2. Treat a second setter that might have applied before a client or **server**
+   timeout as `uncertain`, even if readback equals the proposed values. Do not
+   treat matching bytes as proof of ownership or perform a blind return.
+3. Read back each return step. If recovery stops after returning one property,
+   retain the mixed-state record and require an explicit, separately verified
+   continuation; do not retry the entire two-property return.
+4. Refuse if the authenticated server, active seat, XInput/sysfs device
+   lifetime, output geometry, or either property drifts. Do not turn a refused
+   automatic return into a silent success; preserve a primary-screen rescue
+   route and a clear operator-facing uncertain state.
+
+A complete application gate additionally needs the installed GUI, KScreen and
+XInput readers tied to the **same authenticated local X server and session**;
+[the transport-peer check](x11-session-observation.md) proves only one Xlib
+connection. Only after an independent recovery route and failure ordering
+survive GUI death in the disposable setup should a new, narrowly authorized
+physical ELAN trial be considered. A two-property readback is not an atomic
+compare-and-set against KDE or another XInput writer, so any unresolved
+interleaving keeps the application control unavailable.
+
 ## Required before any live setter
 
 The read-only host adapter is **not** an application action and its snapshots
