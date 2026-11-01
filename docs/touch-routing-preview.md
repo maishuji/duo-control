@@ -215,7 +215,14 @@ confirms that when the CTM setter completed but the calibration setter was
 never started, another short-lived client restores **only the CTM**, provided
 the calibration still equals its saved value. These controlled cases do not
 model a second setter that times out after applying or the loss of the Xorg
-owner.
+owner. An additional test-only watcher subprocess starts its own writer child,
+waits for that client's abrupt exit, rechecks both real libinput matrices, and
+restores calibration then CTM with readback after each write. This watcher does
+not depend on the GUI writer remaining alive, but **the fixture still owns the
+Xorg server and starts the watcher**. It has no durable record, session or
+device-lifetime authentication, independent supervision after fixture death,
+or safe policy for a setter with ambiguous completion. It is not a production
+recovery owner.
 
 This proves a two-property setter/readback path exists with a real libinput
 virtual touchscreen, **not** that the application's proposed matrices route
