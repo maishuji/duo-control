@@ -1,12 +1,14 @@
 # Persistent lower-screen control: recovery contract to validate
 
-**Status: proposal, not an implemented or approved write path.** Applies first to the exact GX650RX/X11 layout already inventoried. The [inert preflight](lower-screen-persistent-preview.md) is not a recovery mechanism; the existing [three-second experiment](zephyrus-duo-plan.md#phase-5b--x11-lower-display-controls-one-owner-observed-gui-trial) is not persistent control.
+**Status: proposal with an in-memory fake owner, not an implemented or approved write path.** Applies first to the exact GX650RX/X11 layout already inventoried. The [inert preflight](lower-screen-persistent-preview.md) is not a recovery mechanism; the existing [three-second experiment](zephyrus-duo-plan.md#phase-5b--x11-lower-display-controls-one-owner-observed-gui-trial) is not persistent control.
 
 ## The unresolved ownership decision
 
 An indefinite Off request survives closing the GUI, but an automatic restoration on GUI exit would cancel that request. Conversely, leaving the output disabled without a separately reachable recovery command makes a GUI crash or session failure unsafe. A timer that always restores is a **timed trial**, not indefinite Off. Do not present either as a completed persistent toggle.
 
 A possible design to validate is one per-session owner independent of the GUI, with explicit `On` and `Off` requests, observed state rather than a blind toggle, and a rescue `On` command reachable from the still-visible primary screen. Its lifetime, startup/shutdown policy, session credentials and recovery behavior after a compositor restart must be specified and tested **before** enabling Off. A daemon merely detached from the GUI is not independent recovery if its only invocation route, authentication or saved mode disappears with the GUI/session. An Off request cannot be silently replaced by an On merely because the GUI exits; an unrecoverable session may instead require a bounded fail-safe whose semantics are disclosed as non-persistent. This is a design question, not permission to run a service.
+
+`src/display/persistent_owner.rs` now models this ordering **in memory only**: a single instance prepares a caller-supplied record before emitting an inert Off intent, requires a separately supplied Off readback before an inert On suggestion, retains uncertain records, and refuses competing requests. A new owner can be constructed from the supplied record for fake restart tests. It has no filesystem durability, cross-process lock, KScreen writer, independently reachable endpoint, trustworthy session/target identity or recovery after a real process dies. Its `Intent` is never write authorization. It does not settle whether persistent Off can safely be offered.
 
 ## Minimum write-boundary contract (not implemented)
 
