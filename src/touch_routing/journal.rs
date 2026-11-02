@@ -5,7 +5,7 @@ compile_error!("touch J10 journal requires Linux open flags and /proc/self/fd");
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
@@ -128,6 +128,13 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
             "journal directory owner differs from writer",
         ));
     }
+    record.set_permissions(fs::Permissions::from_mode(0o600))?;
+    if record.metadata()?.mode() & 0o7777 != 0o600 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal record permissions differ from 0600",
+        ));
+    }
     record.write_all(HEADER)?;
     record.write_all(&(payload.len() as u64).to_le_bytes())?;
     record.write_all(payload)?;
@@ -177,6 +184,10 @@ mod tests {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Barrier};
+
+    unsafe extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -236,6 +247,25 @@ mod tests {
         assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
         fs::write(dir.0.join("unexpected"), b"x").unwrap();
         assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+    }
+
+    #[test]
+    fn prepared_entry_remains_inspectable_with_restrictive_umask() {
+        if std::env::var_os("DUO_JOURNAL_UMASK_CHILD").is_some() {
+            let dir = Fixture::new();
+            // Only this isolated test child changes its process-wide umask.
+            unsafe { umask(0o377) };
+            prepare(&dir.0, b"evidence").unwrap();
+            assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::EvidenceOnly);
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("touch_routing::journal::tests::prepared_entry_remains_inspectable_with_restrictive_umask")
+            .env("DUO_JOURNAL_UMASK_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

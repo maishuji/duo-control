@@ -319,10 +319,16 @@ checkpoint with a per-user record directory, exclusive lock across the entire
 transaction, atomic and ordered fsyncs for every state transition, permissions
 and tested recovery after restart, before allowing even the first setter.
 The opaque journal's exclusive creation and one-time sync prove only one
-prepared-file primitive: a read-only, bounded inspection can classify empty,
-structurally complete and uncertain entries without returning any payload or
-restoration instruction. A crash can leave an incomplete entry, which must
-remain a refusal, not trigger automatic replay. Its caller-supplied path and
+prepared-file primitive: a read-only, **byte-bounded (not time-bounded)**
+inspection can classify empty, structurally complete and uncertain entries
+without returning any payload or restoration instruction. An `umask`-restricted
+record is made `0600` through its open descriptor before sync. The dedicated
+private directory must itself have been durably created by a future owner;
+file/directory sync here does not persist a newly created parent directory.
+Classifications are advisory snapshots, not atomic with concurrent changes;
+exclusive ownership for the entire transaction remains unimplemented. A crash
+can leave an incomplete entry, which must remain a refusal, not trigger
+automatic replay. Its caller-supplied path and
 payload are not verified device/session identity or a recovery channel. A
 persisted record is evidence for investigation, not authorization to replay a
 mapping in a new session.
