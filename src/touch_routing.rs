@@ -4,6 +4,7 @@
 pub mod checkpoint;
 pub mod host;
 pub mod journal;
+pub mod journal_owner;
 pub mod observe;
 pub mod owner_lock;
 pub mod sysfs;

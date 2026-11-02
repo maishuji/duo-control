@@ -115,6 +115,13 @@ impl OwnerLock {
             _directory: directory,
         })
     }
+
+    /// Resolve paths under the pinned parent only while this lock is held.
+    pub(crate) fn pinned_directory(&self) -> std::path::PathBuf {
+        // The final component is ".", not the procfs fd symlink: callers
+        // opening the directory with O_NOFOLLOW can still pin this descriptor.
+        std::path::PathBuf::from(format!("/proc/self/fd/{}/.", self._directory.as_raw_fd()))
+    }
 }
 
 #[cfg(test)]

@@ -302,11 +302,14 @@ whole-transaction owner or production setter for touch routing. A separate
 inert Linux-only `src/touch_routing/owner_lock.rs` primitive holds an advisory,
 nonblocking exclusive `flock` on a persistent private `0600` file. Eight tests
 cover contention, cross-process refusal, same-inode acquisition after the
-owner exits, stranded creation and rejection of unsafe entries. The lock is
-not wired to the journal or any GUI/CLI action; it is not a recovery service
-or write authority.
-Each acquirer syncs the file and directory under the lock, even when a second
-process wins a race with the creator. A crash during creation under a restrictive
+owner exits, stranded creation and rejection of unsafe entries. An inert
+`src/touch_routing/journal_owner.rs` wrapper now holds this lock while it
+inspects and prepares one opaque trial. Four tests cover one preparation,
+re-open, uncertain empty/partial records and a refused retry. Neither the
+wrapper nor the lock is wired to GUI/CLI actions; neither is an independent
+recovery service or write authority. Each acquirer syncs the file and
+directory under the lock, even when a second process wins a race with the
+creator. A crash during creation under a restrictive
 `umask` can strand an inaccessible entry: acquisition then refuses and never
 repairs or unlinks it automatically. A future independent owner needs a
 separately reviewed, authenticated procedure to resolve that uncertain state.
