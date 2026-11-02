@@ -5,6 +5,7 @@ pub mod checkpoint;
 pub mod host;
 pub mod journal;
 pub mod observe;
+pub mod owner_lock;
 pub mod sysfs;
 
 /// One requested lower-touchscreen routing behavior.

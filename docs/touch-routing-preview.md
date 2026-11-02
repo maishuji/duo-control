@@ -297,8 +297,19 @@ initializer sets its mode through the pinned parent path before opening it.
 This requires exclusive control of the parent throughout initialization: a
 same-user replacer could redirect that path between checks. It neither
 serializes a writer after preparation nor stores a typed checkpoint.
-There is still **no durable recovery checkpoint**, independent service, process
-lock, or production setter for touch routing.
+There is still **no durable recovery checkpoint**, independent service,
+whole-transaction owner or production setter for touch routing. A separate
+inert Linux-only `src/touch_routing/owner_lock.rs` primitive holds an advisory,
+nonblocking exclusive `flock` on a persistent private `0600` file. Eight tests
+cover contention, cross-process refusal, same-inode acquisition after the
+owner exits, stranded creation and rejection of unsafe entries. The lock is
+not wired to the journal or any GUI/CLI action; it is not a recovery service
+or write authority.
+Each acquirer syncs the file and directory under the lock, even when a second
+process wins a race with the creator. A crash during creation under a restrictive
+`umask` can strand an inaccessible entry: acquisition then refuses and never
+repairs or unlinks it automatically. A future independent owner needs a
+separately reviewed, authenticated procedure to resolve that uncertain state.
 
 `src/touch_routing/checkpoint.rs` now models an **in-memory, inert checkpoint**
 from a caller-supplied preview and baseline observation. Preparation refuses
@@ -321,9 +332,10 @@ authenticated reader, writer or independent owner**.
 Neither cloning it nor calling a suggestion is permission to change XInput.
 The writer and any rescue process must eventually be serialized by one owner.
 Before any production setter, bind an authenticated owner to a typed
-checkpoint with a per-user record directory, exclusive lock across the entire
-transaction, atomic and ordered fsyncs for every state transition, permissions
-and tested recovery after restart, before allowing even the first setter.
+checkpoint with a per-user record directory, the same exclusive lock held
+across the entire transaction, atomic and ordered fsyncs for every state
+transition, permissions and tested recovery after restart, before allowing
+even the first setter.
 The opaque journal's exclusive creation and one-time sync prove only one
 prepared-file primitive: a read-only, **byte-bounded (not time-bounded)**
 inspection can classify empty, structurally complete and uncertain entries
