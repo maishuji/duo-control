@@ -4,7 +4,7 @@
 compile_error!("touch J10 journal requires Linux open flags and /proc/self/fd");
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -12,6 +12,7 @@ use std::path::Path;
 // Linux open(2) flags. The directory fd pins the target against path replacement.
 const O_DIRECTORY: i32 = 0o200000;
 const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
 const MAX_PAYLOAD: usize = 64 * 1024;
 const HEADER: &[u8] = b"TOUCH-J10\0\x01";
 
@@ -19,6 +20,66 @@ const HEADER: &[u8] = b"TOUCH-J10\0\x01";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalState {
     Prepared,
+}
+
+/// Read-only classification of a journal entry; never permission to restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalInspection {
+    Empty,
+    EvidenceOnly,
+    Uncertain,
+}
+
+/// Classify a record without granting any writer or recovery capability.
+pub fn inspect(directory: &Path) -> io::Result<JournalInspection> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(directory)?;
+    let metadata = dir.metadata()?;
+    if !metadata.is_dir() || metadata.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal directory must be 0700",
+        ));
+    }
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let mut entries = fs::read_dir(&pinned)?;
+    let Some(entry) = entries.next().transpose()? else {
+        return Ok(JournalInspection::Empty);
+    };
+    if entry.file_name() != "record" || entries.next().transpose()?.is_some() {
+        return Ok(JournalInspection::Uncertain);
+    }
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(pinned.join("record"))
+    {
+        Ok(file) => file,
+        Err(_) => return Ok(JournalInspection::Uncertain),
+    };
+    let record_metadata = file.metadata()?;
+    if !record_metadata.is_file()
+        || record_metadata.uid() != metadata.uid()
+        || record_metadata.mode() & 0o7777 != 0o600
+    {
+        return Ok(JournalInspection::Uncertain);
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take((HEADER.len() + 8 + MAX_PAYLOAD + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let length = bytes
+        .get(HEADER.len()..HEADER.len() + 8)
+        .and_then(|value| value.try_into().ok())
+        .map(u64::from_le_bytes);
+    let complete = bytes.starts_with(HEADER)
+        && matches!(length, Some(len) if len > 0 && len <= MAX_PAYLOAD as u64 && bytes.len() == HEADER.len() + 8 + len as usize);
+    if !complete || require_only_record(&pinned, &file).is_err() {
+        return Ok(JournalInspection::Uncertain);
+    }
+    Ok(JournalInspection::EvidenceOnly)
 }
 
 /// Write one opaque, caller-supplied record into an existing dedicated 0700 directory.
@@ -143,6 +204,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn inspection_classifies_complete_missing_and_partial_records_without_replay() {
+        let dir = Fixture::new();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Empty);
+        prepare(&dir.0, b"observed evidence").unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::EvidenceOnly);
+        let mut wrong_header = fs::read(dir.0.join("record")).unwrap();
+        wrong_header[0] ^= 1;
+        fs::write(dir.0.join("record"), wrong_header).unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+        fs::write(dir.0.join("record"), HEADER).unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+    }
+
+    #[test]
+    fn inspection_refuses_ambiguous_oversized_symlink_and_insecure_entries() {
+        let dir = Fixture::new();
+        prepare(&dir.0, b"evidence").unwrap();
+        let record = dir.0.join("record");
+        fs::write(&record, vec![0; MAX_PAYLOAD + HEADER.len() + 9]).unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+        fs::remove_file(&record).unwrap();
+        symlink("missing", &record).unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+        fs::remove_file(&record).unwrap();
+        prepare(&dir.0, b"fresh").unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
+        fs::write(dir.0.join("unexpected"), b"x").unwrap();
+        assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Uncertain);
     }
 
     #[test]

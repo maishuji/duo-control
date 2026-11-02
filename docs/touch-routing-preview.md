@@ -319,7 +319,9 @@ checkpoint with a per-user record directory, exclusive lock across the entire
 transaction, atomic and ordered fsyncs for every state transition, permissions
 and tested recovery after restart, before allowing even the first setter.
 The opaque journal's exclusive creation and one-time sync prove only one
-prepared-file primitive: a crash can leave an incomplete entry, which must
+prepared-file primitive: a read-only, bounded inspection can classify empty,
+structurally complete and uncertain entries without returning any payload or
+restoration instruction. A crash can leave an incomplete entry, which must
 remain a refusal, not trigger automatic replay. Its caller-supplied path and
 payload are not verified device/session identity or a recovery channel. A
 persisted record is evidence for investigation, not authorization to replay a
