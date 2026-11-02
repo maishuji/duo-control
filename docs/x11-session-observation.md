@@ -82,6 +82,31 @@ A collector can safely gather an **untrusted snapshot** by querying the X server
 
 Keep any collector explicitly observational: label provenance as unverified, fail closed on missing/ambiguous/disagreeing captures, and do not expose it as write authorization. Before using session identity to authorize routing changes, identify the X server reached by the installed GUI's authenticated connection and establish a trustworthy relationship between that server, the active local seat/session, the KScreen inventory and the physical input. Do not substitute inherited labels or a matching XInput ID for that proof. `GetSessionByPID` success is one possible signal, **not** a universal requirement or fallback to `GetSession(XDG_SESSION_ID)` on failure. If an alternative binding cannot be demonstrated, keep live routing unavailable.
 
+## Concrete read-only connection boundaries (2026-11-02)
+
+The packaged desktop entry starts the GUI executable. Its GTK application
+currently calls `inventory_displays()` for display refresh, not the touch
+adapter; no GDK X11 connection peer is captured. The read-only touch adapter
+in `src/touch_routing/host.rs` separately launches `/usr/bin/xinput` for its
+list and property queries, then calls `display::inventory_displays()`; the
+latter launches `kscreen-doctor --json`. The adapter's `UnixStream::pair` is
+only for captured child stdout/stderr, **not** the child's X11 connection.
+Captured text contains no actual connection peer. An extra Xlib probe
+connection is **not** evidence about those existing GUI, XInput or KScreen
+connections. KScreen may also query a
+backend outside the helper process; that boundary remains unverified.
+
+The next safe integration slice is a **read-only opt-in** test that obtains the
+peer from each *actual* connection that supplies an observation, rather than
+from a companion connection. Refuse nonlocal transports, unavailable peers or
+mismatched server lifetimes while the connections are open. First establish
+which GDK socket and KScreen backend provide those reads; if an actual peer
+cannot be observed, report `unbound`, not `verified`. Test fake peer mismatch,
+missing peer and non-Unix transport before a host run. The Rust application
+currently exposes none of these actual-connection hooks, so this is a plan,
+not a passing end-to-end test. Even a same-server result would still need
+active-seat, physical-device and independent-recovery proof before any setter.
+
 ## Safe next checks
 
 1. On the normal desktop launch path, record the GUI PID, cgroup and relevant session labels without exposing Xauthority contents; check `GetSessionByPID` but treat failure as a documented outcome, not a reason to trust the labels instead.
