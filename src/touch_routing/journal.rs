@@ -329,6 +329,46 @@ mod tests {
     }
 
     #[test]
+    fn process_exit_preserves_complete_evidence_but_refuses_partial_restart() {
+        if let Some(kind) = std::env::var_os("DUO_JOURNAL_EXIT_CHILD") {
+            let directory = std::path::PathBuf::from(
+                std::env::var_os("DUO_JOURNAL_EXIT_DIRECTORY").expect("child directory"),
+            );
+            match kind.to_str().expect("test kind") {
+                "complete" => {
+                    prepare(&directory, b"saved evidence").expect("durable preparation");
+                }
+                "partial" => {
+                    fs::write(directory.join("record"), HEADER).expect("incomplete record");
+                }
+                _ => panic!("unexpected child case"),
+            }
+            // Exit without running Rust destructors: the parent must inspect
+            // independently after the writer process is gone.
+            std::process::exit(42);
+        }
+        for (kind, expected) in [
+            ("complete", JournalInspection::EvidenceOnly),
+            ("partial", JournalInspection::Uncertain),
+        ] {
+            let parent = Fixture::new();
+            initialize(&parent.0, "trial").expect("private directory");
+            let directory = parent.0.join("trial");
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("touch_routing::journal::tests::process_exit_preserves_complete_evidence_but_refuses_partial_restart")
+                .env("DUO_JOURNAL_EXIT_CHILD", kind)
+                .env("DUO_JOURNAL_EXIT_DIRECTORY", &directory)
+                .status()
+                .expect("writer child");
+            assert_eq!(result.code(), Some(42));
+            assert_eq!(inspect(&directory).unwrap(), expected);
+            assert!(prepare(&directory, b"blind retry").is_err());
+            assert!(initialize(&parent.0, "trial").is_err());
+        }
+    }
+
+    #[test]
     fn inspection_classifies_complete_missing_and_partial_records_without_replay() {
         let dir = Fixture::new();
         assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Empty);

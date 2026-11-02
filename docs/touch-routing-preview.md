@@ -333,10 +333,13 @@ private directory can be initialized and synced through the journal API, but
 its parent must already be durably established and exclusively controlled; the
 API does not persist ancestors of that parent or provision a recovery owner.
 Classifications are advisory snapshots, not atomic with concurrent changes;
-exclusive ownership for the entire transaction remains unimplemented. A crash
-can leave an incomplete entry, which must remain a refusal, not trigger
-automatic replay. Its caller-supplied path and
-payload are not verified device/session identity or a recovery channel. A
+exclusive ownership for the entire transaction remains unimplemented. A
+disposable subprocess test verifies that after writer-process exit a complete
+record is inspection-only and a partial record refuses a blind retry.
+This is **not** a power-loss, independent supervisor or live rollback test. A
+crash can leave an incomplete entry, which must remain a refusal, not trigger
+automatic replay. Its caller-supplied path and payload are not verified
+session/device identity or a recovery channel. A
 persisted record is evidence for investigation, not authorization to replay a
 mapping in a new session.
 
