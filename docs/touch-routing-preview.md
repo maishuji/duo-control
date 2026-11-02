@@ -289,8 +289,14 @@ cannot be the sole keeper of saved XInput properties or the only way to
 restore those saved values. The inert `System` profile performs no write and
 is **not** a restoration command. A detached writer subprocess or an on-disk JSON file alone
 is not such an owner. `src/touch_routing/journal.rs` can prepare a single,
-opaque, file-and-directory-synced record in a caller-provided private directory;
-it neither serializes a writer after preparation nor stores a typed checkpoint.
+opaque, file-and-directory-synced record. Its `initialize` function creates a
+new private directory under an already durably established, caller-controlled
+`0700` parent and syncs that parent; it never adopts an existing entry. A
+restrictive `umask` may initially create the child without access, so the
+initializer sets its mode through the pinned parent path before opening it.
+This requires exclusive control of the parent throughout initialization: a
+same-user replacer could redirect that path between checks. It neither
+serializes a writer after preparation nor stores a typed checkpoint.
 There is still **no durable recovery checkpoint**, independent service, process
 lock, or production setter for touch routing.
 
@@ -323,8 +329,9 @@ prepared-file primitive: a read-only, **byte-bounded (not time-bounded)**
 inspection can classify empty, structurally complete and uncertain entries
 without returning any payload or restoration instruction. An `umask`-restricted
 record is made `0600` through its open descriptor before sync. The dedicated
-private directory must itself have been durably created by a future owner;
-file/directory sync here does not persist a newly created parent directory.
+private directory can be initialized and synced through the journal API, but
+its parent must already be durably established and exclusively controlled; the
+API does not persist ancestors of that parent or provision a recovery owner.
 Classifications are advisory snapshots, not atomic with concurrent changes;
 exclusive ownership for the entire transaction remains unimplemented. A crash
 can leave an incomplete entry, which must remain a refusal, not trigger

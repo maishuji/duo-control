@@ -5,7 +5,7 @@ compile_error!("touch J10 journal requires Linux open flags and /proc/self/fd");
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
@@ -80,6 +80,80 @@ pub fn inspect(directory: &Path) -> io::Result<JournalInspection> {
         return Ok(JournalInspection::Uncertain);
     }
     Ok(JournalInspection::EvidenceOnly)
+}
+
+/// Initialize a dedicated journal directory under a pre-existing, durably
+/// established private parent. This never removes or reuses an existing entry.
+/// The caller must exclusively control the parent throughout this operation;
+/// successful initialization grants no setter or recovery authority.
+pub fn initialize(parent: &Path, name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid journal name",
+        ));
+    }
+    let parent_fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(parent)?;
+    let parent_metadata = parent_fd.metadata()?;
+    if !parent_metadata.is_dir() || parent_metadata.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal parent must be 0700",
+        ));
+    }
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", parent_fd.as_raw_fd()));
+    let child_path = pinned.join(name);
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(&child_path)?;
+    // A restrictive umask may leave the new directory at 0000, so opening it
+    // first can fail. The parent must be exclusively controlled throughout:
+    // chmod via this pinned path is not safe against a same-UID replacer.
+    let created_path = fs::symlink_metadata(&child_path)?;
+    if !created_path.is_dir() || created_path.uid() != parent_metadata.uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal parent owner differs from new directory",
+        ));
+    }
+    fs::set_permissions(&child_path, fs::Permissions::from_mode(0o700))?;
+    // A failed sync leaves the entry intact: a subsequent attempt must refuse.
+    let child = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(&child_path)?;
+    let opened = child.metadata()?;
+    if opened.dev() != created_path.dev() || opened.ino() != created_path.ino() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "journal directory was replaced",
+        ));
+    }
+    if child.metadata()?.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal directory permissions differ from 0700",
+        ));
+    }
+    child.sync_all()?;
+    parent_fd.sync_all()?;
+    let current = fs::symlink_metadata(&child_path)?;
+    let created = child.metadata()?;
+    if !current.is_dir() || current.dev() != created.dev() || current.ino() != created.ino() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "journal directory was replaced",
+        ));
+    }
+    Ok(())
 }
 
 /// Write one opaque, caller-supplied record into an existing dedicated 0700 directory.
@@ -218,6 +292,43 @@ mod tests {
     }
 
     #[test]
+    fn initialized_directory_accepts_a_single_prepared_record() {
+        let parent = Fixture::new();
+        initialize(&parent.0, "trial").expect("initialize private directory");
+        let directory = parent.0.join("trial");
+        assert_eq!(fs::metadata(&directory).unwrap().mode() & 0o7777, 0o700);
+        assert_eq!(inspect(&directory).unwrap(), JournalInspection::Empty);
+        prepare(&directory, b"opaque evidence").expect("prepare record");
+        assert_eq!(
+            inspect(&directory).unwrap(),
+            JournalInspection::EvidenceOnly
+        );
+        assert!(initialize(&parent.0, "trial").is_err());
+        assert_eq!(
+            inspect(&directory).unwrap(),
+            JournalInspection::EvidenceOnly
+        );
+    }
+
+    #[test]
+    fn initialization_refuses_insecure_parent_and_untrusted_names() {
+        let parent = Fixture::new();
+        for name in ["", ".", "..", "a/b", "a\\b", " name", "a\0b"] {
+            assert!(initialize(&parent.0, name).is_err(), "accepted {name:?}");
+        }
+        let link = parent.0.with_extension("link");
+        symlink(&parent.0, &link).unwrap();
+        assert!(initialize(&link, "trial").is_err());
+        fs::remove_file(link).unwrap();
+        fs::set_permissions(&parent.0, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(initialize(&parent.0, "trial").is_err());
+        fs::set_permissions(&parent.0, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(parent.0.join("trial"), b"existing").unwrap();
+        assert!(initialize(&parent.0, "trial").is_err());
+        assert_eq!(fs::read(parent.0.join("trial")).unwrap(), b"existing");
+    }
+
+    #[test]
     fn inspection_classifies_complete_missing_and_partial_records_without_replay() {
         let dir = Fixture::new();
         assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::Empty);
@@ -252,11 +363,16 @@ mod tests {
     #[test]
     fn prepared_entry_remains_inspectable_with_restrictive_umask() {
         if std::env::var_os("DUO_JOURNAL_UMASK_CHILD").is_some() {
-            let dir = Fixture::new();
+            let parent = Fixture::new();
             // Only this isolated test child changes its process-wide umask.
-            unsafe { umask(0o377) };
-            prepare(&dir.0, b"evidence").unwrap();
-            assert_eq!(inspect(&dir.0).unwrap(), JournalInspection::EvidenceOnly);
+            unsafe { umask(0o777) };
+            initialize(&parent.0, "trial").unwrap();
+            let directory = parent.0.join("trial");
+            prepare(&directory, b"evidence").unwrap();
+            assert_eq!(
+                inspect(&directory).unwrap(),
+                JournalInspection::EvidenceOnly
+            );
             return;
         }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
