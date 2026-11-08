@@ -86,8 +86,23 @@ Keep any collector explicitly observational: label provenance as unverified, fai
 
 The packaged desktop entry starts the GUI executable. Its GTK application
 currently calls `inventory_displays()` for display refresh, not the touch
-adapter; no GDK X11 connection peer is captured. The read-only touch adapter
-in `src/touch_routing/host.rs` separately launches `/usr/bin/xinput` for its
+adapter. An explicitly opt-in GTK activation probe can now query
+`SO_PEERCRED` on **that live GDK X11 display's Xlib socket** using
+`gdk_x11_display_get_xdisplay` and `XConnectionNumber`; it opens no companion
+X11 display and is designed to refuse non-X11 backends or missing socket
+evidence; a live Wayland refusal has not been exercised. Set
+`DUO_TEST_GUI_X11_PEER=READ_ONLY_LOCAL_X11` before launching a GUI instance
+to print only PID/UID/GID and an explicit `session unbound` label to stderr.
+A bounded, opt-in run of the locally built GUI on 2026-11-08 (not the packaged
+installation) reached activation and reported a root-owned Unix-socket peer
+(PID 1050 at the time); it was stopped by a seven-second timeout. A first
+private-bus run did **not** reach activation before its timeout because portal
+startup stalled, so it provides no connection evidence. Neither test binds
+XInput/KScreen to that peer, proves the installed GUI launch path, or enables
+routing admission. PID values are ephemeral.
+
+The read-only touch adapter in `src/touch_routing/host.rs` separately launches
+`/usr/bin/xinput` for its
 list and property queries, then calls `display::inventory_displays()`; the
 latter launches `kscreen-doctor --json`. The adapter's `UnixStream::pair` is
 only for captured child stdout/stderr, **not** the child's X11 connection.
@@ -103,9 +118,10 @@ mismatched server lifetimes while the connections are open. First establish
 which GDK socket and KScreen backend provide those reads; if an actual peer
 cannot be observed, report `unbound`, not `verified`. Test fake peer mismatch,
 missing peer and non-Unix transport before a host run. The Rust application
-currently exposes none of these actual-connection hooks, so this is a plan,
-not a passing end-to-end test. Even a same-server result would still need
-active-seat, physical-device and independent-recovery proof before any setter.
+now exposes only the opt-in GUI hook; the XInput and KScreen actual-connection
+hooks remain plans, not a passing end-to-end test. Even a same-server result
+would still need active-seat, physical-device and independent-recovery proof
+before any setter.
 
 ## Safe next checks
 

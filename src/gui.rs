@@ -33,6 +33,9 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 
+#[cfg(target_os = "linux")]
+mod gui_x11_peer;
+
 #[derive(Clone, Copy)]
 enum Surface {
     Keyboard,
@@ -740,6 +743,18 @@ fn main() {
         .build();
 
     app.connect_activate(|app| {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DUO_TEST_GUI_X11_PEER").as_deref()
+            == Some(std::ffi::OsStr::new("READ_ONLY_LOCAL_X11"))
+        {
+            match gui_x11_peer::active_gtk_x11_peer() {
+                Ok(peer) => eprintln!(
+                    "GUI X11 socket peer: pid={} uid={} gid={} (read-only; session unbound)",
+                    peer.pid, peer.uid, peer.gid
+                ),
+                Err(error) => eprintln!("GUI X11 socket peer unavailable: {error}"),
+            }
+        }
         if let Some(window) = app.windows().first() {
             window.present();
             return;
