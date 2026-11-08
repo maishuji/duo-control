@@ -3,7 +3,9 @@
 
 use super::checkpoint::TouchCheckpoint;
 use super::journal_owner::LockedJournal;
-use super::{TouchMatrix, TouchObservation, TouchProperties, TouchProperty, TouchRoutePreview};
+use super::{
+    TouchMatrix, TouchObservation, TouchProperties, TouchProperty, TouchRoutePreview, valid_matrix,
+};
 use std::io;
 
 const MAGIC: &[u8] = b"TOUCH-TYPED\0";
@@ -76,10 +78,10 @@ impl PreparedRecord {
         push_label(&mut bytes, &self.lifetime)?;
         for properties in [self.before, self.proposed] {
             for matrix in [properties.calibration, properties.transformation] {
+                if !valid_matrix(matrix) {
+                    return Err(RecordError::Malformed);
+                }
                 for value in matrix.0 {
-                    if !value.is_finite() {
-                        return Err(RecordError::Malformed);
-                    }
                     bytes.extend_from_slice(&value.to_bits().to_le_bytes());
                 }
             }
@@ -239,6 +241,24 @@ mod tests {
         let original = record();
         let bytes = original.encode().unwrap();
         assert_eq!(PreparedRecord::decode(&bytes), Ok(original));
+    }
+
+    #[test]
+    fn singular_and_non_affine_matrices_are_refused_on_encode_and_decode() {
+        let bytes = record().encode().unwrap();
+        let matrix_start = bytes.len() - 4 * 9 * 8;
+        for (index, value) in [(0, 0.0_f64), (6, 0.1_f64)] {
+            let mut invalid = record();
+            invalid.before.calibration.0[index] = value;
+            assert_eq!(invalid.encode(), Err(RecordError::Malformed));
+            let mut corrupted = bytes.clone();
+            let offset = matrix_start + index * 8;
+            corrupted[offset..offset + 8].copy_from_slice(&value.to_bits().to_le_bytes());
+            assert_eq!(
+                PreparedRecord::decode(&corrupted),
+                Err(RecordError::Malformed)
+            );
+        }
     }
 
     #[test]
