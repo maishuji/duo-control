@@ -296,7 +296,14 @@ restrictive `umask` may initially create the child without access, so the
 initializer sets its mode through the pinned parent path before opening it.
 This requires exclusive control of the parent throughout initialization: a
 same-user replacer could redirect that path between checks. It neither
-serializes a writer after preparation nor stores a typed checkpoint.
+serializes a writer after preparation nor stores a full typed checkpoint.
+`src/touch_routing/typed_record.rs` can now validate and encode a versioned,
+bounded **prepared-only** payload and place it in that one-shot lock-held journal.
+Five focused tests cover a round trip, truncated/trailing/unknown-version
+refusal, mismatched caller baseline and no blind retry after reopen. This
+payload omits full device/output snapshots and any setter/return transition;
+its labels are caller-supplied, and there is no safe payload reader exposed by
+the journal on restart. It is evidence only, never a recovery instruction.
 There is still **no durable recovery checkpoint**, independent service,
 whole-transaction owner or production setter for touch routing. A separate
 inert Linux-only `src/touch_routing/owner_lock.rs` primitive holds an advisory,

@@ -8,6 +8,7 @@ pub mod journal_owner;
 pub mod observe;
 pub mod owner_lock;
 pub mod sysfs;
+pub mod typed_record;
 
 /// One requested lower-touchscreen routing behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
