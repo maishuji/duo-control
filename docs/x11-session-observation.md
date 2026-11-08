@@ -144,7 +144,21 @@ report it as the peer of today's `HostObservationSource` until that source
 actually uses it. An independent KDE backend connection-to-D-Bus-owner proof
 remains necessary, or a reviewed redesign that obtains geometry from the
 same owned X server connection and checks KDE's effective layout separately.
-Neither option is implemented or a reason to enable an ELAN setter.
+An explicitly gated standalone prototype now lives at
+`src/probes/xinput_connection_probe.rs` (`xinput-connection-probe` Cargo feature).
+Its parent supervises a separate read-only Xlib/XI2 worker with a five-second
+kill-and-reap deadline and a small output cap; the worker reads the actual
+connection peer, selects one enabled exact-name slave pointer and queries its
+`Device Node` property on that connection. A bounded host X11 run on
+2026-11-09 reported peer PID 1050 (root), XInput ID 22 and
+`/dev/input/event16` **at that instant**. Eight isolated probe tests passed,
+including a regression where a parent-held stdout descriptor had previously
+masked worker exit until timeout. This is not a production collector: the
+existing adapter still uses independent `xinput` subprocesses, the installed
+GUI and KScreen backend are not jointly bound to this peer, the internal worker
+protocol is not a malicious-local-caller security boundary, and an event
+number can change. Neither the prototype nor the proposed KDE redesign is a
+reason to enable an ELAN setter.
 
 ## Safe next checks
 

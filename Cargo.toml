@@ -14,12 +14,18 @@ packaged-helper-paths = []
 packaged-gui-read-only = ["gui", "packaged-helper-paths"]
 packaged-display-writes = ["experimental-display-writes", "packaged-helper-paths"]
 gui = ["dep:libadwaita"]
+xinput-connection-probe = []
 
 [dependencies]
 clap = { version = "4.5.60", features = ["derive"] }
 serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
 libadwaita = { version = "=0.5.3", optional = true }
+
+[[bin]]
+name = "xinput-connection-probe"
+path = "src/probes/xinput_connection_probe.rs"
+required-features = ["xinput-connection-probe"]
 
 [[bin]]
 name = "duo-control-gui"
