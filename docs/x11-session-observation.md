@@ -108,8 +108,14 @@ latter launches `kscreen-doctor --json`. The adapter's `UnixStream::pair` is
 only for captured child stdout/stderr, **not** the child's X11 connection.
 Captured text contains no actual connection peer. An extra Xlib probe
 connection is **not** evidence about those existing GUI, XInput or KScreen
-connections. KScreen may also query a
-backend outside the helper process; that boundary remains unverified.
+connections. KScreen may also query a backend outside the helper process.
+On this workstation, a read-only
+2026-11-08 session-bus inspection assigned `org.kde.KScreen` to
+`kscreen_backend_launcher` (PID 221283 at the time). Inspection of that
+process found the `KSC_XRandR` backend and X11 socket descriptors. This
+supports a doctor → D-Bus → KScreen backend → XRandR path, **not** proof of the
+peer of the backend's actual X connection during the JSON request. Looking at
+an unrelated socket in `kscreen-doctor` would not establish it either.
 
 The next safe integration slice is a **read-only opt-in** test that obtains the
 peer from each *actual* connection that supplies an observation, rather than
@@ -122,6 +128,23 @@ now exposes only the opt-in GUI hook; the XInput and KScreen actual-connection
 hooks remain plans, not a passing end-to-end test. Even a same-server result
 would still need active-seat, physical-device and independent-recovery proof
 before any setter.
+
+The existing `/usr/bin/xinput` calls are separate short-lived connections. A
+future read-only XInput collector could own **one** Xlib `Display*` for discovery
+and property reads, capture `SO_PEERCRED` on that display's actual socket, then
+close it once. XI2 offers `XIQueryDevice` and `XIGetProperty` for this path, with
+unique exact-name pointer selection and strict property type/length checks;
+the installed Xi 1.8 and X11 1.8.4 development headers expose these APIs.
+Crucially, a synchronous Xlib query can block: replacing the existing
+five-second, kill-and-reap `xinput` subprocess with an unbounded in-process
+call would **weaken** the safety gate. A separately supervised, read-only
+helper with an enforceable timeout is the preferred next prototype; it must
+report the peer of its own query connection, not a side-channel probe. Do not
+report it as the peer of today's `HostObservationSource` until that source
+actually uses it. An independent KDE backend connection-to-D-Bus-owner proof
+remains necessary, or a reviewed redesign that obtains geometry from the
+same owned X server connection and checks KDE's effective layout separately.
+Neither option is implemented or a reason to enable an ELAN setter.
 
 ## Safe next checks
 
