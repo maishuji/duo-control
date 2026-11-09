@@ -452,6 +452,69 @@ mod tests {
     }
 
     #[test]
+    fn process_exit_during_marker_append_never_enables_restart_append() {
+        for (name, expected) in [
+            ("before-create", TrialEvidence::EvidenceOnly),
+            ("after-create", TrialEvidence::Uncertain),
+            ("after-write", TrialEvidence::Uncertain),
+            ("after-file-sync", TrialEvidence::Uncertain),
+            ("after-directory-sync", TrialEvidence::Uncertain),
+        ] {
+            let parent = PrivateParent::new();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("touch_routing::journal_owner::tests::exit_during_marker_child")
+                .env("DUO_MARKER_EXIT_TRIAL", &parent.0)
+                .env("DUO_MARKER_EXIT_PHASE", name)
+                .status()
+                .unwrap();
+            assert_eq!(result.code(), Some(42), "{name}");
+            let mut restarted = LockedJournal::open(&parent.0).unwrap();
+            assert_eq!(restarted.evidence(), expected, "{name}");
+            assert_eq!(
+                restarted.recovered_payload(),
+                if expected == TrialEvidence::EvidenceOnly {
+                    Some(b"evidence".as_slice())
+                } else {
+                    None
+                },
+                "{name}"
+            );
+            assert!(restarted.append_begin_first().is_err(), "{name}");
+            assert_eq!(restarted.recovered_payload(), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn exit_during_marker_child() {
+        let (Some(parent), Some(phase)) = (
+            std::env::var_os("DUO_MARKER_EXIT_TRIAL"),
+            std::env::var_os("DUO_MARKER_EXIT_PHASE"),
+        ) else {
+            return;
+        };
+        let mut owner = LockedJournal::open(Path::new(&parent)).unwrap();
+        owner.prepare_evidence(b"evidence").unwrap();
+        let result = owner.simulate_after_marker(
+            |at| {
+                let at_name = match at {
+                    journal::MarkerPhase::BeforeCreate => "before-create",
+                    journal::MarkerPhase::AfterCreate => "after-create",
+                    journal::MarkerPhase::AfterWrite => "after-write",
+                    journal::MarkerPhase::AfterFileSync => "after-file-sync",
+                    journal::MarkerPhase::AfterDirectorySync => "after-directory-sync",
+                };
+                if phase == at_name {
+                    std::process::exit(42);
+                }
+                Ok(())
+            },
+            || panic!("fake setter must not run before simulated exit"),
+        );
+        panic!("injection did not exit: {result:?}");
+    }
+
+    #[test]
     fn complete_marker_precedes_fake_setter_and_is_not_replayable() {
         let parent = PrivateParent::new();
         let mut owner = LockedJournal::open(&parent.0).unwrap();

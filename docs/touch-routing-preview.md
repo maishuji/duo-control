@@ -408,8 +408,12 @@ it. The live owner is poisoned on every failure. On restart, a pre-create
 failure still looks prepared-only (`EvidenceOnly`), while a created marker
 is classified uncertain. These injection points and the callback are not a
 production transaction API, do not simulate power failure or establish safe
-host write authority. There is no acknowledgement entry, history reader,
-setter or restart-based restoration.
+host write authority. A separate disposable child-process test exits during
+each marker phase and confirms that a reopened owner cannot append again:
+pre-create exits expose prepared-only advisory bytes; exits after creation
+remain uncertain. This is process termination, not filesystem power-loss
+simulation. There is no acknowledgement entry, history reader, setter or
+restart-based restoration.
 
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
