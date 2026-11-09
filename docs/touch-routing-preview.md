@@ -379,6 +379,34 @@ session/device identity or a recovery channel. A
 persisted record is evidence for investigation, not authorization to replay a
 mapping in a new session.
 
+### Proposed durable transition history (not implemented)
+
+The next disposable-only slice is an inert, lock-held, append-only history for
+**one** prepared trial. Its prepared-only record stays versioned and immutable.
+Any later entry needs a bounded typed stage, a consecutive sequence number and
+an exclusive create; the owner must sync the entry file and then its directory
+before returning success. Hold the same advisory owner lock from preparation
+through every entry, rather than reopening it for each transition. A failed
+create, write, sync, or validation leaves the trial uncertain; never replace,
+remove or blindly retry the entry. Until a reader validates a complete,
+contiguous sequence, today's sole-record journal reader correctly treats
+extra entries as uncertain. No transition log is implemented today.
+
+An intent to start a hypothetical setter must be durably recorded **before**
+the call. Its acknowledgement requires separate successful completion and an
+exact full two-property readback, durably recorded **before** the next intent.
+A crash after an intent but before acknowledgement remains uncertain even if a
+later readback matches the proposed values: the setter may or may not have run.
+The same rule applies to each first-only or partial return step. A reopened
+history is advisory, never permission to append an acknowledgement or to
+restore. Test process exit at every boundary, partial entries, gaps, linked or
+extra files, and lock contention in disposable fixtures before considering a
+live owner. The current prepared record also omits device/output snapshots;
+that missing state and independently checked server/session/device lifetime
+prevent it from being a safe recovered `TouchCheckpoint` even with a history.
+An independently reachable owner and an upper-screen rescue route remain
+separate gates, as do server-side ambiguous timeouts and non-atomic readbacks.
+
 The remaining transitions to prove with fakes, then in the explicitly opt-in
 synthetic libinput session, are:
 
