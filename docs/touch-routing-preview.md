@@ -307,9 +307,13 @@ setter/return transition; its labels are caller-supplied. A restarted
 owner lock; incomplete, extra, linked or malformed entries expose no payload
 and refuse retry. The accessor provides a snapshot of **advisory bytes**, not
 an authenticated device or a fresh read after another process changes the
-file. It does not decode the typed payload or authorize a return. Process-exit
-and malformed-entry tests cover the read path; same-UID actors that disregard
-the lock remain outside its exclusive-parent assumption. This is evidence
+file. `PreparedRecord::read_recovered` can now decode those borrowed bytes
+into an **untrusted, prepared-only** record after a real process restart; an
+unknown version or malformed typed payload is an error even if the outer
+journal envelope is structurally valid. Empty/uncertain trials yield no record,
+and neither outcome permits retry or return. Process-exit and malformed-entry
+tests cover the read path; same-UID actors that disregard the lock remain
+outside its exclusive-parent assumption. This is evidence
 only, never a recovery instruction.
 There is still **no durable recovery checkpoint**, independent service,
 whole-transaction owner or production setter for touch routing. A separate

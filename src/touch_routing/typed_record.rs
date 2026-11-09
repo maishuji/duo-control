@@ -133,6 +133,12 @@ impl PreparedRecord {
         Ok(record)
     }
 
+    /// Decode recovered advisory evidence, if any. Decoded labels and values are
+    /// untrusted and grant no authority to reuse, write, or return a touch route.
+    pub fn read_recovered(owner: &LockedJournal) -> Result<Option<Self>, RecordError> {
+        owner.recovered_payload().map(Self::decode).transpose()
+    }
+
     /// Prepare the encoded payload using the existing lock-held, one-shot journal.
     /// Any failed journal preparation remains uncertain and must not be retried.
     pub fn prepare_evidence(&self, owner: &mut LockedJournal) -> io::Result<()> {
@@ -402,6 +408,83 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn recovered_typed_evidence_survives_process_restart_without_reuse() {
+        let parent = PrivateDir::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(PreparedRecord::read_recovered(&owner), Ok(None));
+        record().prepare_evidence(&mut owner).unwrap();
+        // Only bytes observed on open after restart may be decoded.
+        assert_eq!(PreparedRecord::read_recovered(&owner), Ok(None));
+        drop(owner);
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("touch_routing::typed_record::tests::recovered_typed_child")
+            .env("DUO_TYPED_RESTART_TRIAL", &parent.0)
+            .status()
+            .unwrap();
+        assert!(child.success());
+        assert_eq!(fs::read_dir(parent.0.join("trial")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recovered_typed_child() {
+        let Some(parent) = std::env::var_os("DUO_TYPED_RESTART_TRIAL") else {
+            return;
+        };
+        let mut owner = LockedJournal::open(std::path::Path::new(&parent)).unwrap();
+        assert_eq!(owner.evidence(), TrialEvidence::EvidenceOnly);
+        let decoded = PreparedRecord::read_recovered(&owner).unwrap().unwrap();
+        assert_eq!(decoded, record());
+        // Matching fields remain advisory: even the decoded record cannot reuse the journal.
+        assert!(decoded.prepare_evidence(&mut owner).is_err());
+        assert_eq!(PreparedRecord::read_recovered(&owner), Ok(Some(decoded)));
+    }
+
+    #[test]
+    fn invalid_typed_payload_in_valid_outer_journal_is_an_error() {
+        let original = record().encode().unwrap();
+        let mut cases = Vec::new();
+        let mut version = original.clone();
+        version[MAGIC.len()] = VERSION + 1;
+        cases.push((version, RecordError::UnknownVersion));
+        let mut stage = original.clone();
+        stage[MAGIC.len() + 1] = PREPARED + 1;
+        cases.push((stage, RecordError::Malformed));
+        let mut trailing = original.clone();
+        trailing.push(0);
+        cases.push((trailing, RecordError::Malformed));
+        cases.push((
+            original[..original.len() - 1].to_vec(),
+            RecordError::Malformed,
+        ));
+
+        for (payload, expected) in cases {
+            let parent = PrivateDir::new();
+            journal::initialize(&parent.0, "trial").unwrap();
+            journal::prepare(&parent.0.join("trial"), &payload).unwrap();
+            let mut owner = LockedJournal::open(&parent.0).unwrap();
+            assert_eq!(owner.evidence(), TrialEvidence::EvidenceOnly);
+            assert_eq!(owner.recovered_payload(), Some(payload.as_slice()));
+            assert_eq!(PreparedRecord::read_recovered(&owner), Err(expected));
+            assert!(record().prepare_evidence(&mut owner).is_err());
+        }
+    }
+
+    #[test]
+    fn absent_or_uncertain_journal_has_no_recovered_typed_record() {
+        let parent = PrivateDir::new();
+        let owner = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(PreparedRecord::read_recovered(&owner), Ok(None));
+        drop(owner);
+        journal::initialize(&parent.0, "trial").unwrap();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+        assert_eq!(PreparedRecord::read_recovered(&owner), Ok(None));
+        assert!(record().prepare_evidence(&mut owner).is_err());
     }
 
     #[test]
