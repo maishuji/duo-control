@@ -275,6 +275,31 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
 /// and neither this marker nor success authorizes a setter.
 /// Failures leave any created entry in place for uncertain restart inspection.
 pub(super) fn append_begin_first(directory: &Path) -> io::Result<()> {
+    append_begin_first_impl(directory, |_| Ok(()))
+}
+
+/// Test injection points are internal to the journal; they never authorize a host setter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkerPhase {
+    BeforeCreate,
+    AfterCreate,
+    AfterWrite,
+    AfterFileSync,
+    AfterDirectorySync,
+}
+
+#[cfg(test)]
+pub(super) fn append_begin_first_checked(
+    directory: &Path,
+    check: impl FnMut(MarkerPhase) -> io::Result<()>,
+) -> io::Result<()> {
+    append_begin_first_impl(directory, check)
+}
+
+fn append_begin_first_impl(
+    directory: &Path,
+    mut check: impl FnMut(MarkerPhase) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(O_DIRECTORY | O_NOFOLLOW)
@@ -300,12 +325,14 @@ pub(super) fn append_begin_first(directory: &Path) -> io::Result<()> {
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(pinned.join("record"))?;
     require_only_record(&pinned, &record)?;
+    check(MarkerPhase::BeforeCreate)?;
     let mut marker = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(O_NOFOLLOW)
         .open(pinned.join(BEGIN_FIRST_NAME))?;
+    check(MarkerPhase::AfterCreate)?;
     let created = marker.metadata()?;
     if !created.is_file() || created.uid() != uid || created.nlink() != 1 {
         return Err(io::Error::new(
@@ -321,9 +348,12 @@ pub(super) fn append_begin_first(directory: &Path) -> io::Result<()> {
         ));
     }
     marker.write_all(BEGIN_FIRST)?;
+    check(MarkerPhase::AfterWrite)?;
     marker.sync_all()?;
+    check(MarkerPhase::AfterFileSync)?;
     require_record_and_marker(&pinned, &record, &marker)?;
     dir.sync_all()?;
+    check(MarkerPhase::AfterDirectorySync)?;
     require_record_and_marker(&pinned, &record, &marker)?;
     Ok(())
 }

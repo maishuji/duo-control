@@ -87,6 +87,13 @@ impl LockedJournal {
     /// Failure before file creation may leave only prepared evidence on disk;
     /// the poisoned live state is not yet a durable attempt record.
     pub fn append_begin_first(&mut self) -> io::Result<()> {
+        self.append_begin_first_with(journal::append_begin_first)
+    }
+
+    fn append_begin_first_with(
+        &mut self,
+        append: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let eligible = self.live_prepared && self.state == TrialEvidence::EvidenceOnly;
         self.live_prepared = false;
         self.state = TrialEvidence::Uncertain;
@@ -97,7 +104,18 @@ impl LockedJournal {
                 "no live prepared trial available for BeginFirst",
             ));
         }
-        journal::append_begin_first(&Self::trial_path(&self.lock))
+        append(&Self::trial_path(&self.lock))
+    }
+
+    #[cfg(test)]
+    fn simulate_after_marker(
+        &mut self,
+        check: impl FnMut(journal::MarkerPhase) -> io::Result<()>,
+        fake_setter: impl FnOnce(),
+    ) -> io::Result<()> {
+        self.append_begin_first_with(|trial| journal::append_begin_first_checked(trial, check))?;
+        fake_setter();
+        Ok(())
     }
 
     fn trial_path(lock: &OwnerLock) -> PathBuf {
@@ -387,6 +405,79 @@ mod tests {
                 JournalRead::Uncertain
             ));
         }
+    }
+
+    #[test]
+    fn failed_marker_steps_never_invoke_fake_setter_or_allow_live_retry() {
+        use journal::MarkerPhase;
+        for phase in [
+            MarkerPhase::BeforeCreate,
+            MarkerPhase::AfterCreate,
+            MarkerPhase::AfterWrite,
+            MarkerPhase::AfterFileSync,
+            MarkerPhase::AfterDirectorySync,
+        ] {
+            let parent = PrivateParent::new();
+            let mut owner = LockedJournal::open(&parent.0).unwrap();
+            owner.prepare_evidence(b"evidence").unwrap();
+            let mut called = false;
+            let failure = owner.simulate_after_marker(
+                |at| {
+                    if at == phase {
+                        Err(io::Error::other("injected marker failure"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                || called = true,
+            );
+            assert!(failure.is_err(), "{phase:?}");
+            assert!(!called, "{phase:?}");
+            assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+            assert!(owner.append_begin_first().is_err());
+            assert!(LockedJournal::open(&parent.0).is_err());
+            drop(owner);
+            let mut restarted = LockedJournal::open(&parent.0).unwrap();
+            assert_eq!(
+                restarted.evidence(),
+                if phase == MarkerPhase::BeforeCreate {
+                    TrialEvidence::EvidenceOnly
+                } else {
+                    TrialEvidence::Uncertain
+                },
+                "{phase:?}"
+            );
+            assert!(restarted.append_begin_first().is_err());
+        }
+    }
+
+    #[test]
+    fn complete_marker_precedes_fake_setter_and_is_not_replayable() {
+        let parent = PrivateParent::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        owner.prepare_evidence(b"evidence").unwrap();
+        let trial = parent.0.join(TRIAL);
+        let mut called = false;
+        owner
+            .simulate_after_marker(
+                |_| Ok(()),
+                || {
+                    assert_eq!(
+                        fs::read(trial.join("begin-first")).unwrap(),
+                        b"TOUCH-J10-BEGIN-FIRST\0\x01"
+                    );
+                    assert!(LockedJournal::open(&parent.0).is_err());
+                    called = true;
+                },
+            )
+            .unwrap();
+        assert!(called);
+        assert!(owner.append_begin_first().is_err());
+        drop(owner);
+        assert_eq!(
+            LockedJournal::open(&parent.0).unwrap().evidence(),
+            TrialEvidence::Uncertain
+        );
     }
 
     #[test]

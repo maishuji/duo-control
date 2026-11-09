@@ -399,8 +399,17 @@ created exclusively and synced by the live lock holder after preparation.
 It consumes its one append opportunity even on failure. Reopening a trial
 **with that marker** exposes no recovered payload or retry path; an attempted
 append that left no marker is not durably distinguishable from preparation.
-This is not a general transition log: there is no acknowledgement entry,
-history reader, setter or restart-based restoration.
+Disposable fixture tests inject failures before marker creation and after
+creation and writing, and after successful file and directory sync. These
+are injected errors at those boundaries, **not** simulated failed `sync_all`
+syscalls or power loss. A fake callback runs only after the marker append
+completes, while the lock is held; none of the injected failure paths invoke
+it. The live owner is poisoned on every failure. On restart, a pre-create
+failure still looks prepared-only (`EvidenceOnly`), while a created marker
+is classified uncertain. These injection points and the callback are not a
+production transaction API, do not simulate power failure or establish safe
+host write authority. There is no acknowledgement entry, history reader,
+setter or restart-based restoration.
 
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
