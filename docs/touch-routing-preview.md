@@ -429,8 +429,8 @@ host write authority. A separate disposable child-process test exits during
 each marker phase and confirms that a reopened owner cannot append again:
 pre-create exits expose prepared-only advisory bytes; exits after creation
 remain uncertain. This is process termination, not filesystem power-loss
-simulation. There is no acknowledgement entry, history reader, setter or
-restart-based restoration.
+simulation. There is no filesystem acknowledgement entry or history reader,
+setter or restart-based restoration.
 
 A separate test-only I/O adapter now returns `ENOSPC` before writing or after
 writing a marker prefix, and `EIO` instead of file or directory `sync_all`.
@@ -442,6 +442,44 @@ empty, partial or complete marker remains uncertain after restart. Success
 requires write, file sync and directory sync in order before the fake callback
 runs under the same owner lock. Only the test build admits an injected adapter;
 this is not a transaction writer or authority to restore.
+
+`src/touch_routing/transition_record.rs` now provides a **pure**, separate
+transition codec and caller-supplied history inspector. It performs no file
+reads/writes. Inspection validates the prepared v2 data, builds a temporary
+inert checkpoint internally and uses its existing transition rules; no
+checkpoint or action capability is returned. Every valid prefix is inspectable:
+an intent without acknowledgement reports `Uncertain`. Malformed evidence,
+false completion, mismatched full readback, gaps, duplicates, wrong order or
+an event after return reject the whole supplied history, not just its last
+entry. Inspection cannot prove the caller supplied the complete history, fresh
+readbacks or durable bytes. All results remain untrusted advisory states,
+never permission to append, resume, restore or write.
+
+The independent wire format is exactly `TOUCH-STEP` plus a NUL byte, version
+`1`, a one-byte sequence number and one-byte tag. Intent entries are 14 bytes;
+acknowledgements are 159 bytes and append a strict `0`/`1` completion byte,
+then calibration and transformation matrices (nine little-endian `f64` values
+each). False completion is structurally representable but rejected by history
+inspection. Matrices use the existing validity checks and exact numeric
+comparisons, not an epsilon or bitwise equality contract. Unknown versions,
+tags, noncanonical booleans, truncation and trailing bytes are refused.
+
+| Intent tag | Acknowledgement tag | Stage |
+|---:|---:|---|
+| 1 | 2 | First property |
+| 3 | 4 | Second property |
+| 5 | 6 | First-only return |
+| 7 | 8 | Calibration return |
+| 9 | 10 | Transformation return |
+
+Sequence numbers start at 1, are contiguous and are limited to eight entries.
+The first-only return branch has four entries; the full branch has eight,
+returning calibration before transformation regardless of which property was
+applied first. Empty supplied history reports `Prepared`. The existing fixed
+`TOUCH-J10-BEGIN-FIRST` filesystem marker remains unchanged and is **not** a
+transition-codec record; golden tests explicitly distinguish their bytes.
+Filesystem integration requires an explicit, reviewed format/mapping decision,
+not implicit reinterpretation of existing markers.
 
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
