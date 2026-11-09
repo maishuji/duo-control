@@ -318,9 +318,19 @@ only, never a recovery instruction.
 There is still **no durable recovery checkpoint**, independent service,
 whole-transaction owner or production setter for touch routing. A separate
 inert Linux-only `src/touch_routing/owner_lock.rs` primitive holds an advisory,
-nonblocking exclusive `flock` on a persistent private `0600` file. Eight tests
+nonblocking exclusive `flock` on a persistent private `0600` file. Tests
 cover contention, cross-process refusal, same-inode acquisition after the
-owner exits, stranded creation and rejection of unsafe entries. An inert
+owner exits, stranded creation and rejection of unsafe entries. Normal drop
+explicitly unlocks in the acquiring process before closing descriptors;
+an inherited child must not unlock on the parent's behalf. The guard is armed
+immediately after successful acquisition, before fallible sync and validation.
+A deterministic fork fixture reproduces the old close-only `WouldBlock` and
+checks that an inherited descriptor cannot extend the parent's normal guard
+lifetime or release its lock prematurely. `CLOEXEC` alone cannot prevent this:
+children retain descriptors between fork and exec. Continuing a transaction
+across fork is unsupported. Explicit unlock is best-effort; a crash, `_exit`
+or unlock failure can still defer release until inherited descriptors close.
+This is not an independently supervised recovery mechanism. An inert
 `src/touch_routing/journal_owner.rs` wrapper now holds this lock while it
 inspects and prepares one opaque trial. Its tests cover one preparation,
 process restart, uncertain empty/partial/malformed records and refused

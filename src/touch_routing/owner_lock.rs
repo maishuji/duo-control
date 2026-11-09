@@ -10,28 +10,51 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
-// Linux open(2) and flock(2) constants. flock is associated with the open
-// file description; closing the sole owned fd on drop releases the lock.
+// Linux open(2) and flock(2) constants. A forked child can retain the open
+// file description until exec even with CLOEXEC; normal owner drop unlocks it.
 const O_DIRECTORY: i32 = 0o200000;
 const O_NOFOLLOW: i32 = 0o400000;
 const O_NONBLOCK: i32 = 0o4000;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
+const LOCK_UN: c_int = 8;
 
 unsafe extern "C" {
     fn flock(fd: c_int, operation: c_int) -> c_int;
     fn geteuid() -> u32;
+    fn getpid() -> c_int;
 }
 
 fn refused(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-/// Holds the transaction's exclusive lock until this value is dropped.
+/// Holds the transaction's exclusive lock for the acquiring process.
+/// Do not transfer this guard or continue a transaction across fork.
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
     _directory: File,
+    acquiring_pid: c_int,
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        self.unlock_in_acquiring_process();
+    }
+}
+
+impl OwnerLock {
+    fn unlock_in_acquiring_process(&self) {
+        // SAFETY: getpid is argument-free; the file owns a live descriptor.
+        // A child must not unlock the shared description on its parent's behalf.
+        // Unlock is best-effort; field drop still closes both descriptors.
+        unsafe {
+            if getpid() == self.acquiring_pid {
+                let _ = flock(self._file.as_raw_fd(), LOCK_UN);
+            }
+        }
+    }
 }
 
 impl OwnerLock {
@@ -96,10 +119,17 @@ impl OwnerLock {
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        // Arm cleanup before any further fallible operation, including sync.
+        let owner = Self {
+            _file: file,
+            _directory: directory,
+            // SAFETY: getpid takes no arguments and returns this process's PID.
+            acquiring_pid: unsafe { getpid() },
+        };
         // Every acquirer syncs the entry and its directory while holding the
         // lock: a second process can win before the creator reaches this step.
-        file.sync_all()?;
-        directory.sync_all()?;
+        owner._file.sync_all()?;
+        owner._directory.sync_all()?;
         let current = fs::symlink_metadata(&entry)?;
         if !current.is_file()
             || current.dev() != info.dev()
@@ -110,10 +140,7 @@ impl OwnerLock {
         {
             return Err(refused("lock entry changed while acquiring"));
         }
-        Ok(Self {
-            _file: file,
-            _directory: directory,
-        })
+        Ok(owner)
     }
 
     /// Resolve paths under the pinned parent only while this lock is held.
@@ -204,6 +231,77 @@ mod tests {
             .unwrap();
         assert!(result.success());
         drop(first);
+    }
+
+    #[test]
+    fn owner_drop_releases_lock_while_forked_child_keeps_descriptor() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        unsafe extern "C" {
+            fn fork() -> c_int;
+            fn kill(pid: c_int, signal: c_int) -> c_int;
+            fn read(fd: c_int, buffer: *mut u8, count: usize) -> isize;
+            fn write(fd: c_int, buffer: *const u8, count: usize) -> isize;
+            fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+            fn _exit(status: c_int) -> !;
+        }
+
+        let dir = PrivateDir::new();
+        let owner = OwnerLock::acquire(&dir.0).unwrap();
+        let (mut parent, child) = UnixStream::pair().unwrap();
+        parent
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+
+        let child_fd = child.as_raw_fd();
+        // SAFETY: the child calls only async-signal-safe C functions and _exit;
+        // it never allocates, unwinds, runs Rust destructors or accesses hardware.
+        let pid = unsafe { fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: child_fd is inherited and live; both buffers are stack bytes.
+            unsafe {
+                owner.unlock_in_acquiring_process();
+                let ready = 1u8;
+                let mut release = 0u8;
+                if write(child_fd, &ready, 1) != 1
+                    || read(child_fd, &mut release, 1) != 1
+                    || release != 2
+                {
+                    _exit(43);
+                }
+                _exit(42);
+            }
+        }
+        let mut ready = [0];
+        let handshake = parent.read_exact(&mut ready);
+        let still_held = OwnerLock::acquire(&dir.0);
+        drop(owner);
+        let reacquired = OwnerLock::acquire(&dir.0);
+        // SAFETY: pid identifies our unreaped child. SIGKILL cannot be ignored
+        // or blocked; cleanup does not depend on inherited signal handlers.
+        let killed = unsafe { kill(pid, 9) };
+        let mut status = 0;
+        let reaped = loop {
+            // SAFETY: pid is our child and status is writable. Reap before asserting.
+            let result = unsafe { waitpid(pid, &mut status, 0) };
+            if result == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break result;
+        };
+        assert!(handshake.is_ok());
+        assert_eq!(ready, [1]);
+        assert_eq!(killed, 0);
+        assert_eq!(reaped, pid);
+        assert_eq!(status, 9);
+        assert!(matches!(still_held, Err(ref error) if error.kind() == io::ErrorKind::WouldBlock));
+        assert!(
+            reacquired.is_ok(),
+            "owner drop did not release: {reacquired:?}"
+        );
     }
 
     #[test]
