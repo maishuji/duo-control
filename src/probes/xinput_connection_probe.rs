@@ -204,6 +204,148 @@ impl Drop for Display {
     }
 }
 
+// XIGetProperty returns packed, host-order 32-bit items in its data buffer;
+// c_long is only used for the request's offset and length, not the data stride.
+fn decode_matrix(
+    actual: c_ulong,
+    float_atom: c_ulong,
+    format: c_int,
+    items: c_ulong,
+    remaining: c_ulong,
+    words: &[u32],
+    count: usize,
+) -> io::Result<Vec<f32>> {
+    if float_atom == 0
+        || actual != float_atom
+        || format != 32
+        || items != count as c_ulong
+        || remaining != 0
+        || words.len() != count
+    {
+        return Err(invalid("malformed XInput matrix property"));
+    }
+    let values: Vec<f32> = words.iter().map(|&word| f32::from_bits(word)).collect();
+    if count != 9 {
+        return Err(invalid("invalid matrix size"));
+    }
+    // The bottom row is [0, 0, 1], so the determinant is the 2x2 minor.
+    let (a, b, c, d) = (
+        values[0] as f64,
+        values[1] as f64,
+        values[3] as f64,
+        values[4] as f64,
+    );
+    let determinant = a * d - b * c;
+    if !values.iter().all(|value| value.is_finite())
+        || values[6..] != [0.0, 0.0, 1.0]
+        || !determinant.is_finite()
+        || determinant == 0.0
+    {
+        return Err(invalid("invalid XInput affine matrix"));
+    }
+    Ok(values)
+}
+
+fn packed_matrix_words(bytes: &[u8]) -> io::Result<[u32; 9]> {
+    if bytes.len() != 9 * mem::size_of::<u32>() {
+        return Err(invalid("invalid packed matrix length"));
+    }
+    Ok(std::array::from_fn(|index| {
+        let start = index * 4;
+        u32::from_ne_bytes([
+            bytes[start],
+            bytes[start + 1],
+            bytes[start + 2],
+            bytes[start + 3],
+        ])
+    }))
+}
+
+fn query_matrix(display: *mut c_void, id: c_int, name: &str, count: usize) -> io::Result<Vec<f32>> {
+    if count != 9 {
+        return Err(invalid("invalid matrix size"));
+    }
+    let name = CString::new(name).map_err(|_| invalid("invalid matrix atom name"))?;
+    let float_name = c"FLOAT";
+    // SAFETY: display is owned by observe; both names are NUL-terminated.
+    let atom = unsafe { XInternAtom(display, name.as_ptr(), 1) };
+    let float_atom = unsafe { XInternAtom(display, float_name.as_ptr(), 1) };
+    if atom == 0 || float_atom == 0 {
+        return Err(invalid("XInput matrix atom missing"));
+    }
+    let (mut actual, mut format, mut items, mut remaining) = (0, 0, 0, 0);
+    let mut data: *mut c_uchar = std::ptr::null_mut();
+    // SAFETY: outputs are initialized stack slots; count is fixed at 9,
+    // and XIGetProperty length is measured in 32-bit units. No setter is called.
+    let status = unsafe {
+        XIGetProperty(
+            display,
+            id,
+            atom,
+            0,
+            count as c_long,
+            0,
+            float_atom,
+            &mut actual,
+            &mut format,
+            &mut items,
+            &mut remaining,
+            &mut data,
+        )
+    };
+    let result = if status != 0
+        || data.is_null()
+        || actual != float_atom
+        || format != 32
+        || items != count as c_ulong
+        || remaining != 0
+    {
+        Err(invalid("XInput matrix property unavailable"))
+    } else {
+        // SAFETY: a successful format-32 result with exactly nine items has
+        // 36 packed bytes; no pointer is dereferenced on malformed metadata.
+        let bytes = unsafe { std::slice::from_raw_parts(data, count * mem::size_of::<u32>()) };
+        packed_matrix_words(bytes).and_then(|words| {
+            decode_matrix(actual, float_atom, format, items, remaining, &words, count)
+        })
+    };
+    if !data.is_null() {
+        // SAFETY: XIGetProperty transfers one Xlib allocation regardless of status.
+        unsafe {
+            XFree(data.cast());
+        }
+    }
+    result
+}
+
+fn matrix_field(values: &[f32]) -> String {
+    values
+        .iter()
+        .map(|value| format!("{value:e}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_matrix_field(field: &str, prefix: &str, count: usize) -> io::Result<()> {
+    let raw = field
+        .strip_prefix(prefix)
+        .ok_or_else(|| invalid("malformed worker evidence"))?;
+    let parts: Vec<_> = raw.split(',').collect();
+    if parts.len() != count || parts.iter().any(|part| part.is_empty()) {
+        return Err(invalid("malformed worker matrix evidence"));
+    }
+    let values: Vec<f32> = parts
+        .iter()
+        .map(|part| {
+            part.parse::<f32>()
+                .map_err(|_| invalid("malformed worker matrix evidence"))
+        })
+        .collect::<io::Result<_>>()?;
+    let words: Vec<u32> = values.iter().map(|value| value.to_bits()).collect();
+    decode_matrix(1, 1, 32, count as c_ulong, 0, &words, count)?;
+    Ok(())
+}
+
 fn query_node(display: *mut c_void, id: c_int) -> io::Result<String> {
     let name = CString::new("Device Node").map_err(|_| invalid("invalid atom name"))?;
     // SAFETY: display belongs to the live worker; name is NUL-terminated.
@@ -294,9 +436,17 @@ fn observe() -> io::Result<String> {
         }
         let id = select_unique(&devices)?;
         let node = query_node(display.0, id)?;
+        let ctm = query_matrix(display.0, id, "Coordinate Transformation Matrix", 9)?;
+        let calibration = query_matrix(display.0, id, "libinput Calibration Matrix", 9)?;
         Ok(format!(
-            "peer_pid={} peer_uid={} peer_gid={} xinput_id={} node={} (unverified; read-only)\n",
-            peer.pid, peer.uid, peer.gid, id, node
+            "peer_pid={} peer_uid={} peer_gid={} xinput_id={} node={} ctm={} calibration={} (unverified; read-only)\n",
+            peer.pid,
+            peer.uid,
+            peer.gid,
+            id,
+            node,
+            matrix_field(&ctm),
+            matrix_field(&calibration)
         ))
     })();
     // SAFETY: this is the original allocation from XIQueryDevice.
@@ -377,10 +527,14 @@ fn collect(child: &mut Child, reader: &mut UnixStream, timeout: Duration) -> io:
 }
 
 fn validate_evidence(evidence: &str) -> io::Result<()> {
-    let fields: Vec<_> = evidence.trim_end_matches('\n').split(' ').collect();
-    if fields.len() != 7
-        || fields[5] != "(unverified;"
-        || fields[6] != "read-only)"
+    let fields: Vec<_> = evidence
+        .strip_suffix('\n')
+        .unwrap_or(evidence)
+        .split(' ')
+        .collect();
+    if fields.len() != 9
+        || fields[7] != "(unverified;"
+        || fields[8] != "read-only)"
         || !evidence.ends_with('\n')
         || evidence.len() > MAX_EVIDENCE
     {
@@ -390,10 +544,15 @@ fn validate_evidence(evidence: &str) -> io::Result<()> {
         let value = field
             .strip_prefix(prefix)
             .ok_or_else(|| invalid("malformed worker evidence"))?;
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid("malformed worker evidence"));
+        }
         let parsed = value
             .parse::<u32>()
             .map_err(|_| invalid("malformed worker evidence"))?;
-        if parsed == 0 && (prefix == "peer_pid=" || prefix == "xinput_id=") {
+        if (parsed == 0 || parsed > i32::MAX as u32)
+            && (prefix == "peer_pid=" || prefix == "xinput_id=")
+        {
             return Err(invalid("malformed worker evidence"));
         }
         Ok(parsed)
@@ -408,6 +567,8 @@ fn validate_evidence(evidence: &str) -> io::Result<()> {
             .ok_or_else(|| invalid("malformed worker evidence"))?
             .as_bytes(),
     )?;
+    parse_matrix_field(fields[5], "ctm=", 9)?;
+    parse_matrix_field(fields[6], "calibration=", 9)?;
     Ok(())
 }
 
@@ -418,6 +579,7 @@ fn run() -> io::Result<()> {
         require_supervisor(0, unsafe { getppid() })?;
         limit_worker_address_space()?;
         let evidence = observe()?;
+        validate_evidence(&evidence)?;
         print!("{evidence}");
         return Ok(());
     }
@@ -556,7 +718,27 @@ mod tests {
     #[test]
     fn parent_refuses_malformed_evidence() {
         let good = "peer_pid=12 peer_uid=0 peer_gid=0 xinput_id=17 node=/dev/input/event12 (unverified; read-only)\n";
-        assert!(validate_evidence(good).is_ok());
+        assert!(validate_evidence(good).is_err()); // Identity alone cannot establish matrix evidence.
+        let with_matrices = "peer_pid=12 peer_uid=0 peer_gid=0 xinput_id=17 node=/dev/input/event12 ctm=1,0,0,0,1,0,0,0,1 calibration=1,0,0,0,0.485830,0.291498,0,0,1 (unverified; read-only)\n";
+        assert!(validate_evidence(with_matrices).is_ok());
+        for bad in [
+            with_matrices.replace("ctm=1,0,0,0,1", "ctm=1,0,0,0,0"),
+            with_matrices.replace("calibration=1,0,0,0,0.485830", "calibration=1,0,0,0,NaN"),
+            with_matrices.replace("ctm=1,0,0,0,1,0,0,0,1", "ctm=1,0,0,0,1,0,0,0,2"),
+            with_matrices.replace(
+                "calibration=1,0,0,0,0.485830,0.291498,0,0,1",
+                "calibration=1,0,0,0,1,0",
+            ),
+            with_matrices.replace(
+                "calibration=1,0,0,0,0.485830,0.291498",
+                "calibration=1,0,0,0,0,0",
+            ),
+            with_matrices.replace("peer_pid=12", "peer_pid=+12"),
+            with_matrices.replace("peer_pid=12", "peer_pid=2147483648"),
+            with_matrices.replace("read-only)\n", "read-only)\n\n"),
+        ] {
+            assert!(validate_evidence(&bad).is_err(), "accepted {bad}");
+        }
         for bad in [
             "",
             "peer_pid=0 peer_uid=0 peer_gid=0 xinput_id=17 node=/dev/input/event12 (unverified; read-only)\n",
@@ -565,6 +747,69 @@ mod tests {
         ] {
             assert!(validate_evidence(bad).is_err());
         }
+    }
+
+    #[test]
+    fn fake_xi_properties_require_exact_float_affine_payloads() {
+        let identity = [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let bytes: Vec<u8> = identity
+            .iter()
+            .flat_map(|value| value.to_bits().to_ne_bytes())
+            .collect();
+        let words = packed_matrix_words(&bytes).unwrap();
+        assert!(packed_matrix_words(&bytes[..24]).is_err());
+        assert_eq!(
+            decode_matrix(42, 42, 32, 9, 0, &words, 9).unwrap(),
+            identity
+        );
+        let calibration = [1.0_f32, 0.0, 0.0, 0.0, 0.485830, 0.291498, 0.0, 0.0, 1.0];
+        let calibration_words: Vec<u32> = calibration.iter().map(|value| value.to_bits()).collect();
+        assert_eq!(
+            decode_matrix(42, 42, 32, 9, 0, &calibration_words, 9).unwrap(),
+            calibration
+        );
+        assert!(decode_matrix(42, 42, 32, 6, 0, &calibration_words[..6], 9).is_err());
+        assert!(decode_matrix(41, 42, 32, 9, 0, &calibration_words, 9).is_err());
+        assert!(decode_matrix(42, 42, 32, 9, 4, &calibration_words, 9).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(mem::size_of::<c_long>(), 8);
+        for (actual, format, items, remaining) in [
+            (41, 32, 9, 0),
+            (42, 8, 9, 0),
+            (42, 32, 8, 0),
+            (42, 32, 10, 0),
+            (42, 32, 9, 4),
+        ] {
+            assert!(decode_matrix(actual, 42, format, items, remaining, &words, 9).is_err());
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut corrupt = words.clone();
+            corrupt[0] = bad.to_bits();
+            assert!(decode_matrix(42, 42, 32, 9, 0, &corrupt, 9).is_err());
+        }
+        let mut singular = words.clone();
+        singular[4] = 0;
+        assert!(decode_matrix(42, 42, 32, 9, 0, &singular, 9).is_err());
+        let mut singular_calibration = calibration_words.clone();
+        singular_calibration[4] = 0;
+        assert!(decode_matrix(42, 42, 32, 9, 0, &singular_calibration, 9).is_err());
+        let mut non_affine = words.clone();
+        non_affine[8] = 2.0_f32.to_bits();
+        assert!(decode_matrix(42, 42, 32, 9, 0, &non_affine, 9).is_err());
+        assert!(decode_matrix(42, 42, 32, 9, 0, &words[..6], 9).is_err());
+    }
+
+    #[test]
+    fn parent_accepts_serialized_finite_matrices_and_rejects_oversized_numbers() {
+        let ctm = [1.0_f32, 0.0, 0.25, 0.0, 1.0, -0.5, 0.0, 0.0, 1.0];
+        let cal = [1.0_f32, 0.0, 0.0, 0.0, 0.485830, 0.291498, 0.0, 0.0, 1.0];
+        let evidence = format!(
+            "peer_pid=1 peer_uid=0 peer_gid=0 xinput_id=2 node=/dev/input/event1 ctm={} calibration={} (unverified; read-only)\n",
+            matrix_field(&ctm),
+            matrix_field(&cal)
+        );
+        assert!(validate_evidence(&evidence).is_ok());
+        assert!(validate_evidence(&format!("{}{}", evidence, "x".repeat(512))).is_err());
     }
 
     #[test]

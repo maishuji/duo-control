@@ -151,11 +151,18 @@ kill-and-reap deadline, a small output cap and a 512 MiB Linux `RLIMIT_AS`
 virtual-address-space cap on the worker before opening Xlib; this does not
 bound the X server's or system-wide memory usage. The worker reads the actual
 connection peer, selects one enabled exact-name slave pointer and queries its
-`Device Node` property on that connection. A bounded host X11 run on
-2026-11-09 reported peer PID 1050 (root), XInput ID 22 and
-`/dev/input/event16` **at that instant**. Ten isolated probe tests passed,
-including a regression where a parent-held stdout descriptor had previously
-masked worker exit until timeout. This is not a production collector: the
+`Device Node`, `Coordinate Transformation Matrix` and
+`libinput Calibration Matrix` properties on that connection. It requires two nine-item `FLOAT`
+affine matrices and rejects missing, non-finite, singular or non-affine values.
+A first implementation incorrectly expected six calibration items and read
+format-32 XI2 data at a 64-bit word stride; a bounded host run failed closed.
+The corrected read uses the host's observed nine-item property and packed
+32-bit values. A bounded read-only X11 run on 2026-11-09 returned root peer
+PID 1064, XInput ID 22, `/dev/input/event15`, identity CTM, and calibration
+scale Y ≈ 0.485830 / offset Y ≈ 0.291498 **at that instant**. Earlier reads
+saw peer PID 1050 and event16; these numbers are ephemeral. Twelve isolated
+probe tests passed, including a regression where a parent-held stdout
+descriptor had previously masked worker exit until timeout. This is not a production collector: the
 existing adapter still uses independent `xinput` subprocesses, the installed
 GUI and KScreen backend are not jointly bound to this peer, the internal worker
 protocol is not a malicious-local-caller security boundary, and an event
