@@ -4,6 +4,11 @@
 //! The internal worker requires a parent-created Unix socket on stdin. A caller
 //! that deliberately fabricates that internal protocol could bypass the deadline;
 //! this prototype is not a security boundary against a malicious local caller.
+//! The Linux RLIMIT_AS cap applies only to the child worker's virtual address
+//! space, not to the parent, the X server, or total system memory.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("the XInput connection probe requires Linux RLIMIT_AS and SO_PEERCRED");
 
 use std::ffi::{CStr, CString};
 use std::io::{self, Read};
@@ -18,6 +23,16 @@ use std::time::{Duration, Instant};
 const TARGET: &str = "ELAN9009:00 04F3:2A5A";
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_EVIDENCE: usize = 512;
+const WORKER_AS_LIMIT: c_ulong = 512 * 1024 * 1024;
+// Linux RLIMIT_AS limits total virtual address space, including Xlib allocations.
+const RLIMIT_AS: c_int = 9;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RLimit {
+    soft: c_ulong,
+    hard: c_ulong,
+}
 
 #[repr(C)]
 struct XiDeviceInfo {
@@ -67,6 +82,8 @@ unsafe extern "C" {
     ) -> c_int;
 }
 unsafe extern "C" {
+    fn getrlimit(resource: c_int, limit: *mut RLimit) -> c_int;
+    fn setrlimit(resource: c_int, limit: *const RLimit) -> c_int;
     fn getppid() -> c_int;
     fn getsockopt(
         fd: c_int,
@@ -75,6 +92,36 @@ unsafe extern "C" {
         value: *mut c_void,
         len: *mut u32,
     ) -> c_int;
+}
+
+fn capped_soft_limit(soft: c_ulong, hard: c_ulong) -> c_ulong {
+    soft.min(hard).min(WORKER_AS_LIMIT)
+}
+
+fn current_address_space_limit() -> io::Result<RLimit> {
+    let mut limit = RLimit { soft: 0, hard: 0 };
+    // SAFETY: getrlimit writes one RLimit into the supplied stack location.
+    if unsafe { getrlimit(RLIMIT_AS, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(limit)
+}
+
+fn limit_worker_address_space() -> io::Result<()> {
+    let inherited = current_address_space_limit()?;
+    let limit = RLimit {
+        soft: capped_soft_limit(inherited.soft, inherited.hard),
+        hard: inherited.hard,
+    };
+    // SAFETY: setrlimit reads one initialized RLimit; this executes only in the worker.
+    if unsafe { setrlimit(RLIMIT_AS, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let effective = current_address_space_limit()?;
+    if effective.soft > limit.soft || effective.hard != inherited.hard {
+        return Err(io::Error::other("worker address-space cap not enforced"));
+    }
+    Ok(())
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -369,6 +416,7 @@ fn run() -> io::Result<()> {
     if args.len() == 3 && args[1] == "READ_ONLY_LOCAL_X11" && args[2] == "--worker" {
         // SAFETY: getppid reads the kernel's current parent PID and has no side effects.
         require_supervisor(0, unsafe { getppid() })?;
+        limit_worker_address_space()?;
         let evidence = observe()?;
         print!("{evidence}");
         return Ok(());
@@ -396,6 +444,43 @@ mod tests {
     use super::*;
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn address_space_cap_preserves_stricter_inherited_limits() {
+        assert_eq!(
+            capped_soft_limit(c_ulong::MAX, c_ulong::MAX),
+            WORKER_AS_LIMIT
+        );
+        assert_eq!(
+            capped_soft_limit(128 * 1024 * 1024, c_ulong::MAX),
+            128 * 1024 * 1024
+        );
+        assert_eq!(
+            capped_soft_limit(c_ulong::MAX, 256 * 1024 * 1024),
+            256 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn address_space_cap_applies_in_worker_without_limiting_parent() {
+        let before = current_address_space_limit().unwrap();
+        if std::env::var_os("DUO_PROBE_TEST_RLIMIT_CHILD").is_some() {
+            limit_worker_address_space().unwrap();
+            let after = current_address_space_limit().unwrap();
+            assert_eq!(after.soft, capped_soft_limit(before.soft, before.hard));
+            assert_eq!(after.hard, before.hard);
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "tests::address_space_cap_applies_in_worker_without_limiting_parent",
+            ])
+            .env("DUO_PROBE_TEST_RLIMIT_CHILD", "1");
+        supervise(command, Duration::from_secs(3)).unwrap();
+        assert_eq!(current_address_space_limit().unwrap(), before);
+    }
 
     #[test]
     fn rejects_missing_duplicate_or_wrong_role() {
