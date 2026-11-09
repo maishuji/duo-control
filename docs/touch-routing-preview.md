@@ -432,6 +432,17 @@ remain uncertain. This is process termination, not filesystem power-loss
 simulation. There is no acknowledgement entry, history reader, setter or
 restart-based restoration.
 
+A separate test-only I/O adapter now returns `ENOSPC` before writing or after
+writing a marker prefix, and `EIO` instead of file or directory `sync_all`.
+These are simulated operation errors, not kernel fault injection or power-loss
+experiments. The production path still calls the real file operations and
+propagates their errors. Tests check the operation trace stops at the failure,
+no fake action follows it, the prepared record is unchanged, and the created
+empty, partial or complete marker remains uncertain after restart. Success
+requires write, file sync and directory sync in order before the fake callback
+runs under the same owner lock. Only the test build admits an injected adapter;
+this is not a transaction writer or authority to restore.
+
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
 exact full two-property readback, durably recorded **before** the next intent.

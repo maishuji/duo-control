@@ -118,6 +118,19 @@ impl LockedJournal {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn simulate_with_marker_io<M: journal::MarkerIo>(
+        &mut self,
+        operations: &mut M,
+        fake_setter: impl FnOnce(&mut M),
+    ) -> io::Result<()> {
+        self.append_begin_first_with(|trial| {
+            journal::append_begin_first_using_io(trial, operations)
+        })?;
+        fake_setter(operations);
+        Ok(())
+    }
+
     fn trial_path(lock: &OwnerLock) -> PathBuf {
         lock.pinned_directory().join(TRIAL)
     }
@@ -405,6 +418,134 @@ mod tests {
                 JournalRead::Uncertain
             ));
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum IoFailure {
+        Write,
+        PartialWrite,
+        FileSync,
+        DirectorySync,
+    }
+
+    struct InjectedMarkerIo {
+        failure: Option<IoFailure>,
+        calls: Vec<&'static str>,
+    }
+
+    impl journal::MarkerIo for InjectedMarkerIo {
+        fn write_all(&mut self, marker: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+            use std::io::Write;
+            self.calls.push("write");
+            match self.failure {
+                Some(IoFailure::Write) => Err(io::Error::from_raw_os_error(28)),
+                Some(IoFailure::PartialWrite) => {
+                    marker.write_all(&bytes[..bytes.len() / 2])?;
+                    Err(io::Error::from_raw_os_error(28))
+                }
+                _ => marker.write_all(bytes),
+            }
+        }
+
+        fn sync_file(&mut self, marker: &fs::File) -> io::Result<()> {
+            self.calls.push("file-sync");
+            if self.failure == Some(IoFailure::FileSync) {
+                Err(io::Error::from_raw_os_error(5))
+            } else {
+                marker.sync_all()
+            }
+        }
+
+        fn sync_directory(&mut self, directory: &fs::File) -> io::Result<()> {
+            self.calls.push("directory-sync");
+            if self.failure == Some(IoFailure::DirectorySync) {
+                Err(io::Error::from_raw_os_error(5))
+            } else {
+                directory.sync_all()
+            }
+        }
+    }
+
+    #[test]
+    fn marker_io_errors_stop_before_fake_action_and_preserve_uncertain_evidence() {
+        for failure in [
+            IoFailure::Write,
+            IoFailure::PartialWrite,
+            IoFailure::FileSync,
+            IoFailure::DirectorySync,
+        ] {
+            let parent = PrivateParent::new();
+            let mut owner = LockedJournal::open(&parent.0).unwrap();
+            owner.prepare_evidence(b"evidence").unwrap();
+            let trial = parent.0.join(TRIAL);
+            let prepared = fs::read(trial.join("record")).unwrap();
+            let mut operations = InjectedMarkerIo {
+                failure: Some(failure),
+                calls: vec![],
+            };
+            let mut called = false;
+            let error = owner
+                .simulate_with_marker_io(&mut operations, |_| called = true)
+                .unwrap_err();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(match failure {
+                    IoFailure::Write | IoFailure::PartialWrite => 28,
+                    _ => 5,
+                })
+            );
+            assert!(!called, "{failure:?}");
+            assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+            assert_eq!(
+                operations.calls,
+                match failure {
+                    IoFailure::Write | IoFailure::PartialWrite => vec!["write"],
+                    IoFailure::FileSync => vec!["write", "file-sync"],
+                    IoFailure::DirectorySync => vec!["write", "file-sync", "directory-sync"],
+                }
+            );
+            let expected = b"TOUCH-J10-BEGIN-FIRST\0\x01";
+            let length = match failure {
+                IoFailure::Write => 0,
+                IoFailure::PartialWrite => expected.len() / 2,
+                _ => expected.len(),
+            };
+            assert_eq!(
+                fs::read(trial.join("begin-first")).unwrap(),
+                expected[..length]
+            );
+            assert_eq!(fs::read(trial.join("record")).unwrap(), prepared);
+            assert!(owner.append_begin_first().is_err());
+            assert!(LockedJournal::open(&parent.0).is_err());
+            drop(owner);
+            let mut restarted = LockedJournal::open(&parent.0).unwrap();
+            assert_eq!(restarted.evidence(), TrialEvidence::Uncertain);
+            assert_eq!(restarted.recovered_payload(), None);
+            assert!(restarted.append_begin_first().is_err());
+            assert_eq!(fs::read_dir(trial).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn marker_io_success_orders_both_syncs_before_fake_action_under_lock() {
+        let parent = PrivateParent::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        owner.prepare_evidence(b"evidence").unwrap();
+        let mut operations = InjectedMarkerIo {
+            failure: None,
+            calls: vec![],
+        };
+        let mut called = false;
+        owner
+            .simulate_with_marker_io(&mut operations, |operations| {
+                assert_eq!(operations.calls, ["write", "file-sync", "directory-sync"]);
+                assert!(LockedJournal::open(&parent.0).is_err());
+                called = true;
+            })
+            .unwrap();
+        assert!(called);
+        assert_eq!(operations.calls, ["write", "file-sync", "directory-sync"]);
+        assert!(owner.append_begin_first().is_err());
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
 /// and neither this marker nor success authorizes a setter.
 /// Failures leave any created entry in place for uncertain restart inspection.
 pub(super) fn append_begin_first(directory: &Path) -> io::Result<()> {
-    append_begin_first_impl(directory, |_| Ok(()))
+    append_begin_first_impl(directory, |_| Ok(()), &mut FileMarkerIo)
 }
 
 /// Test injection points are internal to the journal; they never authorize a host setter.
@@ -293,12 +293,44 @@ pub(super) fn append_begin_first_checked(
     directory: &Path,
     check: impl FnMut(MarkerPhase) -> io::Result<()>,
 ) -> io::Result<()> {
-    append_begin_first_impl(directory, check)
+    append_begin_first_impl(directory, check, &mut FileMarkerIo)
+}
+
+/// Internal operations seam; injected implementations are only admitted by test helpers.
+pub(super) trait MarkerIo {
+    fn write_all(&mut self, marker: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn sync_file(&mut self, marker: &File) -> io::Result<()>;
+    fn sync_directory(&mut self, directory: &File) -> io::Result<()>;
+}
+
+struct FileMarkerIo;
+
+impl MarkerIo for FileMarkerIo {
+    fn write_all(&mut self, marker: &mut File, bytes: &[u8]) -> io::Result<()> {
+        marker.write_all(bytes)
+    }
+
+    fn sync_file(&mut self, marker: &File) -> io::Result<()> {
+        marker.sync_all()
+    }
+
+    fn sync_directory(&mut self, directory: &File) -> io::Result<()> {
+        directory.sync_all()
+    }
+}
+
+#[cfg(test)]
+pub(super) fn append_begin_first_using_io(
+    directory: &Path,
+    operations: &mut impl MarkerIo,
+) -> io::Result<()> {
+    append_begin_first_impl(directory, |_| Ok(()), operations)
 }
 
 fn append_begin_first_impl(
     directory: &Path,
     mut check: impl FnMut(MarkerPhase) -> io::Result<()>,
+    operations: &mut impl MarkerIo,
 ) -> io::Result<()> {
     let dir = OpenOptions::new()
         .read(true)
@@ -347,12 +379,12 @@ fn append_begin_first_impl(
             "marker permissions differ from 0600",
         ));
     }
-    marker.write_all(BEGIN_FIRST)?;
+    operations.write_all(&mut marker, BEGIN_FIRST)?;
     check(MarkerPhase::AfterWrite)?;
-    marker.sync_all()?;
+    operations.sync_file(&marker)?;
     check(MarkerPhase::AfterFileSync)?;
     require_record_and_marker(&pinned, &record, &marker)?;
-    dir.sync_all()?;
+    operations.sync_directory(&dir)?;
     check(MarkerPhase::AfterDirectorySync)?;
     require_record_and_marker(&pinned, &record, &marker)?;
     Ok(())
