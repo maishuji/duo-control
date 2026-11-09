@@ -302,9 +302,15 @@ bounded **prepared-only** payload and place it in that one-shot lock-held journa
 Six focused tests cover a round trip, truncated/trailing/unknown-version
 refusal, non-affine/singular matrices, mismatched caller baseline and no blind
 retry after reopen. The payload omits full device/output snapshots and any
-setter/return transition;
-its labels are caller-supplied, and there is no safe payload reader exposed by
-the journal on restart. It is evidence only, never a recovery instruction.
+setter/return transition; its labels are caller-supplied. A restarted
+`LockedJournal` can now borrow a bounded payload validated under its advisory
+owner lock; incomplete, extra, linked or malformed entries expose no payload
+and refuse retry. The accessor provides a snapshot of **advisory bytes**, not
+an authenticated device or a fresh read after another process changes the
+file. It does not decode the typed payload or authorize a return. Process-exit
+and malformed-entry tests cover the read path; same-UID actors that disregard
+the lock remain outside its exclusive-parent assumption. This is evidence
+only, never a recovery instruction.
 There is still **no durable recovery checkpoint**, independent service,
 whole-transaction owner or production setter for touch routing. A separate
 inert Linux-only `src/touch_routing/owner_lock.rs` primitive holds an advisory,
@@ -312,9 +318,10 @@ nonblocking exclusive `flock` on a persistent private `0600` file. Eight tests
 cover contention, cross-process refusal, same-inode acquisition after the
 owner exits, stranded creation and rejection of unsafe entries. An inert
 `src/touch_routing/journal_owner.rs` wrapper now holds this lock while it
-inspects and prepares one opaque trial. Four tests cover one preparation,
-re-open, uncertain empty/partial records and a refused retry. Neither the
-wrapper nor the lock is wired to GUI/CLI actions; neither is an independent
+inspects and prepares one opaque trial. Its tests cover one preparation,
+process restart, uncertain empty/partial/malformed records and refused
+retry. Neither the wrapper nor the lock is wired to GUI/CLI actions; neither
+is an independent
 recovery service or write authority. Each acquirer syncs the file and
 directory under the lock, even when a second process wins a race with the
 creator. A crash during creation under a restrictive
@@ -349,16 +356,18 @@ transition, permissions and tested recovery after restart, before allowing
 even the first setter.
 The opaque journal's exclusive creation and one-time sync prove only one
 prepared-file primitive: a read-only, **byte-bounded (not time-bounded)**
-inspection can classify empty, structurally complete and uncertain entries
-without returning any payload or restoration instruction. An `umask`-restricted
-record is made `0600` through its open descriptor before sync. The dedicated
+inspection classifies empty, structurally complete and uncertain entries;
+a lock-held restarted reader may borrow the validated opaque payload, but
+never a restoration instruction. An `umask`-restricted record is made `0600`
+through its open descriptor before sync. The dedicated
 private directory can be initialized and synced through the journal API, but
 its parent must already be durably established and exclusively controlled; the
 API does not persist ancestors of that parent or provision a recovery owner.
 Classifications are advisory snapshots, not atomic with concurrent changes;
 exclusive ownership for the entire transaction remains unimplemented. A
 disposable subprocess test verifies that after writer-process exit a complete
-record is inspection-only and a partial record refuses a blind retry.
+record can be inspected as advisory bytes only and a partial record refuses
+a blind retry.
 This is **not** a power-loss, independent supervisor or live rollback test. A
 crash can leave an incomplete entry, which must remain a refusal, not trigger
 automatic replay. Its caller-supplied path and payload are not verified

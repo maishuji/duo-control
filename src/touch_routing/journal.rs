@@ -16,6 +16,10 @@ const O_NONBLOCK: i32 = 0o4000;
 const MAX_PAYLOAD: usize = 64 * 1024;
 const HEADER: &[u8] = b"TOUCH-J10\0\x01";
 
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
+
 /// A durable prepared record, not evidence of identity or permission to restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalState {
@@ -30,26 +34,47 @@ pub enum JournalInspection {
     Uncertain,
 }
 
+/// Validated bytes are advisory evidence only, never authenticated identity or replay authority.
+#[derive(Debug)]
+pub(crate) enum JournalRead {
+    Empty,
+    Evidence(Vec<u8>),
+    Uncertain,
+}
+
 /// Classify a record without granting any writer or recovery capability.
 pub fn inspect(directory: &Path) -> io::Result<JournalInspection> {
+    Ok(match read_validated(directory)? {
+        JournalRead::Empty => JournalInspection::Empty,
+        JournalRead::Evidence(_) => JournalInspection::EvidenceOnly,
+        JournalRead::Uncertain => JournalInspection::Uncertain,
+    })
+}
+
+/// Read at most one bounded record. The caller must exclusively control the
+/// parent and its ancestors; same-UID actors can ignore advisory locks and
+/// change file contents between checks. No bytes authenticate a writer or device.
+pub(crate) fn read_validated(directory: &Path) -> io::Result<JournalRead> {
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(O_DIRECTORY | O_NOFOLLOW)
         .open(directory)?;
     let metadata = dir.metadata()?;
-    if !metadata.is_dir() || metadata.mode() & 0o7777 != 0o700 {
+    // SAFETY: geteuid takes no arguments and Linux uid_t is an unsigned 32-bit value.
+    let uid = unsafe { geteuid() };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "journal directory must be 0700",
+            "journal directory must be caller-owned and 0700",
         ));
     }
     let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     let mut entries = fs::read_dir(&pinned)?;
     let Some(entry) = entries.next().transpose()? else {
-        return Ok(JournalInspection::Empty);
+        return Ok(JournalRead::Empty);
     };
     if entry.file_name() != "record" || entries.next().transpose()?.is_some() {
-        return Ok(JournalInspection::Uncertain);
+        return Ok(JournalRead::Uncertain);
     }
     let mut file = match OpenOptions::new()
         .read(true)
@@ -57,29 +82,52 @@ pub fn inspect(directory: &Path) -> io::Result<JournalInspection> {
         .open(pinned.join("record"))
     {
         Ok(file) => file,
-        Err(_) => return Ok(JournalInspection::Uncertain),
+        Err(_) => return Ok(JournalRead::Uncertain),
     };
     let record_metadata = file.metadata()?;
+    let limit = HEADER.len() + 8 + MAX_PAYLOAD;
     if !record_metadata.is_file()
         || record_metadata.uid() != metadata.uid()
         || record_metadata.mode() & 0o7777 != 0o600
+        || record_metadata.nlink() != 1
+        || record_metadata.len() <= (HEADER.len() + 8) as u64
+        || record_metadata.len() > limit as u64
+        || require_only_record(&pinned, &file).is_err()
     {
-        return Ok(JournalInspection::Uncertain);
+        return Ok(JournalRead::Uncertain);
     }
     let mut bytes = Vec::new();
-    (&mut file)
-        .take((HEADER.len() + 8 + MAX_PAYLOAD + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    if (&mut file)
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(JournalRead::Uncertain);
+    }
     let length = bytes
         .get(HEADER.len()..HEADER.len() + 8)
         .and_then(|value| value.try_into().ok())
         .map(u64::from_le_bytes);
     let complete = bytes.starts_with(HEADER)
         && matches!(length, Some(len) if len > 0 && len <= MAX_PAYLOAD as u64 && bytes.len() == HEADER.len() + 8 + len as usize);
-    if !complete || require_only_record(&pinned, &file).is_err() {
-        return Ok(JournalInspection::Uncertain);
+    let after = file.metadata()?;
+    let current_dir = fs::symlink_metadata(directory);
+    if !complete
+        || bytes.len() as u64 != record_metadata.len()
+        || after.dev() != record_metadata.dev()
+        || after.ino() != record_metadata.ino()
+        || after.uid() != record_metadata.uid()
+        || after.mode() != record_metadata.mode()
+        || after.nlink() != 1
+        || after.len() != record_metadata.len()
+        || require_only_record(&pinned, &file).is_err()
+        || !matches!(current_dir, Ok(ref current) if current.is_dir()
+            && current.dev() == metadata.dev() && current.ino() == metadata.ino()
+            && current.uid() == metadata.uid() && current.mode() == metadata.mode())
+    {
+        return Ok(JournalRead::Uncertain);
     }
-    Ok(JournalInspection::EvidenceOnly)
+    Ok(JournalRead::Evidence(bytes[HEADER.len() + 8..].to_vec()))
 }
 
 /// Initialize a dedicated journal directory under a pre-existing, durably

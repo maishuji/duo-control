@@ -1,6 +1,6 @@
 //! Inert, lock-held journal inspection and preparation. No XInput writer or recovery service.
 
-use super::journal::{self, JournalInspection};
+use super::journal::{self, JournalRead};
 use super::owner_lock::OwnerLock;
 use std::fs;
 use std::io;
@@ -22,6 +22,7 @@ pub enum TrialEvidence {
 pub struct LockedJournal {
     lock: OwnerLock,
     state: TrialEvidence,
+    recovered_payload: Option<Vec<u8>>,
 }
 
 impl LockedJournal {
@@ -31,22 +32,33 @@ impl LockedJournal {
     pub fn open(parent: &Path) -> io::Result<Self> {
         let lock = OwnerLock::acquire(parent)?;
         let trial = Self::trial_path(&lock);
-        let state = match fs::symlink_metadata(&trial) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => TrialEvidence::Vacant,
+        let (state, recovered_payload) = match fs::symlink_metadata(&trial) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (TrialEvidence::Vacant, None),
             Err(error) => return Err(error),
-            Ok(_) => match journal::inspect(&trial) {
-                Ok(JournalInspection::EvidenceOnly) => TrialEvidence::EvidenceOnly,
-                Ok(JournalInspection::Empty | JournalInspection::Uncertain) | Err(_) => {
-                    TrialEvidence::Uncertain
+            Ok(_) => match journal::read_validated(&trial) {
+                Ok(JournalRead::Evidence(payload)) => (TrialEvidence::EvidenceOnly, Some(payload)),
+                Ok(JournalRead::Empty | JournalRead::Uncertain) | Err(_) => {
+                    (TrialEvidence::Uncertain, None)
                 }
             },
         };
-        Ok(Self { lock, state })
+        Ok(Self {
+            lock,
+            state,
+            recovered_payload,
+        })
     }
 
     /// Current classification, not session identity or permission to write.
     pub fn evidence(&self) -> TrialEvidence {
         self.state
+    }
+
+    /// Borrow the validated payload observed during `open`, if any. This is
+    /// advisory evidence, not authenticated identity or authority to write or
+    /// replay. Newly prepared evidence is not recovered by this accessor.
+    pub fn recovered_payload(&self) -> Option<&[u8]> {
+        self.recovered_payload.as_deref()
     }
 
     /// Prepare opaque evidence while holding the lock. Any failed attempt
@@ -106,15 +118,51 @@ mod tests {
         let parent = PrivateParent::new();
         let mut owner = LockedJournal::open(&parent.0).unwrap();
         assert_eq!(owner.evidence(), TrialEvidence::Vacant);
+        assert_eq!(owner.recovered_payload(), None);
         assert!(LockedJournal::open(&parent.0).is_err());
         owner.prepare_evidence(b"test evidence").unwrap();
         assert_eq!(owner.evidence(), TrialEvidence::EvidenceOnly);
+        assert_eq!(owner.recovered_payload(), None);
         assert!(owner.prepare_evidence(b"retry").is_err());
         drop(owner);
         let mut restarted = LockedJournal::open(&parent.0).unwrap();
         assert_eq!(restarted.evidence(), TrialEvidence::EvidenceOnly);
+        assert_eq!(
+            restarted.recovered_payload(),
+            Some(b"test evidence".as_slice())
+        );
         assert!(restarted.prepare_evidence(b"retry").is_err());
         assert_eq!(fs::read_dir(parent.0.join(TRIAL)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recovered_payload_survives_process_restart_without_replay() {
+        let parent = PrivateParent::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        owner.prepare_evidence(b"opaque restart bytes").unwrap();
+        drop(owner);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("touch_routing::journal_owner::tests::restart_reader_child")
+            .env("DUO_J10_RESTART_TRIAL", &parent.0)
+            .status()
+            .unwrap();
+        assert!(result.success());
+        assert_eq!(fs::read_dir(parent.0.join(TRIAL)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restart_reader_child() {
+        let Some(parent) = std::env::var_os("DUO_J10_RESTART_TRIAL") else {
+            return;
+        };
+        let mut restarted = LockedJournal::open(Path::new(&parent)).unwrap();
+        assert_eq!(restarted.evidence(), TrialEvidence::EvidenceOnly);
+        assert_eq!(
+            restarted.recovered_payload(),
+            Some(b"opaque restart bytes".as_slice())
+        );
+        assert!(restarted.prepare_evidence(b"retry").is_err());
     }
 
     #[test]
@@ -128,6 +176,62 @@ mod tests {
             let mut owner = LockedJournal::open(&parent.0).unwrap();
             assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
             assert!(owner.prepare_evidence(b"retry").is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_restart_never_exposes_payload() {
+        for kind in [
+            "truncated",
+            "bad_header",
+            "bad_length",
+            "extra_bytes",
+            "extra_entry",
+            "symlink",
+            "hardlink",
+        ] {
+            let parent = PrivateParent::new();
+            journal::initialize(&parent.0, TRIAL).unwrap();
+            let trial = parent.0.join(TRIAL);
+            journal::prepare(&trial, b"sensitive evidence").unwrap();
+            let record = trial.join("record");
+            match kind {
+                "truncated" => {
+                    let mut bytes = fs::read(&record).unwrap();
+                    bytes.pop();
+                    fs::write(&record, bytes).unwrap();
+                }
+                "bad_header" => {
+                    let mut bytes = fs::read(&record).unwrap();
+                    bytes[0] ^= 1;
+                    fs::write(&record, bytes).unwrap();
+                }
+                "bad_length" => {
+                    let mut bytes = fs::read(&record).unwrap();
+                    bytes[b"TOUCH-J10\0\x01".len()] = 0;
+                    fs::write(&record, bytes).unwrap();
+                }
+                "extra_bytes" => {
+                    use std::io::Write;
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&record)
+                        .unwrap()
+                        .write_all(b"!")
+                        .unwrap();
+                }
+                "extra_entry" => fs::write(trial.join("other"), b"x").unwrap(),
+                "symlink" => {
+                    fs::rename(&record, trial.join("other")).unwrap();
+                    std::os::unix::fs::symlink("other", &record).unwrap();
+                }
+                "hardlink" => fs::hard_link(&record, parent.0.join("other")).unwrap(),
+                _ => unreachable!(),
+            }
+            let mut restarted = LockedJournal::open(&parent.0).unwrap();
+            assert_eq!(restarted.evidence(), TrialEvidence::Uncertain, "{kind}");
+            assert_eq!(restarted.recovered_payload(), None, "{kind}");
+            assert!(restarted.prepare_evidence(b"retry").is_err(), "{kind}");
         }
     }
 
