@@ -299,11 +299,18 @@ same-user replacer could redirect that path between checks. It neither
 serializes a writer after preparation nor stores a full typed checkpoint.
 `src/touch_routing/typed_record.rs` can now validate and encode a versioned,
 bounded **prepared-only** payload and place it in that one-shot lock-held journal.
-Six focused tests cover a round trip, truncated/trailing/unknown-version
-refusal, non-affine/singular matrices, mismatched caller baseline and no blind
-retry after reopen. The payload omits full device/output snapshots and any
-setter/return transition; its labels are caller-supplied. A restarted
-`LockedJournal` can now borrow a bounded payload validated under its advisory
+Focused tests cover round trips, truncated/trailing/unknown-version refusal,
+non-affine/singular matrices, mismatched caller baselines and no blind retry
+after reopen. Typed version **2** retains the target output name, every field
+of the model's device snapshot and both output snapshots (including geometry,
+scale, rotation and flags). Labels are limited to 256 bytes each; the complete
+typed payload is limited to 4096 bytes. Invalid boolean bytes, duplicate output
+names, an absent target, empty geometry, overflowing bounds and invalid scales
+are refused. Version **1** is rejected as `UnknownVersion`; there is no migration,
+journal replacement or automatic retry. Snapshots remain caller-supplied,
+non-atomic observation data, not a persistent hardware identity or proof of
+support for a captured configuration. No setter/return transition is stored.
+A restarted `LockedJournal` can now borrow a bounded payload validated under its advisory
 owner lock; incomplete, extra, linked or malformed entries expose no payload
 and refuse retry. The accessor provides a snapshot of **advisory bytes**, not
 an authenticated device or a fresh read after another process changes the
@@ -434,9 +441,9 @@ The same rule applies to each first-only or partial return step. A reopened
 history is advisory, never permission to append an acknowledgement or to
 restore. Test process exit at every boundary, partial entries, gaps, linked or
 extra files, and lock contention in disposable fixtures before considering a
-live owner. The current prepared record also omits device/output snapshots;
-that missing state and independently checked server/session/device lifetime
-prevent it from being a safe recovered `TouchCheckpoint` even with a history.
+live owner. The prepared record now retains the model's device/output
+snapshots, but independently checked server/session/device lifetime and transition history
+are still absent. It cannot be used as a safe recovered `TouchCheckpoint`.
 An independently reachable owner and an upper-screen rescue route remain
 separate gates, as do server-side ambiguous timeouts and non-atomic readbacks.
 
