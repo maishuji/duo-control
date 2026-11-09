@@ -15,6 +15,8 @@ const O_NOFOLLOW: i32 = 0o400000;
 const O_NONBLOCK: i32 = 0o4000;
 const MAX_PAYLOAD: usize = 64 * 1024;
 const HEADER: &[u8] = b"TOUCH-J10\0\x01";
+const BEGIN_FIRST: &[u8] = b"TOUCH-J10-BEGIN-FIRST\0\x01";
+const BEGIN_FIRST_NAME: &str = "begin-first";
 
 unsafe extern "C" {
     fn geteuid() -> u32;
@@ -265,6 +267,106 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
     dir.sync_all()?;
     require_only_record(&pinned, &record)?;
     Ok(JournalState::Prepared)
+}
+
+/// Append one fixed, inert intent marker to an already validated single-record
+/// trial. The caller must hold the owner lock throughout; this low-level
+/// function does not acquire it. No bytes are accepted as acknowledgement,
+/// and neither this marker nor success authorizes a setter.
+/// Failures leave any created entry in place for uncertain restart inspection.
+pub(super) fn append_begin_first(directory: &Path) -> io::Result<()> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(directory)?;
+    let metadata = dir.metadata()?;
+    // SAFETY: geteuid takes no arguments and Linux uid_t is an unsigned 32-bit value.
+    let uid = unsafe { geteuid() };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "journal directory must be caller-owned and 0700",
+        ));
+    }
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    if !matches!(read_validated(directory)?, JournalRead::Evidence(_)) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "trial lacks sole validated evidence",
+        ));
+    }
+    let record = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(pinned.join("record"))?;
+    require_only_record(&pinned, &record)?;
+    let mut marker = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
+        .open(pinned.join(BEGIN_FIRST_NAME))?;
+    let created = marker.metadata()?;
+    if !created.is_file() || created.uid() != uid || created.nlink() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "marker owner or type differs",
+        ));
+    }
+    marker.set_permissions(fs::Permissions::from_mode(0o600))?;
+    if marker.metadata()?.mode() & 0o7777 != 0o600 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "marker permissions differ from 0600",
+        ));
+    }
+    marker.write_all(BEGIN_FIRST)?;
+    marker.sync_all()?;
+    require_record_and_marker(&pinned, &record, &marker)?;
+    dir.sync_all()?;
+    require_record_and_marker(&pinned, &record, &marker)?;
+    Ok(())
+}
+
+fn require_record_and_marker(directory: &Path, record: &File, marker: &File) -> io::Result<()> {
+    let mut found_record = false;
+    let mut found_marker = false;
+    for entry in fs::read_dir(directory)? {
+        match entry?.file_name().to_str() {
+            Some("record") if !found_record => found_record = true,
+            Some(BEGIN_FIRST_NAME) if !found_marker => found_marker = true,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "ambiguous journal directory",
+                ));
+            }
+        }
+    }
+    if !found_record || !found_marker {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "incomplete journal directory",
+        ));
+    }
+    for (name, file) in [("record", record), (BEGIN_FIRST_NAME, marker)] {
+        let expected = file.metadata()?;
+        let actual = fs::symlink_metadata(directory.join(name))?;
+        if !actual.is_file()
+            || actual.dev() != expected.dev()
+            || actual.ino() != expected.ino()
+            || actual.uid() != expected.uid()
+            || actual.mode() & 0o7777 != 0o600
+            || actual.nlink() != 1
+            || (name == BEGIN_FIRST_NAME && expected.len() != BEGIN_FIRST.len() as u64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "journal entry changed",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn require_empty(directory: &Path) -> io::Result<()> {

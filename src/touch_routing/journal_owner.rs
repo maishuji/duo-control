@@ -23,6 +23,7 @@ pub struct LockedJournal {
     lock: OwnerLock,
     state: TrialEvidence,
     recovered_payload: Option<Vec<u8>>,
+    live_prepared: bool,
 }
 
 impl LockedJournal {
@@ -46,6 +47,7 @@ impl LockedJournal {
             lock,
             state,
             recovered_payload,
+            live_prepared: false,
         })
     }
 
@@ -75,7 +77,27 @@ impl LockedJournal {
         journal::initialize(&parent, TRIAL)?;
         journal::prepare(&parent.join(TRIAL), payload)?;
         self.state = TrialEvidence::EvidenceOnly;
+        self.live_prepared = true;
         Ok(())
+    }
+
+    /// Append the single fixed BeginFirst intent to this live prepared trial.
+    /// This consumes the append opportunity even on failure, never grants
+    /// setter or replay authority, and cannot be used on a reopened trial.
+    /// Failure before file creation may leave only prepared evidence on disk;
+    /// the poisoned live state is not yet a durable attempt record.
+    pub fn append_begin_first(&mut self) -> io::Result<()> {
+        let eligible = self.live_prepared && self.state == TrialEvidence::EvidenceOnly;
+        self.live_prepared = false;
+        self.state = TrialEvidence::Uncertain;
+        self.recovered_payload = None;
+        if !eligible {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no live prepared trial available for BeginFirst",
+            ));
+        }
+        journal::append_begin_first(&Self::trial_path(&self.lock))
     }
 
     fn trial_path(lock: &OwnerLock) -> PathBuf {
@@ -247,6 +269,124 @@ mod tests {
             LockedJournal::open(&parent.0).unwrap().evidence(),
             TrialEvidence::Uncertain
         );
+    }
+
+    #[test]
+    fn live_owner_appends_once_without_replay_or_second_owner() {
+        let parent = PrivateParent::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        owner.prepare_evidence(b"evidence").unwrap();
+        assert!(LockedJournal::open(&parent.0).is_err());
+        owner.append_begin_first().unwrap();
+        assert!(owner.append_begin_first().is_err());
+        assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+        let trial = parent.0.join(TRIAL);
+        assert_eq!(fs::read_dir(&trial).unwrap().count(), 2);
+        assert_eq!(
+            fs::read(trial.join("begin-first")).unwrap(),
+            b"TOUCH-J10-BEGIN-FIRST\0\x01"
+        );
+        assert_eq!(
+            fs::metadata(trial.join("begin-first"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o600
+        );
+        assert!(matches!(
+            journal::read_validated(&trial).unwrap(),
+            JournalRead::Uncertain
+        ));
+        assert_eq!(
+            journal::inspect(&trial).unwrap(),
+            journal::JournalInspection::Uncertain
+        );
+        drop(owner);
+        let mut reopened = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(reopened.evidence(), TrialEvidence::Uncertain);
+        assert_eq!(reopened.recovered_payload(), None);
+        assert!(reopened.append_begin_first().is_err());
+        assert!(reopened.prepare_evidence(b"retry").is_err());
+    }
+
+    #[test]
+    fn refused_append_on_reopened_prepared_record_clears_advisory_payload() {
+        let parent = PrivateParent::new();
+        let mut initial = LockedJournal::open(&parent.0).unwrap();
+        initial.prepare_evidence(b"prepared only").unwrap();
+        drop(initial);
+        let mut reopened = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(
+            reopened.recovered_payload(),
+            Some(b"prepared only".as_slice())
+        );
+        assert!(reopened.append_begin_first().is_err());
+        assert_eq!(reopened.evidence(), TrialEvidence::Uncertain);
+        assert_eq!(reopened.recovered_payload(), None);
+    }
+
+    #[test]
+    fn premature_append_poison_owner_without_creating_a_trial() {
+        let parent = PrivateParent::new();
+        let mut owner = LockedJournal::open(&parent.0).unwrap();
+        assert!(owner.append_begin_first().is_err());
+        assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+        assert!(owner.prepare_evidence(b"retry").is_err());
+        assert!(!parent.0.join(TRIAL).exists());
+        drop(owner);
+        // A pre-creation failure has no durable marker: the next owner sees
+        // vacancy, not proof that the previous owner tried to append.
+        assert_eq!(
+            LockedJournal::open(&parent.0).unwrap().evidence(),
+            TrialEvidence::Vacant
+        );
+    }
+
+    #[test]
+    fn process_exit_after_marker_never_allows_retry() {
+        let parent = PrivateParent::new();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("touch_routing::journal_owner::tests::marker_writer_child")
+            .env("DUO_BEGIN_FIRST_TRIAL", &parent.0)
+            .status()
+            .unwrap();
+        assert!(result.success());
+        let mut reopened = LockedJournal::open(&parent.0).unwrap();
+        assert_eq!(reopened.evidence(), TrialEvidence::Uncertain);
+        assert!(reopened.append_begin_first().is_err());
+        assert_eq!(fs::read_dir(parent.0.join(TRIAL)).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn marker_writer_child() {
+        let Some(parent) = std::env::var_os("DUO_BEGIN_FIRST_TRIAL") else {
+            return;
+        };
+        let mut owner = LockedJournal::open(Path::new(&parent)).unwrap();
+        owner.prepare_evidence(b"evidence").unwrap();
+        owner.append_begin_first().unwrap();
+    }
+
+    #[test]
+    fn failed_or_partial_marker_poison_owner_without_writing() {
+        for existing in ["begin-first", "other"] {
+            let parent = PrivateParent::new();
+            let mut owner = LockedJournal::open(&parent.0).unwrap();
+            owner.prepare_evidence(b"evidence").unwrap();
+            let trial = parent.0.join(TRIAL);
+            fs::write(trial.join(existing), b"partial").unwrap();
+            assert!(owner.append_begin_first().is_err());
+            assert_eq!(owner.evidence(), TrialEvidence::Uncertain);
+            assert!(owner.append_begin_first().is_err());
+            assert_eq!(fs::read(trial.join(existing)).unwrap(), b"partial");
+            assert_eq!(fs::read_dir(&trial).unwrap().count(), 2);
+            assert!(matches!(
+                journal::read_validated(&trial).unwrap(),
+                JournalRead::Uncertain
+            ));
+        }
     }
 
     #[test]

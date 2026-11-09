@@ -387,10 +387,20 @@ Any later entry needs a bounded typed stage, a consecutive sequence number and
 an exclusive create; the owner must sync the entry file and then its directory
 before returning success. Hold the same advisory owner lock from preparation
 through every entry, rather than reopening it for each transition. A failed
-create, write, sync, or validation leaves the trial uncertain; never replace,
-remove or blindly retry the entry. Until a reader validates a complete,
-contiguous sequence, today's sole-record journal reader correctly treats
-extra entries as uncertain. No transition log is implemented today.
+create, write, sync, or validation poisons the **live owner**; never replace,
+remove or blindly retry the entry. If failure occurs before any marker exists,
+a later process may see only the prepared record and classify its bytes as
+`EvidenceOnly`, not as durable proof that an append was attempted. No setter
+is invoked by this prototype. A future transaction owner must close this
+gap before any external operation can follow an intent. Until a reader
+validates a complete, contiguous sequence, today's sole-record reader treats
+extra entries as uncertain. A narrow **inert** `BeginFirst` marker can now be
+created exclusively and synced by the live lock holder after preparation.
+It consumes its one append opportunity even on failure. Reopening a trial
+**with that marker** exposes no recovered payload or retry path; an attempted
+append that left no marker is not durably distinguishable from preparation.
+This is not a general transition log: there is no acknowledgement entry,
+history reader, setter or restart-based restoration.
 
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
