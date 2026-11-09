@@ -157,12 +157,16 @@ affine matrices and rejects missing, non-finite, singular or non-affine values.
 A first implementation incorrectly expected six calibration items and read
 format-32 XI2 data at a 64-bit word stride; a bounded host run failed closed.
 The corrected read uses the host's observed nine-item property and packed
-32-bit values. A bounded read-only X11 run on 2026-11-09 returned root peer
-PID 1064, XInput ID 22, `/dev/input/event15`, identity CTM, and calibration
-scale Y ≈ 0.485830 / offset Y ≈ 0.291498 **at that instant**. Earlier reads
-saw peer PID 1050 and event16; these numbers are ephemeral. Twelve isolated
-probe tests passed, including a regression where a parent-held stdout
-descriptor had previously masked worker exit until timeout. This is not a production collector: the
+32-bit values. The worker now reads **each matrix twice** on that same
+connection and refuses any observed bitwise drift or read failure. These are
+still sequential queries: a change-and-revert between reads (ABA) can escape
+notice, and no atomic pair is proven. A bounded read-only X11 run on
+2026-11-09 returned root peer PID 1064, XInput ID 22, `/dev/input/event15`,
+identity CTM, and calibration scale Y ≈ 0.485830 / offset Y ≈ 0.291498
+across those reads. Earlier reads saw peer PID 1050 and event16; these
+numbers are ephemeral. Fifteen isolated probe tests passed, including a
+regression where a parent-held stdout descriptor had previously masked
+worker exit until timeout. This is not a production collector: the
 existing adapter still uses independent `xinput` subprocesses, the installed
 GUI and KScreen backend are not jointly bound to this peer, the internal worker
 protocol is not a malicious-local-caller security boundary, and an event

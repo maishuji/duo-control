@@ -395,6 +395,30 @@ fn query_node(display: *mut c_void, id: c_int) -> io::Result<String> {
     result
 }
 
+fn stable_matrix_pair<F>(mut read: F) -> io::Result<(Vec<f32>, Vec<f32>)>
+where
+    F: FnMut(&'static str) -> io::Result<Vec<f32>>,
+{
+    let ctm = read("Coordinate Transformation Matrix")?;
+    let calibration = read("libinput Calibration Matrix")?;
+    let ctm_again = read("Coordinate Transformation Matrix")?;
+    let calibration_again = read("libinput Calibration Matrix")?;
+    // These are sequential observations on one connection, not an atomic
+    // snapshot. In particular, a change-and-revert (ABA) can go undetected.
+    let same_bits = |first: &[f32], second: &[f32]| {
+        first.len() == 9
+            && second.len() == 9
+            && first
+                .iter()
+                .zip(second)
+                .all(|(left, right)| left.to_bits() == right.to_bits())
+    };
+    if !same_bits(&ctm, &ctm_again) || !same_bits(&calibration, &calibration_again) {
+        return Err(invalid("XInput matrix pair changed between reads"));
+    }
+    Ok((ctm, calibration))
+}
+
 fn observe() -> io::Result<String> {
     // SAFETY: NULL asks Xlib to authenticate the configured DISPLAY; ownership is local.
     let raw = unsafe { XOpenDisplay(std::ptr::null()) };
@@ -436,8 +460,7 @@ fn observe() -> io::Result<String> {
         }
         let id = select_unique(&devices)?;
         let node = query_node(display.0, id)?;
-        let ctm = query_matrix(display.0, id, "Coordinate Transformation Matrix", 9)?;
-        let calibration = query_matrix(display.0, id, "libinput Calibration Matrix", 9)?;
+        let (ctm, calibration) = stable_matrix_pair(|name| query_matrix(display.0, id, name, 9))?;
         Ok(format!(
             "peer_pid={} peer_uid={} peer_gid={} xinput_id={} node={} ctm={} calibration={} (unverified; read-only)\n",
             peer.pid,
@@ -797,6 +820,75 @@ mod tests {
         non_affine[8] = 2.0_f32.to_bits();
         assert!(decode_matrix(42, 42, 32, 9, 0, &non_affine, 9).is_err());
         assert!(decode_matrix(42, 42, 32, 9, 0, &words[..6], 9).is_err());
+    }
+
+    #[test]
+    fn stable_pair_reads_both_properties_twice_in_order() {
+        let ctm = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let calibration = vec![1.0, 0.0, 0.0, 0.0, 0.485830, 0.291498, 0.0, 0.0, 1.0];
+        let expected = [
+            "Coordinate Transformation Matrix",
+            "libinput Calibration Matrix",
+            "Coordinate Transformation Matrix",
+            "libinput Calibration Matrix",
+        ];
+        let mut seen = Vec::new();
+        let pair = stable_matrix_pair(|name| {
+            seen.push(name);
+            if name == expected[0] {
+                Ok(ctm.clone())
+            } else {
+                Ok(calibration.clone())
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, expected);
+        assert_eq!(pair, (ctm, calibration));
+    }
+
+    #[test]
+    fn drift_in_either_property_or_float_bits_rejects_pair() {
+        let identity = vec![1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        for (changed_read, changed_index, changed_value) in [
+            (2, 2, 0.25), // CTM translation drift.
+            (3, 4, 0.5),  // Calibration scale drift.
+            (2, 2, -0.0), // Equal floats can have different bits.
+        ] {
+            let mut calls = 0;
+            let result = stable_matrix_pair(|_| {
+                let read = calls;
+                calls += 1;
+                let mut value = identity.clone();
+                if read == changed_read {
+                    value[changed_index] = changed_value;
+                }
+                Ok(value)
+            });
+            assert!(
+                result.is_err(),
+                "accepted bitwise drift in read {changed_read}"
+            );
+            assert_eq!(calls, 4);
+        }
+    }
+
+    #[test]
+    fn any_pair_read_error_fails_closed() {
+        let identity = vec![1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        for failed_read in 0..4 {
+            let mut calls = 0;
+            let result = stable_matrix_pair(|_| {
+                let read = calls;
+                calls += 1;
+                if read == failed_read {
+                    Err(invalid("fake XIGetProperty failure"))
+                } else {
+                    Ok(identity.clone())
+                }
+            });
+            assert!(result.is_err(), "accepted error in read {failed_read}");
+            assert_eq!(calls, failed_read + 1);
+        }
     }
 
     #[test]
