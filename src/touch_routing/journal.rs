@@ -217,6 +217,45 @@ pub fn initialize(parent: &Path, name: &str) -> io::Result<()> {
 /// `Prepared` is returned only after syncing the file and then the directory.
 /// Requires Linux `/proc/self/fd` to address the pinned directory without `openat`.
 pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
+    prepare_impl(directory, payload, &mut FilePrepareIo)
+}
+
+pub(super) trait PrepareIo {
+    fn created(&mut self, _record: &File) -> io::Result<()> {
+        Ok(())
+    }
+    fn write_all(&mut self, record: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn sync_file(&mut self, record: &File) -> io::Result<()>;
+    fn sync_directory(&mut self, directory: &File) -> io::Result<()>;
+}
+
+struct FilePrepareIo;
+impl PrepareIo for FilePrepareIo {
+    fn write_all(&mut self, record: &mut File, bytes: &[u8]) -> io::Result<()> {
+        record.write_all(bytes)
+    }
+    fn sync_file(&mut self, record: &File) -> io::Result<()> {
+        record.sync_all()
+    }
+    fn sync_directory(&mut self, directory: &File) -> io::Result<()> {
+        directory.sync_all()
+    }
+}
+
+#[cfg(test)]
+pub(super) fn prepare_using_io(
+    directory: &Path,
+    payload: &[u8],
+    operations: &mut impl PrepareIo,
+) -> io::Result<JournalState> {
+    prepare_impl(directory, payload, operations)
+}
+
+fn prepare_impl(
+    directory: &Path,
+    payload: &[u8],
+    operations: &mut impl PrepareIo,
+) -> io::Result<JournalState> {
     if payload.is_empty() || payload.len() > MAX_PAYLOAD {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -246,6 +285,7 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
         .mode(0o600)
         .custom_flags(O_NOFOLLOW)
         .open(pinned.join("record"))?;
+    operations.created(&record)?;
     if record.metadata()?.uid() != metadata.uid() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -259,12 +299,12 @@ pub fn prepare(directory: &Path, payload: &[u8]) -> io::Result<JournalState> {
             "journal record permissions differ from 0600",
         ));
     }
-    record.write_all(HEADER)?;
-    record.write_all(&(payload.len() as u64).to_le_bytes())?;
-    record.write_all(payload)?;
-    record.sync_all()?;
+    operations.write_all(&mut record, HEADER)?;
+    operations.write_all(&mut record, &(payload.len() as u64).to_le_bytes())?;
+    operations.write_all(&mut record, payload)?;
+    operations.sync_file(&record)?;
     require_only_record(&pinned, &record)?;
-    dir.sync_all()?;
+    operations.sync_directory(&dir)?;
     require_only_record(&pinned, &record)?;
     Ok(JournalState::Prepared)
 }

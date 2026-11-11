@@ -1,4 +1,7 @@
-//! Lock-held, advisory inspection of an explicit history namespace. No history writer or replay.
+//! Lock-held inert history evidence. No host writer, replay or restoration authority.
+
+mod writer;
+pub use writer::LockedHistory;
 
 use super::checkpoint::CheckpointState;
 use super::journal::{self, JournalRead};
@@ -174,6 +177,15 @@ fn inspect_locked(
     lock: &OwnerLock,
     before_final_check: impl FnOnce(),
 ) -> io::Result<HistoryInspection> {
+    inspect_expected(original_parent, lock, None, before_final_check)
+}
+
+fn inspect_expected(
+    original_parent: &Path,
+    lock: &OwnerLock,
+    expected: Option<(&[u8], &[Vec<u8>])>,
+    before_final_check: impl FnOnce(),
+) -> io::Result<HistoryInspection> {
     let parent = lock.pinned_directory();
     let parent_metadata = fs::metadata(&parent)?;
     verify_path(original_parent, &parent_metadata)?;
@@ -217,6 +229,17 @@ fn inspect_locked(
             MAX_ENTRY_BYTES,
         )?);
     }
+    if let Some((expected_payload, expected_steps)) = expected {
+        if payload != expected_payload
+            || steps.len() != expected_steps.len()
+            || steps
+                .iter()
+                .zip(expected_steps)
+                .any(|(actual, expected)| &actual.bytes != expected)
+        {
+            return Err(invalid());
+        }
+    }
     let entries: Vec<&[u8]> = steps.iter().map(|step| step.bytes.as_slice()).collect();
     let state = inspect_history(&prepared, &entries).map_err(|_| invalid())?;
     before_final_check();
@@ -253,9 +276,9 @@ mod tests {
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
                 "duo-history-store-{}-{}",
                 std::process::id(),
@@ -266,7 +289,7 @@ mod tests {
             Self(path)
         }
 
-        fn populate(&self, prepared: &PreparedRecord, entries: &[Vec<u8>]) {
+        pub(super) fn populate(&self, prepared: &PreparedRecord, entries: &[Vec<u8>]) {
             journal::initialize(&self.0, ROOT).unwrap();
             let root = self.0.join(ROOT);
             Self::write(&root.join("format"), FORMAT);
@@ -278,7 +301,7 @@ mod tests {
             fs::File::open(root).unwrap().sync_all().unwrap();
         }
 
-        fn write(path: &Path, bytes: &[u8]) {
+        pub(super) fn write(path: &Path, bytes: &[u8]) {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -297,7 +320,7 @@ mod tests {
         }
     }
 
-    fn prepared(first: TouchProperty) -> PreparedRecord {
+    pub(super) fn prepared(first: TouchProperty) -> PreparedRecord {
         let upper = TouchOutput {
             name: "eDP".into(),
             connected: true,
@@ -339,7 +362,7 @@ mod tests {
         }
     }
 
-    fn entries(prepared: &PreparedRecord, first_only: bool) -> Vec<Vec<u8>> {
+    pub(super) fn entries(prepared: &PreparedRecord, first_only: bool) -> Vec<Vec<u8>> {
         use crate::touch_routing::transition_record::{
             Acknowledgement, Transition, TransitionRecord,
         };
@@ -778,7 +801,7 @@ mod tests {
         fs::remove_dir_all(moved).unwrap();
     }
 
-    fn snapshot(root: &Path) -> Vec<(PathBuf, u32, u64, Vec<u8>)> {
+    pub(super) fn snapshot(root: &Path) -> Vec<(PathBuf, u32, u64, Vec<u8>)> {
         fn visit(root: &Path, path: &Path, result: &mut Vec<(PathBuf, u32, u64, Vec<u8>)>) {
             let metadata = fs::symlink_metadata(path).unwrap();
             let bytes = if metadata.is_file() {

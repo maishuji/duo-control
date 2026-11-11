@@ -429,9 +429,9 @@ host write authority. A separate disposable child-process test exits during
 each marker phase and confirms that a reopened owner cannot append again:
 pre-create exits expose prepared-only advisory bytes; exits after creation
 remain uncertain. This is process termination, not filesystem power-loss
-simulation. There is no production history writer, setter or restart-based
-restoration. The advisory filesystem reader described below is separate from
-this frozen marker protocol.
+simulation. There is no host setter or restart-based restoration. The
+versioned evidence store described below is separate from this frozen marker
+protocol.
 
 A separate test-only I/O adapter now returns `ENOSPC` before writing or after
 writing a marker prefix, and `EIO` instead of file or directory `sync_all`.
@@ -482,7 +482,7 @@ transition-codec record; golden tests explicitly distinguish their bytes.
 The filesystem reader uses an explicit, separate namespace instead of
 reinterpreting or migrating existing markers.
 
-#### Versioned filesystem inspection (no history writer)
+#### Versioned filesystem inspection (evidence only)
 
 `history_store::inspect_persisted_history` now inspects this fixed layout while
 holding the same nonblocking owner lock for the entire validation:
@@ -506,8 +506,9 @@ named consecutively, and each internal sequence must match its filename.
 The history root permits exactly 2–10 entries. The existing parent-level
 `trial` entry conflicts even if it is an empty directory or dangling symlink;
 no recursive search, adoption, migration or deletion occurs. Production
-inspection never calls journal initialization or preparation; only disposable
-test fixtures currently construct this layout.
+inspection never calls journal initialization or preparation. The separate
+new-trial-only evidence writer below can construct this layout; neither path
+adopts an existing trial.
 
 Directories must be caller-owned `0700`; files must be caller-owned regular
 `0600` files with one link. The reader pins parent, root and prepared directories,
@@ -540,6 +541,52 @@ history bytes/names/modes/inodes after process inspection. Foreign-owner UID
 refusal is checked in code but has not been exercised with privileged fixtures;
 no privileged operation or physical touchscreen write is part of these tests.
 
+#### New-trial-only evidence writer (no host action or recovery service)
+
+`history_store::LockedHistory::create` accepts an **absolute**, durably
+established private parent with trusted ancestors and a validated prepared
+record. It holds the owner lock throughout the live object's lifetime and
+creates only a previously absent namespace. Any existing legacy or versioned
+entry, including incomplete data or a dangling link, refuses creation. There
+is no reopen, migration, overwrite, deletion or resume operation.
+
+`append_evidence` assigns the next sequence number and validates the entire
+candidate history before exclusively creating its step file. It writes the
+entry, syncs its file, syncs the history directory, then requires an exact
+lock-held reader match before returning success. Existing prepared/step bytes
+are compared byte-for-byte, including numeric-equality cases such as signed
+zero. Immutable inode/ownership/mode/timestamp fingerprints are checked before
+and after each append; only the root metadata changes expected from the writer's
+own step creation can advance. Old file fingerprints are never refreshed to
+accept drift. Parent and root bindings are checked against retained descriptors.
+
+Any invalid request, PID mismatch, I/O error or verification refusal **poisons
+the live object before it can be retried**. The lock remains held until drop.
+The object is not cloneable and is bound to the process that created it;
+continuing or transferring it across fork is unsupported. All states and
+acknowledgements remain caller-supplied evidence, not authenticated setter
+completion or permission to write a device. No host callback or device setter
+is exposed, and the CLI/GUI does not invoke this store.
+
+A complete step can remain structurally readable after a failed write or sync.
+For example, inspection may report `Advisory(FirstConfirmed)` after an injected
+acknowledgement-sync error even though no successful append returned. This does
+**not** establish durability, live eligibility or permission to continue. Failed
+creation before root creation may leave only `owner.lock`, indistinguishable
+from a reader visit; `Absent` is not durable proof that creation was never
+attempted. No external operation is permitted to follow failed creation.
+
+Tests cover both branches for both first properties, invalid/terminal/PID
+refusals, pre/post-append drift and same-byte replacement, format/step errors,
+and prepared-envelope failures inside the constructor. Test-only adapters
+simulate `ENOSPC`/`EIO` before or after partial/complete writes and instead of
+sync calls; real production operations and the prepared envelope's three-write
+ordering are unchanged. Subprocess cuts cover creation plus format, prepared
+and step write/sync boundaries. Restart permits inspection only, never adoption.
+A separate subprocess with `umask 0777` still produces `0700` directories and
+`0600` files. These are operation-error and process-exit tests, not kernel fault
+injection, power-loss tests, independent recovery or physical-device acceptance.
+
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an
 exact full two-property readback, durably recorded **before** the next intent.
@@ -550,8 +597,9 @@ history is advisory, never permission to append an acknowledgement or to
 restore. Test process exit at every boundary, partial entries, gaps, linked or
 extra files, and lock contention in disposable fixtures before considering a
 live owner. The prepared record now retains the model's device/output
-snapshots, but independently checked server/session/device lifetime and transition history
-are still absent. It cannot be used as a safe recovered `TouchCheckpoint`.
+snapshots and bounded transition evidence, but independently checked
+server/session/device lifetime and recovery ownership are still absent. It
+cannot be used as a safe recovered `TouchCheckpoint`.
 An independently reachable owner and an upper-screen rescue route remain
 separate gates, as do server-side ambiguous timeouts and non-atomic readbacks.
 
@@ -560,8 +608,8 @@ synthetic libinput session, are:
 
 1. Persist a narrowly scoped checkpoint before any write, serialize a single
    writer and reject a GUI closure that loses the recovery path. The current
-   model covers only the inert first-only suggestion, not persistence or a
-   writer.
+   evidence store persists inert transitions under one lock, but does not
+   serialize a device writer, supervise recovery or handle GUI closure.
 2. Treat a second setter that might have applied before a client or **server**
    timeout as `uncertain`, even if readback equals the proposed values. Do not
    treat matching bytes as proof of ownership or perform a blind return.
