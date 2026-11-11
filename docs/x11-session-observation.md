@@ -173,10 +173,116 @@ protocol is not a malicious-local-caller security boundary, and an event
 number can change. Neither the prototype nor the proposed KDE redesign is a
 reason to enable an ELAN setter.
 
+## Matching-version KScreen API audit (2026-11-11)
+
+The installed KScreen packages are Debian `4:5.27.5-2` (`kscreen`,
+`libkf5screen8`, and its backend binaries/data). A bounded introspection of the
+already-owned **unique** session-bus name exposed `/backend` interface
+`org.kde.kscreen.Backend`: `getConfig`, `setConfig`, `getEdid` and
+`configChanged`. Only introspection was invoked; no setter, backend request,
+quit method or service restart was called. Using the unique owner avoided
+auto-activating a missing well-known service.
+
+The matching Debian source was downloaded into an ignored disposable directory
+with `apt source libkscreen=4:5.27.5-2`; no package was installed or built. Its
+hashes matched the APT source metadata:
+
+| Archive | SHA-256 |
+|---|---|
+| `libkscreen_5.27.5-2.dsc` | `384e7f99e1d19c9fdc1c5e1fc3462aed7ebd3d7d610613eb102ea26ede54b468` |
+| `libkscreen_5.27.5.orig.tar.xz` | `29aff3f28d8706e864b914dea4ab59e5518ed0381bb1c6625f454f08196deb65` |
+| `libkscreen_5.27.5-2.debian.tar.xz` | `b9cd2d20a21b234b43855a4e32d7078d33863fae576f306603e9f5fcb26fa1ad` |
+
+In the [matching-version source](https://sources.debian.org/src/libkscreen/4%3A5.27.5-2/):
+
+- `interfaces/org.kde.KScreen.Backend.xml` matches the observed interface.
+- `src/backendlauncher/backenddbuswrapper.cpp::getConfig` serializes
+  `mBackend->config()`; `src/configserializer.cpp` returns configuration,
+  output and screen fields, not an X connection descriptor, peer, server
+  lifetime or session association.
+- `backends/xrandr/xrandr.cpp::config` returns the internal configuration model.
+  It uses the separate connection in `backends/xcbwrapper.cpp`, opened by
+  `xcb_connect(nullptr, nullptr)`, deliberately distinct from Qt's connection.
+
+**Conclusion for this examined interface/version:** the current D-Bus/JSON path
+cannot supply the required actual-connection binding to an application-only
+collector. Merely reading another socket from the backend or opening another
+connection does not repair this. This is not a claim about all future KScreen
+interfaces, proof that a particular installed binary matches the source, or
+authorization to instrument/restart KDE.
+
+## Same-owned-connection raw RandR prototype (2026-11-11)
+
+The existing supervised probe has a second explicit mode:
+
+```sh
+timeout 8s target/debug/xinput-connection-probe READ_ONLY_LOCAL_X11_RANDR
+```
+
+Build the opt-in binary with the `xinput-connection-probe` Cargo feature. This
+mode additionally links the existing native XrandR library; it does not install
+anything. `src/probes/xrandr_geometry.rs` receives the **same owned `Display*`**
+used for peer credentials, XI2 device selection and both matrices. It opens no
+additional display and issues no setters or input-event subscription.
+
+The worker reads the root size, resources and generation timestamps, up to 32
+output records with names bounded to 128 UTF-8 bytes, active CRTC geometry and
+current/pending raw signed 16.16 transforms. It rereads resource timestamps and
+requires two validated equal geometry captures. The parent requires canonical,
+strict-schema JSON and refuses a missing geometry field instead of silently
+accepting old-mode evidence. Geometry mode has a 64 KiB output cap; the original
+mode retains its 512-byte cap. Both retain the five-second kill/reap deadline
+and worker-only 512 MiB address-space cap. Compiled local C-header size/offset
+measurements match the Rust LP64 FFI layouts; 22 isolated probe tests passed.
+
+**This is not a complete geometry/admission backend.** Panning and transform
+filter metadata are omitted and explicitly labelled in the schema. Raw values
+are not an interpretation of KDE logical scale. The input matrix pair is read
+before the geometry pair; neither pair nor their combination is atomic, and
+ABA can evade repeated reads. `HostObservationSource` is unchanged.
+
+A bounded host run succeeded on 2026-11-11. The connection peer was root PID
+1011; the ephemeral ELAN candidate was XInput ID 15, `/dev/input/event6`. The
+raw framebuffer was `3840 × 3500`, with two connected active outputs:
+
+| Output | Position | Raw CRTC size | Raw transforms |
+|---|---|---|---|
+| `eDP` | `(0, 0)` | `3840 × 2400` | Current/pending identity |
+| `DisplayPort-0` | `(0, 2400)` | `3840 × 1100` | Current/pending identity |
+
+Ten additional outputs were disconnected. A separate read-only
+`kscreen-doctor --json` query reported matching positions/sizes, scale `1` and
+rotation `1` for those two outputs. This numerical agreement does **not** bind
+KScreen's actual connection, establish general logical-geometry equivalence or
+verify physical touch. The probe retained its `unverified; read-only` label.
+
+## Remaining admission block and action boundary
+
+The current active local logind session was X11 session `3`, `seat0`,
+`Display=:0`, leader PID 6530. `GetSessionByPID(1011)` returned
+`NoSessionForPID`. These are ephemeral observations. That failure alone is
+**not** a universal refusal rule: display-manager servers and KDE user services
+may legitimately live outside a logind session scope.
+
+What remains missing is a trusted, lifecycle-aware association between the
+particular authenticated server and the intended active session, followed by
+an independently reachable recovery owner. A matching display/seat label,
+prospective VT/argv match, or second connection to the same PID is corroboration,
+not that association. A retained server across logout/login or a session switch
+can preserve those endpoint facts. No VT-based fallback admission was added.
+
+The next critical-path decision is a reviewed owner/launch contract providing
+that association and its revocation behavior, not another evidence envelope.
+A trusted integration/broker could provide it, but no such contract or endpoint
+has been demonstrated here. Adding privilege alone would not prove it. Keep
+routing actions unavailable; do not install services, change KDE/authentication
+or write the ELAN merely to make a PID query succeed. The raw-geometry prototype
+can be extended read-only, but cannot by itself close this action-admission gate.
+
 ## Safe next checks
 
 1. On the normal desktop launch path, record the GUI PID, cgroup and relevant session labels without exposing Xauthority contents; check `GetSessionByPID` but treat failure as a documented outcome, not a reason to trust the labels instead.
-2. The Xlib transport-peer experiment above binds one authenticated connection to a local Xorg PID, but no application collector exists. Bind *the installed GUI's*, XInput's and KScreen's actual connections to the same server and seat using independently checked evidence; reject an ambiguous server, remote session or changed connection. This full alternative contract is **not implemented or verified**.
+2. The standalone worker now reads raw geometry and input properties on one authenticated connection, but is not the production collector. Define complete effective-geometry handling and a trusted session/owner contract before replacing the observation path. The examined KScreen interface cannot provide its actual connection binding; do not relabel numerical agreement as proof. Installed-GUI binding, remote/ambiguous-session refusal and an independent recovery endpoint remain **unverified**.
 3. Repeat across logout/login and a second local session when available; changing only `DISPLAY` or `XDG_SESSION_ID` must never make a mismatched session appear verified.
 4. Keep checks read-only. Do not move app or KDE services into different systemd scopes, alter authentication, or change input/display settings merely to make a PID query pass.
 

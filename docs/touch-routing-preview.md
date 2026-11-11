@@ -76,7 +76,14 @@ labels. The host adapter has no setter, session authentication or write
 authorization. Even two matching snapshots do not eliminate races. The
 [logind/X11 session investigation](x11-session-observation.md) documents PID
 membership checks that failed for the tool and existing KDE user services; it
-does not establish the installed GUI's exact launch-path behavior.
+does not establish the installed GUI's exact launch-path behavior. Its
+[matching-version KScreen audit](x11-session-observation.md#matching-version-kscreen-api-audit-2026-11-11)
+now confirms that the examined 5.27.5 backend API supplies no connection-bound
+server/session evidence. A separate opt-in `READ_ONLY_LOCAL_X11_RANDR` worker
+mode reads raw geometry and both XI2 matrices through its own measured Display;
+a bounded host read passed. This does not replace the production adapter or
+prove KDE logical geometry, panning/filter handling, session authority or
+independent recovery. See the linked investigation for the remaining action gate.
 
 A caller-supplied device name, VID:PID, physical flag and output names are only
 **snapshot evidence**. They do not authenticate the live server, the physical

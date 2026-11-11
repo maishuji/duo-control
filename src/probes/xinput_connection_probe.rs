@@ -1,5 +1,6 @@
 //! Opt-in, read-only XInput connection experiment. Run explicitly as
 //! `xinput-connection-probe READ_ONLY_LOCAL_X11`; never use as write authority.
+//! Explicit READ_ONLY_LOCAL_X11_RANDR also captures raw geometry on that connection.
 //! The normal entry point kills and reaps its worker if Xlib or the server stalls.
 //! The internal worker requires a parent-created Unix socket on stdin. A caller
 //! that deliberately fabricates that internal protocol could bypass the deadline;
@@ -9,6 +10,8 @@
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("the XInput connection probe requires Linux RLIMIT_AS and SO_PEERCRED");
+
+mod xrandr_geometry;
 
 use std::ffi::{CStr, CString};
 use std::io::{self, Read};
@@ -23,6 +26,7 @@ use std::time::{Duration, Instant};
 const TARGET: &str = "ELAN9009:00 04F3:2A5A";
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_EVIDENCE: usize = 512;
+const MAX_GEOMETRY_EVIDENCE: usize = 64 * 1024;
 const WORKER_AS_LIMIT: c_ulong = 512 * 1024 * 1024;
 // Linux RLIMIT_AS limits total virtual address space, including Xlib allocations.
 const RLIMIT_AS: c_int = 9;
@@ -419,7 +423,7 @@ where
     Ok((ctm, calibration))
 }
 
-fn observe() -> io::Result<String> {
+fn observe(with_geometry: bool) -> io::Result<String> {
     // SAFETY: NULL asks Xlib to authenticate the configured DISPLAY; ownership is local.
     let raw = unsafe { XOpenDisplay(std::ptr::null()) };
     if raw.is_null() {
@@ -461,15 +465,25 @@ fn observe() -> io::Result<String> {
         let id = select_unique(&devices)?;
         let node = query_node(display.0, id)?;
         let (ctm, calibration) = stable_matrix_pair(|name| query_matrix(display.0, id, name, 9))?;
+        let geometry = if with_geometry {
+            let value = xrandr_geometry::stable_pair(|| {
+                // SAFETY: this is the same live Display used for the peer and XI2 reads.
+                unsafe { xrandr_geometry::query(display.0) }
+            })?;
+            format!(" randr={}", geometry_field(&value))
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "peer_pid={} peer_uid={} peer_gid={} xinput_id={} node={} ctm={} calibration={} (unverified; read-only)\n",
+            "peer_pid={} peer_uid={} peer_gid={} xinput_id={} node={} ctm={} calibration={}{} (unverified; read-only)\n",
             peer.pid,
             peer.uid,
             peer.gid,
             id,
             node,
             matrix_field(&ctm),
-            matrix_field(&calibration)
+            matrix_field(&calibration),
+            geometry
         ))
     })();
     // SAFETY: this is the original allocation from XIQueryDevice.
@@ -479,13 +493,13 @@ fn observe() -> io::Result<String> {
     result
 }
 
-fn drain(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<bool> {
+fn drain(stream: &mut UnixStream, bytes: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     let mut buffer = [0; 512];
     loop {
         match stream.read(&mut buffer) {
             Ok(0) => return Ok(true),
             Ok(n) => {
-                if n > MAX_EVIDENCE.saturating_sub(bytes.len()) {
+                if n > limit.saturating_sub(bytes.len()) {
                     return Err(invalid("worker evidence too large"));
                 }
                 bytes.extend_from_slice(&buffer[..n]);
@@ -497,7 +511,11 @@ fn drain(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> io::Result<bool> {
     }
 }
 
-fn supervise(mut command: Command, timeout: Duration) -> io::Result<String> {
+fn supervise(command: Command, timeout: Duration) -> io::Result<String> {
+    supervise_bounded(command, timeout, MAX_EVIDENCE)
+}
+
+fn supervise_bounded(mut command: Command, timeout: Duration, limit: usize) -> io::Result<String> {
     let (mut reader, writer) = UnixStream::pair()?;
     let (supervisor, worker_stdin) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
@@ -511,7 +529,7 @@ fn supervise(mut command: Command, timeout: Duration) -> io::Result<String> {
     drop(command);
     // The worker inherits the other end; the socket's peer credentials identify this parent.
     drop(supervisor);
-    let result = collect(&mut child, &mut reader, timeout);
+    let result = collect(&mut child, &mut reader, timeout, limit);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -519,7 +537,12 @@ fn supervise(mut command: Command, timeout: Duration) -> io::Result<String> {
     result
 }
 
-fn collect(child: &mut Child, reader: &mut UnixStream, timeout: Duration) -> io::Result<String> {
+fn collect(
+    child: &mut Child,
+    reader: &mut UnixStream,
+    timeout: Duration,
+    limit: usize,
+) -> io::Result<String> {
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut exited = None;
@@ -532,7 +555,7 @@ fn collect(child: &mut Child, reader: &mut UnixStream, timeout: Duration) -> io:
             ));
         }
         if !eof {
-            eof = drain(reader, &mut bytes)?;
+            eof = drain(reader, &mut bytes, limit)?;
         }
         if exited.is_none() {
             exited = child.try_wait()?;
@@ -595,24 +618,69 @@ fn validate_evidence(evidence: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn geometry_field(value: &serde_json::Value) -> String {
+    // Compact JSON contains spaces only inside strings. Canonical re-encoding
+    // also lets the parent reject duplicate keys and ambiguous wire forms.
+    value.to_string().replace(' ', "\\u0020")
+}
+
+fn validate_for_mode(evidence: &str, with_geometry: bool) -> io::Result<()> {
+    if !with_geometry {
+        return validate_evidence(evidence);
+    }
+    if !evidence.ends_with('\n') || evidence.len() > MAX_GEOMETRY_EVIDENCE {
+        return Err(invalid("malformed raw geometry evidence"));
+    }
+    let fields: Vec<_> = evidence
+        .strip_suffix('\n')
+        .unwrap_or(evidence)
+        .split(' ')
+        .collect();
+    if fields.len() != 10 {
+        return Err(invalid("missing raw geometry evidence"));
+    }
+    let base = format!("{} {} {}\n", fields[..7].join(" "), fields[8], fields[9]);
+    validate_evidence(&base)?;
+    let raw = fields[7]
+        .strip_prefix("randr=")
+        .ok_or_else(|| invalid("missing raw geometry field"))?;
+    let geometry: serde_json::Value =
+        serde_json::from_str(raw).map_err(|_| invalid("invalid raw geometry JSON"))?;
+    xrandr_geometry::validate(&geometry)?;
+    if raw != geometry_field(&geometry) {
+        return Err(invalid("noncanonical raw geometry JSON"));
+    }
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
-    if args.len() == 3 && args[1] == "READ_ONLY_LOCAL_X11" && args[2] == "--worker" {
+    let with_geometry = args
+        .get(1)
+        .is_some_and(|arg| arg == "READ_ONLY_LOCAL_X11_RANDR");
+    let valid_mode = with_geometry || args.get(1).is_some_and(|arg| arg == "READ_ONLY_LOCAL_X11");
+    if args.len() == 3 && valid_mode && args[2] == "--worker" {
         // SAFETY: getppid reads the kernel's current parent PID and has no side effects.
         require_supervisor(0, unsafe { getppid() })?;
         limit_worker_address_space()?;
-        let evidence = observe()?;
-        validate_evidence(&evidence)?;
+        let evidence = observe(with_geometry)?;
+        validate_for_mode(&evidence, with_geometry)?;
         print!("{evidence}");
         return Ok(());
     }
-    if args.len() != 2 || args[1] != "READ_ONLY_LOCAL_X11" {
-        return Err(invalid("explicit READ_ONLY_LOCAL_X11 argument required"));
+    if args.len() != 2 || !valid_mode {
+        return Err(invalid(
+            "explicit READ_ONLY_LOCAL_X11 or READ_ONLY_LOCAL_X11_RANDR argument required",
+        ));
     }
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg("READ_ONLY_LOCAL_X11").arg("--worker");
-    let evidence = supervise(command, DEADLINE)?;
-    validate_evidence(&evidence)?;
+    command.arg(&args[1]).arg("--worker");
+    let evidence = if with_geometry {
+        supervise_bounded(command, DEADLINE, MAX_GEOMETRY_EVIDENCE)?
+    } else {
+        supervise(command, DEADLINE)?
+    };
+    validate_for_mode(&evidence, with_geometry)?;
     print!("{evidence}");
     Ok(())
 }
@@ -736,6 +804,74 @@ mod tests {
         let error = supervise(command, Duration::from_millis(50)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn geometry_mode_requires_and_validates_its_own_payload_without_downgrade() {
+        let base = "peer_pid=12 peer_uid=0 peer_gid=0 xinput_id=17 node=/dev/input/event12 ctm=1,0,0,0,1,0,0,0,1 calibration=1,0,0,0,1,0,0,0,1 (unverified; read-only)\n";
+        let geometry = serde_json::json!({"schema":"raw_randr_v1", "scope":"raw_prototype_without_panning",
+            "root":{"id":1,"width":1920,"height":1080}, "timestamp":0,"config_timestamp":0,"outputs":[]});
+        let evidence = base.replace(
+            " (unverified;",
+            &format!(" randr={} (unverified;", geometry),
+        );
+        assert!(validate_for_mode(&evidence, true).is_ok());
+        assert!(validate_for_mode(base, true).is_err());
+        assert!(validate_for_mode(&evidence, false).is_err());
+        assert!(validate_for_mode(&evidence.replace("raw_randr_v1", "unknown"), true).is_err());
+        assert!(
+            validate_for_mode(&evidence.replace("\"width\":1920", "\"width\":0"), true).is_err()
+        );
+        assert!(validate_for_mode(&(evidence.clone() + "\n"), true).is_err());
+    }
+
+    #[test]
+    fn geometry_wire_names_round_trip_and_duplicate_keys_are_refused() {
+        let base = "peer_pid=12 peer_uid=0 peer_gid=0 xinput_id=17 node=/dev/input/event12 ctm=1,0,0,0,1,0,0,0,1 calibration=1,0,0,0,1,0,0,0,1 (unverified; read-only)\n";
+        let geometry = serde_json::json!({"schema":"raw_randr_v1", "scope":"raw_prototype_without_panning",
+            "root":{"id":1,"width":1920,"height":1080}, "timestamp":0,"config_timestamp":0,
+            "outputs":[{"id":2,"name":"DP test\\path","timestamp":0,"connection":1,"crtc":null}]});
+        let field = geometry_field(&geometry);
+        assert!(!field.contains(' '));
+        assert!(field.contains("DP\\u0020test\\\\path"));
+        let evidence = base.replace(" (unverified;", &format!(" randr={field} (unverified;"));
+        assert!(validate_for_mode(&evidence, true).is_ok());
+        let duplicate = evidence.replace("\"schema\":", "\"schema\":\"raw_randr_v1\",\"schema\":");
+        assert!(validate_for_mode(&duplicate, true).is_err());
+    }
+
+    #[test]
+    fn geometry_transport_keeps_old_limit_and_enforces_its_own_boundary() {
+        let command = |width| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("printf '%{width}s' x")]);
+            command
+        };
+        assert!(supervise(command(1024), Duration::from_secs(2)).is_err());
+        assert_eq!(
+            supervise_bounded(command(1024), Duration::from_secs(2), MAX_GEOMETRY_EVIDENCE)
+                .unwrap()
+                .len(),
+            1024
+        );
+        assert_eq!(
+            supervise_bounded(
+                command(65536),
+                Duration::from_secs(2),
+                MAX_GEOMETRY_EVIDENCE
+            )
+            .unwrap()
+            .len(),
+            MAX_GEOMETRY_EVIDENCE
+        );
+        assert!(
+            supervise_bounded(
+                command(65537),
+                Duration::from_secs(2),
+                MAX_GEOMETRY_EVIDENCE
+            )
+            .is_err()
+        );
     }
 
     #[test]
