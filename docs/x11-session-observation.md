@@ -264,6 +264,16 @@ The current active local logind session was X11 session `3`, `seat0`,
 **not** a universal refusal rule: display-manager servers and KDE user services
 may legitimately live outside a logind session scope.
 
+A final bounded read-only inspection checked the already-owned system-bus
+`org.freedesktop.DisplayManager` service. Its manager exposes `Seats` and
+`Sessions`; the seat exposes switching/locking methods and a `Sessions`
+property. No switching or locking method was invoked. Both the manager's
+`Sessions` and `Seat0.Sessions` reads returned empty object-path arrays while
+logind session 3 was active. Thus this exposed runtime interface supplies no
+session object through which this collector can establish the missing bridge.
+The cause of the empty lists was not established; do not generalize this result
+to every SDDM version or invent a configuration repair.
+
 What remains missing is a trusted, lifecycle-aware association between the
 particular authenticated server and the intended active session, followed by
 an independently reachable recovery owner. A matching display/seat label,
@@ -278,6 +288,31 @@ has been demonstrated here. Adding privilege alone would not prove it. Keep
 routing actions unavailable; do not install services, change KDE/authentication
 or write the ELAN merely to make a PID query succeed. The raw-geometry prototype
 can be extended read-only, but cannot by itself close this action-admission gate.
+
+### Architecture decision before deployment
+
+The recommended direction is a **trusted session-launch/owner contract**, not
+an application-side fallback from labels. Before installing or enabling it,
+review which trusted component supplies the server/session lifetime association
+and how the association is revoked. The proposed contract must identify:
+
+1. The actual authenticated X server peer and its kernel process lifetime,
+   the intended logind session lifetime, seat and user—not just display names.
+2. A startup and supervision path independent of GUI survival. Spawning another
+   GUI child or running an ordinary user service is not proof of that path.
+3. Admission retirement before session/server/device/owner loss, with explicitly
+   uncertain handling of unacknowledged operations and no restart adoption.
+4. An upper-screen rescue route reachable independently of the GUI and failed
+   input mapping, validated first in the disposable server.
+
+This is a proposal requiring an authoritative integration, not an implemented
+broker or a claim that privilege supplies identity. Installing a service,
+changing session startup/authentication or instrumenting KDE goes beyond the
+read-only checks performed here. A separately approved operator-confirmed,
+bounded experiment would be a different, narrower contract—not an automatic
+fallback and not completion of the general application milestone. Neither
+choice grants permission for an ELAN write before its own recovery/identity
+gates and specific trial authorization are met.
 
 ## Safe next checks
 
