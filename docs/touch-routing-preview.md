@@ -429,8 +429,9 @@ host write authority. A separate disposable child-process test exits during
 each marker phase and confirms that a reopened owner cannot append again:
 pre-create exits expose prepared-only advisory bytes; exits after creation
 remain uncertain. This is process termination, not filesystem power-loss
-simulation. There is no filesystem acknowledgement entry or history reader,
-setter or restart-based restoration.
+simulation. There is no production history writer, setter or restart-based
+restoration. The advisory filesystem reader described below is separate from
+this frozen marker protocol.
 
 A separate test-only I/O adapter now returns `ENOSPC` before writing or after
 writing a marker prefix, and `EIO` instead of file or directory `sync_all`.
@@ -478,8 +479,66 @@ returning calibration before transformation regardless of which property was
 applied first. Empty supplied history reports `Prepared`. The existing fixed
 `TOUCH-J10-BEGIN-FIRST` filesystem marker remains unchanged and is **not** a
 transition-codec record; golden tests explicitly distinguish their bytes.
-Filesystem integration requires an explicit, reviewed format/mapping decision,
-not implicit reinterpretation of existing markers.
+The filesystem reader uses an explicit, separate namespace instead of
+reinterpreting or migrating existing markers.
+
+#### Versioned filesystem inspection (no history writer)
+
+`history_store::inspect_persisted_history` now inspects this fixed layout while
+holding the same nonblocking owner lock for the entire validation:
+
+```text
+parent/
+  owner.lock
+  history-v1/
+    format
+    prepared/
+      record
+    step-01
+    ...
+    step-08
+```
+
+`format` is exactly `b"TOUCH-HISTORY\0\x01"` (15 bytes). The `prepared/record`
+uses the existing single-record journal envelope containing typed prepared
+version 2. Zero through eight raw transition-codec version-1 entries must be
+named consecutively, and each internal sequence must match its filename.
+The history root permits exactly 2–10 entries. The existing parent-level
+`trial` entry conflicts even if it is an empty directory or dangling symlink;
+no recursive search, adoption, migration or deletion occurs. Production
+inspection never calls journal initialization or preparation; only disposable
+test fixtures currently construct this layout.
+
+Directories must be caller-owned `0700`; files must be caller-owned regular
+`0600` files with one link. The reader pins parent, root and prepared directories,
+rejects links, special files, unexpected names and oversize data, and rechecks
+path identities, metadata, listings and the prepared payload before returning.
+Format and step reads are bounded to 15 and 159 bytes; the reused outer journal
+reader remains bounded to its 64 KiB payload limit, while typed decoding refuses
+payloads above 4096 bytes. It does not expose those payloads or a recovered
+checkpoint to its caller.
+
+| Result | Meaning, never action authority |
+|---|---|
+| `Absent` | Namespace is absent, with no reserved legacy conflict and unchanged parent identity at the checks |
+| `Uncertain` | Existing evidence or its paths fail validation |
+| `Advisory(state)` | The observed supplied sequence is internally consistent; a pending intent yields `Advisory(Uncertain)` |
+| I/O error | Owner-lock acquisition failed; never interpreted as absence |
+
+This is not filesystem-side-effect-free: acquiring the lock may create and sync
+`owner.lock`, and reads may update access times. History bytes, names, permissions
+and inodes are not intentionally modified. Inspection is **not atomic** and does
+not prove durability, readback freshness, authenticated writer/device/session
+identity or protection against same-UID actors ignoring advisory locks. The
+caller must control the private parent and trust its ancestors. Even
+`Advisory(Returned)` grants no permission to append, resume or restore.
+
+Disposable tests cover all valid prefixes of both branches and first-property
+choices, malformed layouts and data, linked/unsafe/special files, deterministic
+path replacement and late mutation, cross-process exclusion, and unchanged
+history bytes/names/modes/inodes after process inspection. Foreign-owner UID
+refusal is checked in code but has not been exercised with privileged fixtures;
+no privileged operation or physical touchscreen write is part of these tests.
 
 An intent to start a hypothetical setter must be durably recorded **before**
 the call. Its acknowledgement requires separate successful completion and an

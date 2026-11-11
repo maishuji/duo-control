@@ -2,6 +2,7 @@
 //! No host setter or application action is exposed.
 
 pub mod checkpoint;
+pub mod history_store;
 pub mod host;
 pub mod journal;
 pub mod journal_owner;
