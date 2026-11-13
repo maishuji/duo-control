@@ -2,6 +2,90 @@
 
 **Status: investigation, not a trusted session resolver.** This note records a read-only GX650RX/X11 investigation from 2026-10-31. It does not authorize an XInput setter, identify the physical panel, or prove that the current process owns the desktop session.
 
+## Disposable recovery-owner acceptance lab (2026-11-13)
+
+The concrete lab in [`tests/test_touch_owner_lab.py`](../tests/test_touch_owner_lab.py)
+and its [runner](../tests/fixtures/touch_owner_lab.py) now demonstrates an
+**owned disposable session**, not authority over the existing desktop. A
+supervisor starts and owns Xvfb, creates private per-scenario Xauthority, and
+checks that the Unix `SO_PEERCRED` PID on its authenticated Xlib connection
+matches that live child. An owner worker serializes two-property operations;
+short-lived GUI clients use an independently reachable private Unix socket.
+The second nine-float property is synthetic, **not libinput calibration**.
+
+The outer test builds an empty bubblewrap root using read-only `/usr`, existing
+`/bin`, `/lib`, `/lib64` paths, `ldconfig`, selected loader/account files, fonts
+and X11 configuration. On this Debian system one exact GL alternatives file is
+also needed. Only the fixture and validated Xvfb executable are mounted under
+`/lab`; no repository directory or host home is exposed. Root is remounted
+read-only. `/tmp` is private; `/dev`, `/proc`, `/sys` and `/run` are replaced;
+all namespaces are unshared, the environment is cleared and inherited file
+descriptors are closed. A real host-side Unix-socket sentinel remains invisible
+and unconnected, an intentionally inheritable socket is not inherited, and the
+initial process asserts that `/home`, `/root`, host input/DRM paths and inherited
+socket descriptors are absent. A read-only bind of the entire host root was
+rejected in review because filesystem sockets remain connectable through it.
+
+The fixed protocol has bounded newline JSON, same-UID peer checks, a `0700`
+parent and `0600` socket. Before work the supervisor marks uncertainty; only a
+complete worker acknowledgement after successful setters and independent reads
+of both matrices clears it. Five real-server cases assert:
+
+- A client sends apply and exits abruptly; a new client can inspect confirmed
+  state and restore both properties, including after 2.2 seconds of idle time.
+- Duplicate apply makes no additional lab `put()` attempt.
+- Deliberate external drift refuses restore without an additional put attempt.
+- The worker exits after successful writes/readbacks but before acknowledgement;
+  the endpoint remains reachable, reports uncertainty, and refuses apply/restore
+  despite matching values. No worker restart or blind recovery is attempted.
+- Server death retires admission; explicit session revoke refuses further
+  writes. Neither path makes another lab put attempt.
+
+A shared counter increments **before every lab `put()` invocation**, including
+bootstrap, deliberate drift and unacknowledged writes. It is not an audit of
+arbitrary third-party X11 requests or proof of atomicity. Cleanup uses nested
+`finally` blocks so an earlier cleanup error does not skip later resources;
+a focused failure regression verifies this behavior. The lab has a 45-second
+internal alarm and 52-second outer limit, with PID-namespace teardown as the
+last containment boundary, not a replacement for child reaping.
+
+Run from the repository root with system `Xvfb`, `bwrap`, `xinput`, and `xauth`:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_touch_owner_lab -v
+```
+
+Without Xvfb the acceptance test explicitly skips. For local validation only,
+`DUO_TEST_XVFB` may name the **absolute** repository-local
+`.private/owner-lab-tools/xvfb-root/usr/bin/Xvfb`; other executables, arguments
+and symlink redirection are rejected. No download or installation is performed
+by the test. The locally supplied Debian `xvfb` package
+`2:21.1.7-3+deb12u13` (amd64) was verified before extraction with SHA256
+`975440b40f6d44cbc806134c624a22ef1cd9a4ba9f7ad2706faf9ae96185eac3`.
+All dynamic libraries resolved. Installed `xserver-common` is `deb12u11`, below
+the package's declared `deb12u13` minimum: successful narrow execution is not
+Debian package dependency compatibility or supported deployment evidence.
+
+After allowlist correction, the real run passed **3 tests, zero skips, in
+3.823 seconds**, asserting all five `owner-lab:<case>:OK` markers (`restore`,
+`drift`, `crash`, `death`, `revoke`). A repeat passed all three tests without
+skips in **3.796 seconds**. With the private override unset, the default run
+passed the two local regressions and explicitly skipped the acceptance test
+because system Xvfb is absent (3 tests, 1 skip, 0.012 seconds).
+The first allowlist run failed before
+display allocation because the GL alternatives target was missing; no host
+root fallback was used. Earlier broad-root runs are superseded as isolation
+evidence. No host display/device writes, uinput, root privileges, service
+installation or authentication changes were used for this lab.
+
+**Limits:** sequential two-property reads/writes are not atomic and can miss
+concurrent ABA changes. This does not test physical input streams, real libinput
+calibration, ambiguous server-side setter timeouts, actual logind revocation,
+logout/login authority, durable Rust journal integration, owner-crash recovery,
+or production GUI/rescue integration. It establishes only isolated owned-session
+bootstrap and GUI-independent endpoint behavior. **J10 stays 50% → 50%; J9
+stays 75% → 75%**, not a 90% milestone or permission to enable a host writer.
+
 ## Observed session and process evidence
 
 The environment exposed `XDG_SESSION_TYPE=x11`, `XDG_SESSION_ID=3`, and `DISPLAY=:0`. A bounded read-only `loginctl show-session 3` query reported:
@@ -276,7 +360,8 @@ to every SDDM version or invent a configuration repair.
 
 What remains missing is a trusted, lifecycle-aware association between the
 particular authenticated server and the intended active session, followed by
-an independently reachable recovery owner. A matching display/seat label,
+an independently reachable **host-session** recovery owner. The disposable
+owned-server lab above does not supply that desktop association. A matching display/seat label,
 prospective VT/argv match, or second connection to the same PID is corroboration,
 not that association. A retained server across logout/login or a session switch
 can preserve those endpoint facts. No VT-based fallback admission was added.
@@ -284,7 +369,8 @@ can preserve those endpoint facts. No VT-based fallback admission was added.
 The next critical-path decision is a reviewed owner/launch contract providing
 that association and its revocation behavior, not another evidence envelope.
 A trusted integration/broker could provide it, but no such contract or endpoint
-has been demonstrated here. Adding privilege alone would not prove it. Keep
+has been demonstrated for the host desktop here. The disposable lab demonstrates
+only its own server/owner lifetime. Adding privilege alone would not prove it. Keep
 routing actions unavailable; do not install services, change KDE/authentication
 or write the ELAN merely to make a PID query succeed. The raw-geometry prototype
 can be extended read-only, but cannot by itself close this action-admission gate.
