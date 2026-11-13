@@ -2,6 +2,108 @@
 
 **Status: investigation, not a trusted session resolver.** This note records a read-only GX650RX/X11 investigation from 2026-10-31. It does not authorize an XInput setter, identify the physical panel, or prove that the current process owns the desktop session.
 
+## Rust evidence integrated with the disposable owner (2026-11-13)
+
+The next executable integration now connects the independent owner lab to the
+existing Rust `LockedHistory` implementation. It does **not** add a production
+setter or reopen persisted histories as authority. The evidence-only Cargo
+example [`touch-owner-evidence`](../tests/fixtures/touch_owner_evidence.rs) is
+started and owned by the sandbox supervisor, independently of the GUI clients
+and worker. Only this fixed executable is additionally mounted read-only at
+`/lab/evidence`; host homes, sockets, devices and session bus remain hidden.
+
+For each individual apply/return property, the actual protocol is:
+
+1. The worker asks the supervisor to persist the fixed intent. Rust appends,
+   syncs and verifies the entry while retaining the original owner lock.
+2. Only after a complete flushed Rust reply does the supervisor release that
+   worker step. The worker also checks the actual Rust step file before its
+   attempted `xinput set-prop` call; no Python shadow journal is substituted.
+3. A successful setter subprocess is followed by independent reads of **both**
+   matrices. The worker sends explicit completion plus those actual readbacks.
+4. Rust validates and syncs the acknowledgement before the supervisor releases
+   the next step. The supervisor remains uncertain until the entire worker
+   command replies successfully, even if complete durable bytes are present.
+
+Apply writes CTM first, then the synthetic property. Return follows the existing
+Rust schema: the synthetic calibration **slot** first, then CTM. No real libinput
+calibration is involved. The prepared record uses explicitly synthetic virtual
+identity/two-output model labels and fixed matrices, not measured physical
+identity, real two-output geometry, or logind evidence. The independent owner
+of Xvfb is still the separately checked supervisor; journal labels do not prove
+that ownership. No library authority contract or persisted format was widened.
+
+Each enabled run asserts these real-server histories before deleting its private
+scratch data:
+
+| Case | Persisted steps / advisory state | Live endpoint result |
+|---|---|---|
+| Successful apply and independent-client return | 8 / `Returned` | Saved, both real virtual properties restored |
+| Worker crash after first write/readback, before acknowledgement | 1 / `Uncertain` | Uncertain; no second write or blind return |
+| Worker crash after second write/readback, before acknowledgement | 3 / `Uncertain` | Uncertain despite both proposed values matching |
+| Worker crash after both durable acknowledgements, before command reply | 4 / `BothConfirmed` | Still uncertain; bytes cannot replace the missing worker reply |
+| Evidence process killed before first intent | 0 / `Prepared` | Uncertain; zero apply setter attempts |
+| External drift, server death or explicit revoke | 4 / `BothConfirmed` | Respectively uncertain, retired or revoked; no additional put attempt |
+
+The original duplicate-apply and idle-worker checks also run. In every scenario,
+a **new process** inspects the retained evidence after the original evidence
+process is stopped. A second `new` attempt must refuse with no initial reply,
+while all history bytes remain unchanged. Inspection never re-admits the live
+endpoint or writes a property. Advisory `BothConfirmed` after drift/revocation
+is deliberately **not** a current-state claim: those terminal runtime events
+are not represented in the existing transition schema and cannot justify
+continuation or restart. Bootstrap and deliberate drift puts are fixture setup,
+not part of the eight-step transaction; the attempt counter includes them.
+
+With an already installed Rust toolchain satisfying the manifest's minimum
+Rust 1.89 and the isolated-server prerequisites below:
+
+```sh
+cargo test --locked --offline --example touch-owner-evidence
+cargo build --locked --offline --example touch-owner-evidence
+DUO_TEST_TOUCH_EVIDENCE=1 PYTHONDONTWRITEBYTECODE=1 \
+  python3 -m unittest tests.test_touch_owner_lab -v
+```
+
+Use the existing restricted `DUO_TEST_XVFB` override if system Xvfb is absent.
+`DUO_TEST_TOUCH_EVIDENCE=1` selects only
+`target/debug/examples/touch-owner-evidence`; a missing or redirected executable
+fails the opt-in check rather than silently running the Python-only lab. The
+test does not build/download/install tools or expose the repository directory.
+The helper's bounded newline protocol is private supervision plumbing, not an
+installed service or public recovery interface. Its potentially blocking reads
+are bounded by the supervisor/session and outer test deadlines.
+
+**Executed evidence:** the existing 27 history-store tests passed on Rust 1.89.
+The first new filesystem intent-gate test compiled and failed behaviorally
+because transition processing was not implemented; after implementation all
+**5 Rust example tests passed**, covering synced intent, complete return,
+missing completion, invalid/drifted frames and refusal to reopen. Default
+`cargo test --locked --offline --all-targets` and doctests passed on 1.89.
+Formatting passed with installed 1.90 tools. Strict 1.90 Clippy encountered an
+unchanged `collapsible_if` warning in `history_store.rs:232`; scoped Clippy
+passed with only that lint allowed, without changing unrelated library code.
+The initial system Cargo 1.65 could not parse edition 2024; no tool was installed
+or edition lowered. These environment limits are not a TDD red result.
+
+Real Rust-integrated lab runs passed **3 tests, zero skips, in 5.390 and 5.712
+seconds**, asserting all eight scenario markers. The original isolated mode
+still passed in **3.783 seconds**. With system Xvfb absent and no overrides,
+3 tests completed in **0.013 seconds**, including one explicit acceptance skip.
+The existing 45-second internal / 52-second lab wall limits remain unchanged.
+
+**Still blocked:** this is live new-trial evidence integration in an owned
+**disposable** environment, not durable production recovery. It does not test
+power loss/fsync failure on this filesystem, a hung server-side setter,
+supervisor loss/recovery, authenticated persisted identity, or host logind
+revocation/launch authority. No restored checkpoint is adopted, even when
+all bytes/readbacks match. Session/device authority, real libinput/contact
+acceptance and production GUI/rescue integration remain separate gates.
+**J10 remains 50% → 50%; J9 remains 75% → 75%.** The next disposable step is
+supervisor-loss/partial-return acceptance with fail-closed evidence retained;
+a host action still requires a separately reviewed trusted launch/revocation
+contract, not a shortcut through this test helper.
+
 ## Disposable recovery-owner acceptance lab (2026-11-13)
 
 The concrete lab in [`tests/test_touch_owner_lab.py`](../tests/test_touch_owner_lab.py)
@@ -81,8 +183,9 @@ installation or authentication changes were used for this lab.
 **Limits:** sequential two-property reads/writes are not atomic and can miss
 concurrent ABA changes. This does not test physical input streams, real libinput
 calibration, ambiguous server-side setter timeouts, actual logind revocation,
-logout/login authority, durable Rust journal integration, owner-crash recovery,
-or production GUI/rescue integration. It establishes only isolated owned-session
+logout/login authority, owner-crash recovery, or production GUI/rescue integration.
+The initial checkpoint did not integrate Rust evidence; the optional integration
+above now closes that narrow disposable sequencing gap only. It establishes only isolated owned-session
 bootstrap and GUI-independent endpoint behavior. **J10 stays 50% → 50%; J9
 stays 75% → 75%**, not a 90% milestone or permission to enable a host writer.
 

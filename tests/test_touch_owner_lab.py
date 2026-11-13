@@ -1,8 +1,9 @@
 """Real multi-process owned-session lab, skipped without disposable Xvfb tools.
 
 No host DISPLAY, devices, session bus, or writable host root is passed through.
-This is not host logind authority, Rust journal integration, production recovery,
-or evidence for a 90% milestone. No tools are installed by this test.
+Optional Rust evidence integration remains disposable-only, not host logind
+authority, production recovery, or evidence for a 90% milestone.
+No tools are installed by this test.
 """
 
 import os
@@ -18,6 +19,7 @@ import unittest
 FIXTURE = Path(__file__).parent / "fixtures" / "touch_owner_lab.py"
 PRIVATE_XVFB = (Path(__file__).resolve().parents[1] / ".private" /
                 "owner-lab-tools/xvfb-root/usr/bin/Xvfb")
+EVIDENCE = Path(__file__).resolve().parents[1] / "target/debug/examples/touch-owner-evidence"
 MARKERS = {"owner-lab:" + name + ":OK"
            for name in ("restore", "drift", "crash", "death", "revoke")}
 
@@ -34,7 +36,7 @@ def xvfb_executable(override):
     return str(candidate)
 
 
-def sandbox(scratch, xvfb):
+def sandbox(scratch, xvfb, evidence=None):
     # Build from an empty root. A read-only host root would still expose Unix
     # sockets under homes and other host paths: read-only is not IPC isolation.
     args = ["bwrap", "--unshare-all", "--die-with-parent"]
@@ -51,6 +53,8 @@ def sandbox(scratch, xvfb):
                  "/etc/nsswitch.conf", "/etc/localtime", "/etc/fonts", "/etc/X11"):
         if Path(name).exists():
             args += ["--ro-bind", name, name]
+    if evidence is not None:
+        args += ["--ro-bind", evidence, "/lab/evidence"]
     return args + [
         "--ro-bind", str(FIXTURE.resolve()), "/lab/touch_owner_lab.py",
         "--ro-bind", xvfb, "/lab/Xvfb",
@@ -60,6 +64,7 @@ def sandbox(scratch, xvfb):
         "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp",
         "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
         "--setenv", "DUO_TEST_XVFB", "/lab/Xvfb",
+        "--setenv", "TOUCH_OWNER_EVIDENCE", "1" if evidence else "0",
         "--setenv", "TOUCH_OWNER_SANDBOX", "1", "--chdir", "/tmp",
     ]
 
@@ -92,6 +97,13 @@ class TouchOwnerLabTests(unittest.TestCase):
             missing.append("Xvfb")
         if missing:
             self.skipTest("missing disposable lab tools: " + ", ".join(missing))
+        evidence = None
+        if os.environ.get("DUO_TEST_TOUCH_EVIDENCE") is not None:
+            self.assertEqual(os.environ["DUO_TEST_TOUCH_EVIDENCE"], "1")
+            self.assertTrue(EVIDENCE.is_file() and os.access(EVIDENCE, os.X_OK)
+                            and EVIDENCE.resolve() == EVIDENCE,
+                            "build the fixed touch-owner-evidence example first")
+            evidence = str(EVIDENCE)
         if os.geteuid() == 0:
             self.skipTest("run the disposable owner lab as an unprivileged user")
         with (tempfile.TemporaryDirectory(prefix="touch-owner-lab-") as scratch,
@@ -104,14 +116,14 @@ class TouchOwnerLabTests(unittest.TestCase):
             # First separate namespace availability from sandbox assertions:
             # an isolation regression must fail, never become a prerequisite skip.
             probe = subprocess.run(
-                sandbox(scratch, xvfb) + ["/usr/bin/python3", "-c", "pass"],
+                sandbox(scratch, xvfb, evidence) + ["/usr/bin/python3", "-c", "pass"],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=3,
                 check=False, close_fds=True,
             )
             if probe.returncode:
                 self.skipTest("bubblewrap allowlist setup unavailable (probe failed)")
             isolation = subprocess.run(
-                sandbox(scratch, xvfb) + ["/usr/bin/python3", "-c",
+                sandbox(scratch, xvfb, evidence) + ["/usr/bin/python3", "-c",
                     "import os,runpy; "
                     "runpy.run_path('/lab/touch_owner_lab.py')['verify_sandbox'](); "
                     "assert not os.path.exists(" + repr(sentinel_path) + ")"],
@@ -120,7 +132,7 @@ class TouchOwnerLabTests(unittest.TestCase):
             )
             self.assertEqual(isolation.returncode, 0, "allowlist/socket isolation failed")
             result = subprocess.run(
-                sandbox(scratch, xvfb) + ["/usr/bin/python3", "/lab/touch_owner_lab.py"],
+                sandbox(scratch, xvfb, evidence) + ["/usr/bin/python3", "/lab/touch_owner_lab.py"],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 timeout=52, check=False, close_fds=True,
             )
@@ -132,7 +144,11 @@ class TouchOwnerLabTests(unittest.TestCase):
             # X server diagnostics even when the fixture fails.
             self.assertEqual(result.returncode, 0,
                              "owned-session lab failed; raw diagnostics suppressed")
-            self.assertEqual(set(result.stdout.splitlines()), MARKERS)
+            expected = MARKERS
+            if evidence:
+                expected = MARKERS | {"owner-lab:" + name + ":OK"
+                                      for name in ("first-crash", "ack-crash", "evidence-loss")}
+            self.assertEqual(set(result.stdout.splitlines()), expected)
             self.assertFalse(bool(result.stderr), "unexpected private lab diagnostics")
             self.assertFalse(list(Path(scratch).glob("*/Xauthority*")))
             self.assertFalse(list(Path(scratch).glob("*/owner.sock")))

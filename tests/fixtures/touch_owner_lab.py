@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import select
 import signal
+import shutil
 import socket
 import struct
 import subprocess
@@ -87,8 +88,8 @@ def stop(child):
         try:
             child.wait(timeout=1)
         finally:
-            if child.stdout:
-                child.stdout.close()
+            cleanup(*(stream.close for stream in (child.stdout, child.stdin)
+                      if stream is not None))
     else:
         child.join(.2)
         if child.is_alive():
@@ -147,39 +148,91 @@ def authenticated_peer(server):
         xlib.XCloseDisplay(display)
 
 
-def worker(channel, crash):
+def evidence_reply(child):
+    deadline = time.monotonic() + 2
+    data = bytearray()
+    while b"\n" not in data:
+        remaining = deadline - time.monotonic()
+        check(remaining > 0 and select.select([child.stdout], [], [], remaining)[0])
+        chunk = os.read(child.stdout.fileno(), LIMIT + 1 - len(data))
+        check(bool(chunk))
+        data.extend(chunk)
+        check(len(data) <= LIMIT)
+    check(data.count(b"\n") == 1 and data.endswith(b"\n"))
+    return json.loads(data)
+
+
+def append_evidence(child, event):
+    data = json.dumps(event, separators=(",", ":")).encode() + b"\n"
+    check(len(data) <= LIMIT and child.poll() is None)
+    check(child.stdin.write(data) == len(data))
+    child.stdin.flush()
+    return evidence_reply(child)
+
+
+def worker(channel, crash, evidence_parent):
     writes = 0
     state = "saved"
+    sequence = 0
+
+    def boundary(op, readback=None):
+        nonlocal sequence
+        if evidence_parent is None:
+            return
+        event = {"event": op}
+        if readback is not None:
+            event.update(completed=True, readback=readback)
+        send(channel, event)
+        check(receive(channel) == {"continue": op})
+        sequence += 1
+        # This is the actual Rust persisted entry, not a Python shadow journal.
+        data = (evidence_parent / "history-v1" / ("step-%02d" % sequence)).read_bytes()
+        tags = {"begin-first": 1, "ack-first": 2, "begin-second": 3, "ack-second": 4,
+                "begin-calibration-return": 7, "ack-calibration-return": 8,
+                "begin-transformation-return": 9, "ack-transformation-return": 10}
+        check(data.startswith(b"TOUCH-STEP\0\x01" + bytes((sequence, tags[op]))))
+
     try:
         while True:
-            # An idle owner is not a stalled protocol frame. Start the bounded
-            # frame deadline only after data/EOF is ready, and poll for cleanup.
+            # Idle time is not a stalled frame. The supervisor bounds the session.
             if not select.select([channel], [], [], .1)[0]:
                 continue
             command = receive(channel)
             if command == "apply" and state == "saved":
                 state = "uncertain"
                 check(pair() == SAVED)
-                for prop, values in zip(PROPS, APPLIED):
-                    put(prop, values)
+                expected = list(SAVED)
+                for index, step in enumerate(("first", "second")):
+                    boundary("begin-" + step)
+                    put(PROPS[index], APPLIED[index])
                     writes += 1
-                check(pair() == APPLIED)
-                if crash:
-                    # Real writes/readbacks succeeded, but the owner never gets
-                    # the independent worker acknowledgement. Bytes cannot heal it.
-                    os._exit(23)
+                    expected[index] = APPLIED[index]
+                    readback = pair()
+                    check(readback == tuple(expected))
+                    if (crash == "first-crash" and index == 0
+                            or crash == "crash" and index == 1):
+                        os._exit(23)  # Actual writes/reads, no completion acknowledgement.
+                    boundary("ack-" + step, readback)
+                if crash == "ack-crash":
+                    os._exit(24)  # Durable full evidence cannot replace the worker reply.
                 state = "applied"
             elif command == "restore" and state == "applied":
                 state = "uncertain"
                 if pair() == APPLIED:
-                    for prop, values in zip(PROPS, SAVED):
-                        put(prop, values)
+                    expected = list(APPLIED)
+                    # Existing Rust history schema restores calibration first.
+                    for index, step in ((1, "calibration-return"), (0, "transformation-return")):
+                        boundary("begin-" + step)
+                        put(PROPS[index], SAVED[index])
                         writes += 1
-                    check(pair() == SAVED)
+                        expected[index] = SAVED[index]
+                        readback = pair()
+                        check(readback == tuple(expected))
+                        boundary("ack-" + step, readback)
                     state = "saved"
             send(channel, {"state": state, "writes": writes})
     except Exception:
-        # Never convert an exception or partial operation into success.
+        # Never convert a partial operation, absent release or EOF into success.
         pass
     finally:
         channel.close()
@@ -194,7 +247,8 @@ def supervisor(control, scenario, directory):
     ATTEMPTS = CTX.Value("i", 0)
     # SIGTERM from the harness must unwind owned children, not bypass finally.
     signal.signal(signal.SIGTERM, interrupted)
-    server = owner = None
+    server = owner = evidence = None
+    evidence_parent = None
     endpoint = local = remote = None
     path = str(directory / "owner.sock")
     auth = str(directory / "Xauthority")
@@ -226,9 +280,24 @@ def supervisor(control, scenario, directory):
         for prop, values in zip(PROPS, SAVED):
             put(prop, values)
         check(pair() == SAVED)
+        if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
+            stage = "new-rust-evidence"
+            evidence_parent = directory / "evidence"
+            evidence_parent.mkdir(mode=0o700)
+            for parent in (evidence_parent, directory):
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            evidence = subprocess.Popen(
+                ("/lab/evidence", "new", str(evidence_parent)),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                close_fds=True, bufsize=0)
+            check(evidence_reply(evidence) == {"state": "Prepared"})
         stage = "worker-endpoint"
         local, remote = socket.socketpair()
-        owner = CTX.Process(target=worker, args=(remote, scenario == "crash"))
+        owner = CTX.Process(target=worker, args=(remote, scenario, evidence_parent))
         owner.start()
         remote.close()
         endpoint = socket.socket(socket.AF_UNIX)
@@ -243,13 +312,36 @@ def supervisor(control, scenario, directory):
             ready, _, _ = select.select([endpoint, control.fileno()], [], [], .1)
             if control.fileno() in ready:
                 fault = control.recv()
-                if fault == "attempts":
+                if fault == "inspect-history":
+                    check(evidence_parent is not None)
+                    stop(evidence)
+                    evidence = None
+                    before = {str(p.relative_to(evidence_parent)): p.read_bytes()
+                              for p in evidence_parent.rglob("*") if p.is_file()}
+                    result = json.loads(run("/lab/evidence", "inspect", str(evidence_parent)))
+                    refused = subprocess.run(
+                        ("/lab/evidence", "new", str(evidence_parent)),
+                        stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=False)
+                    check(refused.returncode != 0 and not refused.stdout)
+                    after = {str(p.relative_to(evidence_parent)): p.read_bytes()
+                             for p in evidence_parent.rglob("*") if p.is_file()}
+                    check(before == after)
+                    result["steps"] = len(list((evidence_parent / "history-v1").glob("step-*")))
+                    control.send(result)
+                    continue
+                if fault == "kill-evidence":
+                    check(evidence is not None)
+                    evidence.kill()
+                    evidence.wait(timeout=1)
+                elif fault == "attempts":
                     with ATTEMPTS.get_lock():
                         control.send(ATTEMPTS.value)
                     continue
-                if fault == "drift":
+                elif fault == "drift":
                     put(PROPS[1], DRIFT)
                     check(pair() == (APPLIED[0], DRIFT))
+                elif fault == "inspect-first":
+                    check(pair() == (APPLIED[0], SAVED[1]))
                 elif fault == "inspect-applied":
                     check(pair() == APPLIED)
                 elif fault == "inspect-drift":
@@ -287,7 +379,19 @@ def supervisor(control, scenario, directory):
                         state = "uncertain"
                         try:
                             send(local, command)
-                            reply = receive(local)
+                            while True:
+                                reply = receive(local)
+                                if "event" not in reply:
+                                    break
+                                check(evidence is not None)
+                                op = reply.pop("event")
+                                reply["op"] = op
+                                persisted = append_evidence(evidence, reply)
+                                expected = {"ack-first": "FirstConfirmed", "ack-second": "BothConfirmed",
+                                            "ack-calibration-return": "PartialReturn",
+                                            "ack-transformation-return": "Returned"}.get(op, "Uncertain")
+                                check(persisted == {"state": expected})
+                                send(local, {"continue": op})
                             check(set(reply) == {"state", "writes"})
                             check(reply["state"] in {"saved", "applied", "uncertain"})
                             state, writes = reply["state"], reply["writes"]
@@ -315,12 +419,15 @@ def supervisor(control, scenario, directory):
             stop(owner)
         finally:
             try:
-                stop(server)
+                stop(evidence)
             finally:
-                cleanup(*(stream.close for stream in (endpoint, local, remote)
-                          if stream is not None),
-                        lambda: Path(path).unlink(missing_ok=True),
-                        lambda: Path(auth).unlink(missing_ok=True), control.close)
+                try:
+                    stop(server)
+                finally:
+                    cleanup(*(stream.close for stream in (endpoint, local, remote)
+                              if stream is not None),
+                            lambda: Path(path).unlink(missing_ok=True),
+                            lambda: Path(auth).unlink(missing_ok=True), control.close)
 
 
 def client(path, command, output, abrupt=False):
@@ -376,8 +483,13 @@ def scenario(name):
             if value == "attempts":
                 check(isinstance(result, int))
                 return result
+            if value == "inspect-history":
+                check(isinstance(result, dict))
+                return result
             check(result == "checked")
 
+        if name == "evidence-loss":
+            fault("kill-evidence")
         request(path, "apply", abrupt=True)
         # Accept order of connections is not a completion barrier: poll using
         # fresh independent clients until the disconnected apply is acknowledged.
@@ -387,14 +499,17 @@ def scenario(name):
             if status["state"] != "saved" or time.monotonic() >= end:
                 break
             time.sleep(.02)
-        check(fault("attempts") == 4)  # two bootstrap and two apply attempts
-        if name == "crash":
+        attempts = 2 if name == "evidence-loss" else 3 if name == "first-crash" else 4
+        check(fault("attempts") == attempts)  # includes the two bootstrap puts
+        if name in {"crash", "first-crash", "ack-crash", "evidence-loss"}:
             check(status["state"] == "uncertain")
-            fault("inspect-applied")
+            inspect = {"first-crash": "inspect-first", "evidence-loss": "inspect-saved"}.get(
+                name, "inspect-applied")
+            fault(inspect)
             for command in ("restore", "apply", "status"):
                 check(request(path, command)["state"] == "uncertain")
-            fault("inspect-applied")
-            check(fault("attempts") == 4)
+            fault(inspect)
+            check(fault("attempts") == attempts)
         else:
             check(status == {"state": "applied", "writes": 2})
             if name == "restore":
@@ -424,6 +539,17 @@ def scenario(name):
                     check(request(path, command) == {"state": "revoked", "writes": 2})
                 fault("inspect-applied")
                 check(fault("attempts") == 4)
+        if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
+            expected = {"restore": (8, "Returned"), "first-crash": (1, "Uncertain"),
+                        "crash": (3, "Uncertain"), "ack-crash": (4, "BothConfirmed"),
+                        "evidence-loss": (0, "Prepared")}.get(name, (4, "BothConfirmed"))
+            check(fault("inspect-history") == {
+                "steps": expected[0], "inspection": "Advisory(" + expected[1] + ")"})
+            # A new inspector saw complete or pending evidence but never revived
+            # the endpoint or issued a put; even complete bytes grant no authority.
+            if name != "restore":
+                check(request(path, "restore")["state"] in {"uncertain", "retired", "revoked"})
+            check(fault("attempts") == (6 if name == "restore" else 5 if name == "drift" else attempts))
         request(path, "shutdown")
         process.join(2)
         check(process.exitcode == 0)
@@ -432,7 +558,9 @@ def scenario(name):
         try:
             stop(process)
         finally:
-            cleanup(parent.close, child.close, directory.rmdir)
+            cleanup(parent.close, child.close,
+                    lambda: shutil.rmtree(directory / "evidence")
+                    if (directory / "evidence").exists() else None, directory.rmdir)
 
 
 def verify_sandbox():
@@ -457,7 +585,10 @@ def main():
     # One global monotonic wall budget in addition to outer subprocess timeout.
     signal.signal(signal.SIGALRM, interrupted)
     signal.alarm(45)
-    for name in ("restore", "drift", "crash", "death", "revoke"):
+    names = ["restore", "drift", "crash", "death", "revoke"]
+    if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
+        names += ["first-crash", "ack-crash", "evidence-loss"]
+    for name in names:
         scenario(name)
     signal.alarm(0)
 

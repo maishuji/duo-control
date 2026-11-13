@@ -22,6 +22,10 @@ serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
 libadwaita = { version = "=0.5.3", optional = true }
 
+[[example]]
+name = "touch-owner-evidence"
+path = "tests/fixtures/touch_owner_evidence.rs"
+
 [[bin]]
 name = "xinput-connection-probe"
 path = "src/probes/xinput_connection_probe.rs"
