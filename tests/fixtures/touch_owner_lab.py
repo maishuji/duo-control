@@ -1,8 +1,9 @@
 """Disposable owned-Xvfb acceptance lab; no host/session recovery authority.
 
 Only the outer sandbox test may launch this runner. The second float property is
-synthetic, NOT libinput calibration. No journal, service, or durable recovery is
-implemented. Two-property reads/writes are deliberately not claimed atomic.
+synthetic, NOT libinput calibration. Optional Rust journal integration is
+new-trial-only; no service or durable recovery is implemented. Two-property
+reads/writes are deliberately not claimed atomic.
 """
 
 import ctypes
@@ -31,6 +32,11 @@ DRIFT = (.5, 0., 0., 0., 1., 0., 0., 0., 1.)
 COMMANDS = {"status", "apply", "restore", "revoke", "shutdown"}
 LIMIT = 1024
 ATTEMPTS = None
+WORKER_TIMEOUT = 41
+WORKER_PROTOCOL_FAILURE = 42
+RETURN_CUTS = ("return-pre-ack", "return-post-ack", "return-final-pre-ack", "return-command-loss")
+SUPERVISOR_CUTS = ("supervisor-after-apply", "supervisor-first-write", "supervisor-return-write",
+                   "supervisor-held-peer")
 
 
 def check(condition):
@@ -108,22 +114,29 @@ def send(stream, value):
     stream.sendall(data)
 
 
+class CleanPeerEOF(EOFError):
+    """Observed peer EOF at a frame boundary, never a timeout or truncated frame."""
+
+
 def receive(stream):
     deadline = time.monotonic() + 2
     data = bytearray()
     while b"\n" not in data:
         remaining = deadline - time.monotonic()
-        check(remaining > 0)
+        if remaining <= 0:
+            raise TimeoutError("frame deadline")
         stream.settimeout(remaining)
         chunk = stream.recv(min(128, LIMIT + 1 - len(data)))
-        check(bool(chunk))
+        if not chunk:
+            check(not data)  # EOF after partial bytes is a protocol failure.
+            raise CleanPeerEOF()
         data.extend(chunk)
         check(len(data) <= LIMIT)
     check(data.count(b"\n") == 1 and data.endswith(b"\n"))
     return json.loads(data)
 
 
-def authenticated_peer(server):
+def authenticated_peer(server_pid):
     library = ctypes.util.find_library("X11")
     check(library is not None)
     xlib = ctypes.CDLL(library)
@@ -141,7 +154,8 @@ def authenticated_peer(server):
             check(stream.family == socket.AF_UNIX)
             pid, uid, _ = struct.unpack("3i", stream.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            check(server.poll() is None and pid == server.pid and uid == os.getuid())
+            check(pid == server_pid and uid == os.getuid())
+            os.kill(server_pid, 0)  # The harness retains this child lifetime unreaped.
         finally:
             stream.detach()
     finally:
@@ -170,7 +184,35 @@ def append_evidence(child, event):
     return evidence_reply(child)
 
 
-def worker(channel, crash, evidence_parent):
+def inspect_history_without_adoption(parent):
+    """Fresh Rust processes inspect/refuse new ownership; no XInput call here."""
+    before = {str(p.relative_to(parent)): p.read_bytes()
+              for p in parent.rglob("*") if p.is_file()}
+    result = json.loads(run("/lab/evidence", "inspect", str(parent)))
+    refused = subprocess.run(
+        ("/lab/evidence", "new", str(parent)),
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=False)
+    check(refused.returncode != 0 and not refused.stdout)
+    after = {str(p.relative_to(parent)): p.read_bytes()
+             for p in parent.rglob("*") if p.is_file()}
+    check(before == after)
+    result["steps"] = len(list((parent / "history-v1").glob("step-*")))
+    return result
+
+
+def supervisor_cut(channel, label):
+    send(channel, {"cut": label})
+    receive(channel)  # Only CleanPeerEOF may retire this barrier successfully.
+    raise RuntimeError("unexpected cut continuation")
+
+
+def worker(channel, crash, evidence_parent, inherited=()):
+    # Fork must not retain the supervisor's end of our channel or the Rust
+    # writer's stdin. Otherwise owner death never delivers EOF to either child.
+    # Negative regression deliberately retains only our channel's peer. It must
+    # time out with a nonzero exit, never be accepted as a clean-EOF retirement.
+    retained_peer = inherited[0] if crash == "supervisor-held-peer" else None
+    cleanup(*(resource.close for resource in inherited if resource is not retained_peer))
     writes = 0
     state = "saved"
     sequence = 0
@@ -192,12 +234,14 @@ def worker(channel, crash, evidence_parent):
                 "begin-transformation-return": 9, "ack-transformation-return": 10}
         check(data.startswith(b"TOUCH-STEP\0\x01" + bytes((sequence, tags[op]))))
 
+
     try:
         while True:
             # Idle time is not a stalled frame. The supervisor bounds the session.
             if not select.select([channel], [], [], .1)[0]:
                 continue
             command = receive(channel)
+            check(isinstance(command, str) and command in {"apply", "restore"})
             if command == "apply" and state == "saved":
                 state = "uncertain"
                 check(pair() == SAVED)
@@ -209,6 +253,8 @@ def worker(channel, crash, evidence_parent):
                     expected[index] = APPLIED[index]
                     readback = pair()
                     check(readback == tuple(expected))
+                    if crash in {"supervisor-first-write", "supervisor-held-peer"} and index == 0:
+                        supervisor_cut(channel, "first-write")
                     if (crash == "first-crash" and index == 0
                             or crash == "crash" and index == 1):
                         os._exit(23)  # Actual writes/reads, no completion acknowledgement.
@@ -228,23 +274,39 @@ def worker(channel, crash, evidence_parent):
                         expected[index] = SAVED[index]
                         readback = pair()
                         check(readback == tuple(expected))
+                        if crash == "supervisor-return-write" and index == 1:
+                            supervisor_cut(channel, "return-write")
+                        if (crash == "return-pre-ack" and index == 1
+                                or crash == "return-final-pre-ack" and index == 0):
+                            os._exit(25)
                         boundary("ack-" + step, readback)
+                        if crash == "return-post-ack" and index == 1:
+                            os._exit(26)
+                    if crash == "return-command-loss":
+                        os._exit(27)
                     state = "saved"
             send(channel, {"state": state, "writes": writes})
+    except CleanPeerEOF:
+        return  # Explicitly observed EOF, not evidence that any operation completed.
+    except TimeoutError:
+        raise SystemExit(WORKER_TIMEOUT) from None
     except Exception:
-        # Never convert a partial operation, absent release or EOF into success.
-        pass
+        # Invalid frames, unexpected cut data and all other errors must fail the
+        # exit-status acceptance check instead of masquerading as an EOF exit.
+        raise SystemExit(WORKER_PROTOCOL_FAILURE) from None
     finally:
-        channel.close()
+        cleanup(channel.close, *([retained_peer.close] if retained_peer is not None else []))
 
 
 def interrupted(*_):
     raise RuntimeError("private lab interrupted")
 
 
-def supervisor(control, scenario, directory):
+def supervisor(control, scenario, directory, attempts=None, inherited_control=None):
     global ATTEMPTS
-    ATTEMPTS = CTX.Value("i", 0)
+    ATTEMPTS = attempts if attempts is not None else CTX.Value("i", 0)
+    if inherited_control is not None:
+        inherited_control.close()
     # SIGTERM from the harness must unwind owned children, not bypass finally.
     signal.signal(signal.SIGTERM, interrupted)
     server = owner = evidence = None
@@ -272,7 +334,9 @@ def supervisor(control, scenario, directory):
         del cookie
         os.environ.update(DISPLAY=display, XAUTHORITY=auth)
         stage = "authenticated-peer"
-        authenticated_peer(server)
+        check(server.poll() is None)
+        authenticated_peer(server.pid)
+        check(server.poll() is None)
         stage = "virtual-properties"
         inventory = run("xinput", "--list", "--short")
         check("Virtual core pointer" in inventory)
@@ -297,14 +361,21 @@ def supervisor(control, scenario, directory):
             check(evidence_reply(evidence) == {"state": "Prepared"})
         stage = "worker-endpoint"
         local, remote = socket.socketpair()
-        owner = CTX.Process(target=worker, args=(remote, scenario, evidence_parent))
+        inherited = [local, control, server.stdout]
+        if evidence is not None:
+            inherited += [evidence.stdin, evidence.stdout]
+        owner = CTX.Process(target=worker, args=(remote, scenario, evidence_parent, inherited))
         owner.start()
         remote.close()
         endpoint = socket.socket(socket.AF_UNIX)
         endpoint.bind(path)
         os.chmod(path, 0o600)
         endpoint.listen(4)
-        control.send("ready")
+        if scenario.startswith("supervisor-"):
+            control.send({"server": server.pid, "worker": owner.pid,
+                          "evidence": evidence.pid, "display": display})
+        else:
+            control.send("ready")
         stage = "requests"
         state, writes = "saved", 0
         deadline = time.monotonic() + 12
@@ -316,18 +387,7 @@ def supervisor(control, scenario, directory):
                     check(evidence_parent is not None)
                     stop(evidence)
                     evidence = None
-                    before = {str(p.relative_to(evidence_parent)): p.read_bytes()
-                              for p in evidence_parent.rglob("*") if p.is_file()}
-                    result = json.loads(run("/lab/evidence", "inspect", str(evidence_parent)))
-                    refused = subprocess.run(
-                        ("/lab/evidence", "new", str(evidence_parent)),
-                        stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=False)
-                    check(refused.returncode != 0 and not refused.stdout)
-                    after = {str(p.relative_to(evidence_parent)): p.read_bytes()
-                             for p in evidence_parent.rglob("*") if p.is_file()}
-                    check(before == after)
-                    result["steps"] = len(list((evidence_parent / "history-v1").glob("step-*")))
-                    control.send(result)
+                    control.send(inspect_history_without_adoption(evidence_parent))
                     continue
                 if fault == "kill-evidence":
                     check(evidence is not None)
@@ -340,6 +400,8 @@ def supervisor(control, scenario, directory):
                 elif fault == "drift":
                     put(PROPS[1], DRIFT)
                     check(pair() == (APPLIED[0], DRIFT))
+                elif fault == "inspect-mixed-return":
+                    check(pair() == (APPLIED[0], SAVED[1]))
                 elif fault == "inspect-first":
                     check(pair() == (APPLIED[0], SAVED[1]))
                 elif fault == "inspect-applied":
@@ -381,6 +443,11 @@ def supervisor(control, scenario, directory):
                             send(local, command)
                             while True:
                                 reply = receive(local)
+                                if "cut" in reply:
+                                    check(scenario.startswith("supervisor-"))
+                                    control.send(reply)
+                                    receive(local)  # Private harness must SIGKILL before timeout.
+                                    raise RuntimeError("cut did not kill supervisor")
                                 if "event" not in reply:
                                     break
                                 check(evidence is not None)
@@ -524,6 +591,16 @@ def scenario(name):
                 check(request(path, "restore") == {"state": "saved", "writes": 4})
                 fault("inspect-saved")
                 check(fault("attempts") == 6)
+            elif name in RETURN_CUTS:
+                check(request(path, "restore")["state"] == "uncertain")
+                mixed = name in {"return-pre-ack", "return-post-ack"}
+                inspect = "inspect-mixed-return" if mixed else "inspect-saved"
+                fault(inspect)
+                attempts = 5 if mixed else 6
+                for command in ("restore", "apply", "status"):
+                    check(request(path, command)["state"] == "uncertain")
+                fault(inspect)
+                check(fault("attempts") == attempts)
             elif name == "drift":
                 fault("drift")
                 check(request(path, "restore") == {"state": "uncertain", "writes": 2})
@@ -542,7 +619,10 @@ def scenario(name):
         if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
             expected = {"restore": (8, "Returned"), "first-crash": (1, "Uncertain"),
                         "crash": (3, "Uncertain"), "ack-crash": (4, "BothConfirmed"),
-                        "evidence-loss": (0, "Prepared")}.get(name, (4, "BothConfirmed"))
+                        "evidence-loss": (0, "Prepared"), "return-pre-ack": (5, "Uncertain"),
+                        "return-post-ack": (6, "PartialReturn"),
+                        "return-final-pre-ack": (7, "Uncertain"),
+                        "return-command-loss": (8, "Returned")}.get(name, (4, "BothConfirmed"))
             check(fault("inspect-history") == {
                 "steps": expected[0], "inspection": "Advisory(" + expected[1] + ")"})
             # A new inspector saw complete or pending evidence but never revived
@@ -561,6 +641,146 @@ def scenario(name):
             cleanup(parent.close, child.close,
                     lambda: shutil.rmtree(directory / "evidence")
                     if (directory / "evidence").exists() else None, directory.rmdir)
+
+
+def enable_subreaper():
+    """Adopt crash-orphaned lab children inside this disposable PID namespace."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    libc.prctl.restype = ctypes.c_int
+    check(libc.prctl(36, 1, 0, 0, 0) == 0)  # PR_SET_CHILD_SUBREAPER, no privilege needed.
+
+
+def reap_adopted(pid, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        child, status = os.waitpid(pid, os.WNOHANG)
+        if child == pid:
+            return os.waitstatus_to_exitcode(status)
+        time.sleep(.01)
+    raise RuntimeError("adopted child failed to exit on supervisor loss")
+
+
+def stop_adopted(pid):
+    try:
+        exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return  # Already reaped, or not our child: never signal a reused PID.
+    if exited is None:
+        os.kill(pid, signal.SIGKILL)
+    reap_adopted(pid)
+
+
+def loss_observer(display, auth, server_pid, path, output):
+    """Fresh read-only X11 connection; never a replacement recovery owner."""
+    try:
+        os.environ.update(DISPLAY=display, XAUTHORITY=str(auth))
+        authenticated_peer(server_pid)
+        properties = pair()
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.settimeout(1)
+            try:
+                stream.connect(path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                output.send(properties)
+            else:
+                raise RuntimeError("lost supervisor endpoint still accepts connections")
+    finally:
+        output.close()
+
+
+def read_after_loss(info, directory):
+    parent, child = CTX.Pipe(duplex=False)
+    observer = CTX.Process(target=loss_observer, args=(
+        info["display"], directory / "Xauthority", info["server"],
+        str(directory / "owner.sock"), child))
+    try:
+        # Child lifetime is pinned by the subreaper until every observation ends.
+        check(os.waitid(os.P_PID, info["server"],
+                        os.WEXITED | os.WNOHANG | os.WNOWAIT) is None)
+        observer.start()
+        child.close()
+        check(parent.poll(3))
+        result = parent.recv()
+        observer.join(1)
+        check(observer.exitcode == 0)
+        check(os.waitid(os.P_PID, info["server"],
+                        os.WEXITED | os.WNOHANG | os.WNOWAIT) is None)
+        return result
+    finally:
+        try:
+            stop(observer)
+        finally:
+            cleanup(parent.close, child.close)
+
+
+def supervisor_loss_scenario(name):
+    directory = Path("/tmp") / name
+    directory.mkdir(mode=0o700)
+    attempts = CTX.Value("i", 0)
+    parent, child = CTX.Pipe()
+    process = CTX.Process(target=supervisor, args=(child, name, directory, attempts, parent))
+    info = None
+    try:
+        process.start()
+        child.close()
+        check(parent.poll(6))
+        candidate = parent.recv()
+        check(isinstance(candidate, dict)
+              and set(candidate) == {"display", "server", "worker", "evidence"})
+        check(all(type(candidate[role]) is int and candidate[role] > 1
+                  for role in ("server", "worker", "evidence")))
+        check(len({candidate[role] for role in ("server", "worker", "evidence")}) == 3)
+        info = candidate
+        for role in ("server", "worker", "evidence"):
+            # Only the supervisor's actual children are eligible for orphan cleanup.
+            status = (Path("/proc") / str(info[role]) / "status").read_text()
+            check("PPid:\t%d\n" % process.pid in status)
+        path = str(directory / "owner.sock")
+        expected = (APPLIED[0], SAVED[1])
+        steps, evidence_state, count = 1, "Uncertain", 3
+        first_write = name in {"supervisor-first-write", "supervisor-held-peer"}
+        if not first_write:
+            check(request(path, "apply") == {"state": "applied", "writes": 2})
+            if name == "supervisor-after-apply":
+                expected, steps, evidence_state, count = APPLIED, 4, "BothConfirmed", 4
+            else:
+                request(path, "restore", abrupt=True)
+                steps, count = 5, 5
+        else:
+            request(path, "apply", abrupt=True)
+        if name != "supervisor-after-apply":
+            check(parent.poll(3))
+            check(parent.recv() == {"cut": "first-write" if first_write else "return-write"})
+        process.kill()  # Actual SIGKILL: supervisor finally cannot perform recovery.
+        process.join(2)
+        check(process.exitcode == -signal.SIGKILL)
+        # Only the deliberately held-peer regression may terminate on a timeout.
+        # It must return exactly the nonzero timeout code, not an EOF success.
+        worker_exit = reap_adopted(info["worker"])
+        expected_exit = WORKER_TIMEOUT if name == "supervisor-held-peer" else 0
+        if worker_exit != expected_exit:
+            raise RuntimeError("worker retirement exit %d, expected %d" % (worker_exit, expected_exit))
+        check(reap_adopted(info["evidence"]) == 0)
+        with attempts.get_lock():
+            check(attempts.value == count)
+        check(read_after_loss(info, directory) == expected)
+        check(inspect_history_without_adoption(directory / "evidence") == {
+            "steps": steps, "inspection": "Advisory(" + evidence_state + ")"})
+        check(read_after_loss(info, directory) == expected)
+        with attempts.get_lock():
+            check(attempts.value == count)
+        print("owner-lab:" + name + ":OK", flush=True)
+    finally:
+        try:
+            stop(process)
+        finally:
+            actions = []
+            if info is not None:
+                actions = [lambda pid=info[role]: stop_adopted(pid)
+                           for role in ("worker", "evidence", "server")]
+            cleanup(*actions, parent.close, child.close,
+                    lambda: shutil.rmtree(directory))
 
 
 def verify_sandbox():
@@ -587,9 +807,13 @@ def main():
     signal.alarm(45)
     names = ["restore", "drift", "crash", "death", "revoke"]
     if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
-        names += ["first-crash", "ack-crash", "evidence-loss"]
+        enable_subreaper()
+        names += ["first-crash", "ack-crash", "evidence-loss", *RETURN_CUTS]
     for name in names:
         scenario(name)
+    if os.environ.get("TOUCH_OWNER_EVIDENCE") == "1":
+        for name in SUPERVISOR_CUTS:
+            supervisor_loss_scenario(name)
     signal.alarm(0)
 
 

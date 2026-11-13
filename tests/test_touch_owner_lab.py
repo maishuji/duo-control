@@ -22,6 +22,12 @@ PRIVATE_XVFB = (Path(__file__).resolve().parents[1] / ".private" /
 EVIDENCE = Path(__file__).resolve().parents[1] / "target/debug/examples/touch-owner-evidence"
 MARKERS = {"owner-lab:" + name + ":OK"
            for name in ("restore", "drift", "crash", "death", "revoke")}
+EVIDENCE_CASES = (
+    "first-crash", "ack-crash", "evidence-loss",
+    "return-pre-ack", "return-post-ack", "return-final-pre-ack", "return-command-loss",
+    "supervisor-after-apply", "supervisor-first-write", "supervisor-return-write",
+    "supervisor-held-peer",
+)
 
 
 def xvfb_executable(override):
@@ -70,6 +76,46 @@ def sandbox(scratch, xvfb, evidence=None):
 
 
 class TouchOwnerLabTests(unittest.TestCase):
+    def test_cut_barrier_rejects_unexpected_data(self):
+        lab = runpy.run_path(str(FIXTURE))
+        for payload in (b'"continue"\n', b'{"continue":"first-write"}\n'):
+            with self.subTest(payload=payload):
+                peer, channel = socket.socketpair()
+                with peer, channel:
+                    peer.sendall(payload)
+                    peer.shutdown(socket.SHUT_WR)
+                    with self.assertRaisesRegex(RuntimeError, "unexpected cut continuation"):
+                        lab["supervisor_cut"](channel, "first-write")
+
+    def test_idle_worker_accepts_only_clean_eof(self):
+        lab = runpy.run_path(str(FIXTURE))
+        # These fixed invalid/empty frames cannot reach an XInput operation.
+        cases = (("clean-eof", b"", True, 0),
+                 ("truncated-eof", b"{", True, 42),
+                 ("held-peer-timeout", b"{", False, 41),
+                 ("unexpected-command", b'"status"\n', False, 42),
+                 ("malformed-frame", b"invalid\n", False, 42))
+        for label, payload, close_peer, expected in cases:
+            with self.subTest(case=label):
+                peer, channel = socket.socketpair()
+                process = lab["CTX"].Process(
+                    target=lab["worker"], args=(channel, "protocol-regression", None, (peer,)))
+                try:
+                    process.start()
+                    channel.close()
+                    if payload:
+                        peer.sendall(payload)
+                    if close_peer:
+                        peer.close()
+                    process.join(3)
+                    self.assertEqual(process.exitcode, expected,
+                                     "only observed clean EOF may exit successfully")
+                finally:
+                    try:
+                        lab["stop"](process)
+                    finally:
+                        lab["cleanup"](peer.close, channel.close)
+
     def test_cleanup_does_not_short_circuit(self):
         cleanup = runpy.run_path(str(FIXTURE))["cleanup"]
         attempts = []
@@ -146,8 +192,7 @@ class TouchOwnerLabTests(unittest.TestCase):
                              "owned-session lab failed; raw diagnostics suppressed")
             expected = MARKERS
             if evidence:
-                expected = MARKERS | {"owner-lab:" + name + ":OK"
-                                      for name in ("first-crash", "ack-crash", "evidence-loss")}
+                expected = MARKERS | {"owner-lab:" + name + ":OK" for name in EVIDENCE_CASES}
             self.assertEqual(set(result.stdout.splitlines()), expected)
             self.assertFalse(bool(result.stderr), "unexpected private lab diagnostics")
             self.assertFalse(list(Path(scratch).glob("*/Xauthority*")))

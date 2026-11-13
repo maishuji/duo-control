@@ -2,6 +2,127 @@
 
 **Status: investigation, not a trusted session resolver.** This note records a read-only GX650RX/X11 investigation from 2026-10-31. It does not authorize an XInput setter, identify the physical panel, or prove that the current process owns the desktop session.
 
+## Supervisor-loss and interrupted-return refusal acceptance (2026-11-13)
+
+The [owner lab](../tests/fixtures/touch_owner_lab.py) now contains the earlier
+eight scenarios, seven actual crash-cut scenarios, and one held-peer negative
+control: **16 scenarios**. This is **refusal/readback acceptance, not recovered
+ownership or automatic restoration**. Rust code, the history format and the
+no-adoption rule are unchanged.
+
+For supervisor loss, the sandbox harness sends actual `SIGKILL` at three
+controlled points. The supervisor's `finally` cannot restore anything. The
+surviving Xvfb is retained solely so new read-only processes can authenticate,
+measure `SO_PEERCRED` against its original PID, and read both properties before
+and after fresh history inspection and a refused `new` attempt. The original
+server lifetime remains pinned as an unreaped adopted child; liveness is
+checked before and after each observation. No replacement endpoint is created.
+The old Unix socket refuses connection, which is **loss of recovery access**,
+not a successful recovery operation.
+
+The harness is a Linux child subreaper **inside the isolated PID namespace**.
+Before killing the supervisor, it verifies that the reported server, worker and
+evidence PIDs are actually that supervisor's children. After `SIGKILL`, the
+worker and evidence process must exit naturally on EOF with status 0 and be
+reaped. The held-peer negative control instead requires worker timeout status
+**41**, explicitly not an EOF success. A forced orphan kill is failure cleanup
+only, never counted as passing EOF behavior. The retained server is then explicitly killed/reaped during
+nested-finally cleanup. The shared pre-launch put counter survives supervisor
+loss and must not increase during inspection/refused replacement attempts.
+
+This test found a real fork-descriptor failure: the worker retained the
+supervisor end of its own socket and a copy of Rust's stdin pipe. The first
+new acceptance run completed all 12 worker scenarios but failed when the orphan
+worker did not exit. The worker now closes its inherited supervisor/control,
+server-pipe and Rust-pipe copies before processing requests. EOF can therefore
+retire both children instead of keeping them alive through leaked descriptors.
+This was an observed Python/process regression red and green; no Rust behavior
+was changed, and the unchanged Rust evidence fixture's five tests passed.
+
+**Independent-review correction:** the first exit-status check did not prove
+EOF: a two-second `receive()` timeout was swallowed by the worker's blanket
+exception handler, which returned status 0 inside a three-second reap window.
+Those earlier 15-scenario runs are therefore **not evidence of EOF-only
+retirement**. The receiver now raises a distinct `CleanPeerEOF` only for an
+actual zero-byte read at a frame boundary. EOF after partial bytes is invalid.
+The worker returns 0 only on that clean EOF; deadline expiry exits **41** and
+protocol/unexpected-data failures exit **42**. The cut barrier always rejects
+received continuation data, including otherwise valid JSON. Its success path
+is exclusively the observed EOF exception. These rules also apply to ordinary
+idle-worker frame reception; idle readiness polling still has no frame timeout.
+Exit 0 describes channel retirement only, never acknowledgement of an operation.
+
+A real-server regression intentionally retains the supervisor peer descriptor
+in the worker after its first real setter/readback and supervisor `SIGKILL`.
+EOF cannot occur while that descriptor remains open. The worker must exit
+**41**, and treating that as normal EOF retirement would fail the acceptance
+check. Fresh history/readback/no-extra-put assertions still run. Focused actual
+worker/socketpair regressions also reject partial-frame EOF, held-peer timeout,
+malformed JSON and an unexpected idle command; the exact cut-barrier function
+rejects two valid-but-unexpected continuation frames. The invalid/empty local
+regression frames cannot invoke an XInput operation. Before the fix these tests
+observed false status-0 exits (and an idle unexpected-command hang), while the
+real held-peer negative scenario failed its required nonzero-timeout assertion.
+
+The additional histories and **actual observed** virtual-property pairs are:
+
+| Cut | Steps / advisory state | Readback after interruption | Admission result |
+|---|---|---|---|
+| `supervisor-after-apply` | 4 / `BothConfirmed` | Both proposed values | Endpoint lost; replacement ownership refused |
+| `supervisor-first-write` | 1 / `Uncertain` | Proposed CTM, saved synthetic value | Endpoint lost; no second apply put or replay |
+| `supervisor-return-write` | 5 / `Uncertain` | Proposed CTM, saved synthetic value | Endpoint lost; mixed return remains uncompleted |
+| `supervisor-held-peer` | 1 / `Uncertain` | Proposed CTM, saved synthetic value | Negative control requires timeout 41, never EOF success 0 |
+| `return-pre-ack` | 5 / `Uncertain` | Proposed CTM, saved synthetic value | Surviving endpoint refuses apply/restore |
+| `return-post-ack` | 6 / `PartialReturn` | Proposed CTM, saved synthetic value | Surviving endpoint refuses continuation/replay |
+| `return-final-pre-ack` | 7 / `Uncertain` | Both saved values | Matching saved bytes do not supply the absent acknowledgement |
+| `return-command-loss` | 8 / `Returned` | Both saved values | Missing final worker reply keeps endpoint uncertain |
+
+The four return cuts abruptly exit the actual worker after real setters and
+independent two-property reads, either before an acknowledgement, after its
+Rust durable acknowledgement, or before the final worker command reply. New
+clients must observe uncertainty and cannot resume even the acknowledged
+partial return. Fresh Rust processes inspect every retained history and refuse
+replacement ownership without changing any history bytes. For the two cases
+where both saved values are observed, this proves the readback and refusal,
+**not** an admitted recovery owner. Bootstrap contributes two counted puts;
+apply adds one or two, and interrupted return adds one or two. No post-cut
+inspection/retry may add another attempted put.
+
+Validation uses the existing build and opt-in command in the next section.
+After the review correction, the expanded run asserts **all 16 scenario
+markers**, including the negative control, with the same 45-second internal
+alarm and 52-second lab limit. The integrated run passed **5 tests, zero skips,
+in 12.183 seconds**. The two focused EOF/barrier regression tests passed in
+**2.043 seconds**. The original non-Rust mode passed **5 tests in 5.888 seconds**.
+The default run, without system Xvfb or overrides, completed **5 tests with one
+explicit acceptance skip in 2.047 seconds**; local protocol regressions still
+execute without Xvfb. The earlier unchanged Rust evidence baseline passed
+5 tests on Rust 1.89; this correction changes no Rust code and does not claim a
+new Rust TDD cycle. No tools were installed and no host input/display or
+service/authentication state was changed. Independent follow-up review approved
+the scoped diff, with the earlier EOF/timeout blocker resolved and no remaining
+concrete blockers identified. The reviewer independently ran the two focused
+tests successfully in **2.036 seconds**, but did **not** rerun the full integrated
+lab; the 16-scenario result above is implementation validation, not an independent
+full-lab run.
+
+**Coverage boundary:** these are controlled, post-readback cut points. They do
+not prove behavior for every instruction-level crash, an already released or
+hung XInput subprocess, a server-side ambiguous timeout, power loss, or durable
+host-session identity. They explicitly do not restore an independently
+reachable endpoint after supervisor loss. Synthetic metadata, non-atomic
+property operations and the absence of host logind authority remain unchanged.
+**J10 stays 50% → 50%; J9 stays 75% → 75%.**
+
+**Next work without host authorization:** complete independent review and local
+commit gates, then add disposable intent-before-put/ack-before-reply cut and
+stalled-worker/evidence/server deadline tests, keeping uncertainty and no
+adoption. Failure cleanup/reaping can also be tested at additional sandbox
+startup/error boundaries. A host trial, physical input/uinput, disruptive host
+session switching, service/PAM/SDDM integration, or enabling a new restart
+adoption/recovery policy requires a separate reviewed contract and explicit
+operation-specific authorization; none follows from these refusal tests.
+
 ## Rust evidence integrated with the disposable owner (2026-11-13)
 
 The next executable integration now connects the independent owner lab to the
@@ -95,14 +216,14 @@ The existing 45-second internal / 52-second lab wall limits remain unchanged.
 **Still blocked:** this is live new-trial evidence integration in an owned
 **disposable** environment, not durable production recovery. It does not test
 power loss/fsync failure on this filesystem, a hung server-side setter,
-supervisor loss/recovery, authenticated persisted identity, or host logind
+arbitrary supervisor loss/recovery, authenticated persisted identity, or host logind
 revocation/launch authority. No restored checkpoint is adopted, even when
 all bytes/readbacks match. Session/device authority, real libinput/contact
 acceptance and production GUI/rescue integration remain separate gates.
-**J10 remains 50% → 50%; J9 remains 75% → 75%.** The next disposable step is
-supervisor-loss/partial-return acceptance with fail-closed evidence retained;
-a host action still requires a separately reviewed trusted launch/revocation
-contract, not a shortcut through this test helper.
+**J10 remains 50% → 50%; J9 remains 75% → 75%.** The controlled
+supervisor-loss/partial-return refusal slice above now adds evidence without
+recovered authority. A host action still requires a separately reviewed trusted
+launch/revocation contract, not a shortcut through this test helper.
 
 ## Disposable recovery-owner acceptance lab (2026-11-13)
 
