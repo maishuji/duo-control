@@ -2,6 +2,156 @@
 
 **Status: investigation, not a trusted session resolver.** This note records a read-only GX650RX/X11 investigation from 2026-10-31. It does not authorize an XInput setter, identify the physical panel, or prove that the current process owns the desktop session.
 
+## Live guardian: recovery after subordinate supervisor loss (2026-11-15)
+
+A separate [guardian fixture](../tests/fixtures/touch_owner_guardian_lab.py) and
+[outer test](../tests/test_touch_owner_guardian_lab.py) now demonstrate actual
+restoration by a new client after an operation supervisor dies, **provided the
+original live recovery owner survives**. This is an explicit new hierarchy,
+not a relabeling of the sole-owner failure in `306d244`. That earlier fixture,
+its sixteen cases and its refusal contracts remain unchanged and are rerun.
+
+```text
+Disposable harness (fault injection and final cleanup, not recovered authority)
+  guardian: original sole live owner + public private-Unix recovery endpoint
+    Xvfb child + original private Xauthority
+    original Rust evidence process holding the same OwnerLock
+    operation supervisor: actual SIGKILL target
+      setter worker -> real xinput setter/readback subprocesses
+    one-shot recovery executors -> real xinput setter/readback subprocesses
+```
+
+The operation supervisor is not a dummy lifetime token: it creates and
+supervises the actual apply worker, relays each requested step and its actual
+completion/readback, and owns that worker's cleanup. Parent PIDs and separate
+bootstrap/apply/recovery/drift put counters are checked. The guardian existed
+before the first setter. It owns Xvfb, auth, endpoint, original Rust process,
+and confirmed in-memory acknowledgement state throughout. It keeps its private
+authentication material and owned server lifetime, and measures authenticated
+Xlib `SO_PEERCRED` against that child again at action boundaries; this is not
+a permanently held unified Xlib transaction or a host logind binding.
+
+After **fully acknowledged apply**, the operation supervisor is actually killed
+with `SIGKILL`; the guardian reaps it with that signal status and adopts/reaps
+the orphan setter worker only after clean EOF exit 0. A new independent client
+still reaches the same guardian socket/PID. It can restore both actual virtual
+properties through fixed one-shot executors directly supervised by that live
+guardian, without restarting the operation supervisor. The guardian PID, auth
+inode, socket inode, Xvfb PID, history inode and original Rust PID stay unchanged.
+A fresh Rust inspector cannot acquire the original lock while it remains held,
+both before and after the successful restoration.
+
+This authority is the guardian's **retained, fully acknowledged live state**,
+not matching bytes or an inspected restarted history. A recovery executor only
+performs one fixed commanded return step; it reads the fixed intent but never
+replays history, reconstructs a checkpoint or acquires ownership. Apply/restore commands have no caller-supplied
+argv, display, matrices, target or device IDs. The endpoint retains the bounded
+newline JSON, same-UID `SO_PEERCRED`, `0700` parent and `0600` socket rules.
+
+For every individual apply/return setter (not bootstrap or deliberate drift),
+the same original Rust process appends, syncs and
+verifies its intent before the guardian sends/releases the step. The executor
+also reads the exact canonical Rust intent file and checks both current
+properties against its fixed expected pre-step pair **before** attempting a put.
+Explicit successful subprocess completion and independent child reads are not
+enough alone: the guardian also takes fresh two-property readbacks, and a
+one-shot recovery process must exit 0 before Rust receives its acknowledgement.
+Only then may the next step begin. This is still sequential checking, not
+atomic compare-and-set; concurrent ABA changes are not excluded.
+
+The twelve real-server cases are:
+
+| Case | Actual result / retained history | Recovery admission |
+|---|---|---|
+| `recover` | New client restores both saved values; 8 steps / `Returned`; two recovery puts | Same live guardian, independent endpoint and original Rust lock survived subordinate supervisor SIGKILL |
+| `drift` | External synthetic drift remains; 4 / `BothConfirmed`; zero return puts | Uncertain; refuses before a return intent |
+| `revoke` | Both proposed values remain; 4 / `BothConfirmed`; zero return puts | Explicit revoke remains terminal |
+| `apply-first-cut` | First real write/readback, then supervisor SIGKILL; mixed pair; 1 / `Uncertain` | No completion acknowledgement, no recovery puts |
+| `apply-second-cut` | Both proposed values match after SIGKILL, but only 3 / `Uncertain` | Matching bytes cannot replace the missing acknowledgement |
+| `return-partial` | Recovery executor dies after first return write/readback; mixed pair; 5 / `Uncertain` | No retry or partial-return adoption |
+| `return-final` | Executor dies before final acknowledgement; both saved values; 7 / `Uncertain` | Saved readbacks alone do not confirm completion |
+| `return-reply-nonzero` | Valid reply/readbacks but executor exits nonzero; mixed pair; 5 / `Uncertain` | Explicit process failure cannot be rescued by bytes or reply |
+| `server-death` | Original Xvfb is killed; 4 / `BothConfirmed`; no return put | Endpoint remains reachable but retired |
+| `guardian-loss` | Guardian itself is actually SIGKILLed; endpoint is lost; fresh read-only processes still see proposed values; 4 / `BothConfirmed` | **No recovery**: child EOF/reaping, advisory inspection and replacement refusal only |
+
+The last case preserves the actual remaining failure boundary. Killing the
+sole live guardian is not reclassified as successful recovery. No guardian is
+restarted and no persisted history is adopted. At final teardown, after writes
+are over, a fresh Rust process inspects each retained history and another `new`
+attempt refuses without changing its bytes. This teardown inspection never
+authorizes an action. The original Rust library/format, synthetic identity and
+two-output model labels, and all earlier unknown-acknowledgement refusals remain
+unchanged. Revocation is serialized at the endpoint; it does not claim to abort
+an already released setter or attest actual host logind revocation.
+
+Use an existing supported Rust toolchain and built evidence example from the
+next sections, plus system Xvfb or the restricted private `DUO_TEST_XVFB` override:
+
+```sh
+DUO_TEST_TOUCH_EVIDENCE=1 PYTHONDONTWRITEBYTECODE=1 \
+  python3 -m unittest tests.test_touch_owner_lab tests.test_touch_owner_guardian_lab -v
+```
+
+The new test adds only its fixed source file under `/lab` to the approved
+empty-root allowlist, before the root is remounted read-only. It does not bind
+an entire repository/home, install anything, expose a host display/device/bus,
+or widen the executable override. Its lab has the same 45-second internal and
+52-second outer limits. Default execution honestly skips the new experiment
+without its opt-in and skips old real-server acceptance when Xvfb is missing.
+
+**Observed validation:** the initial new success case failed after subordinate
+SIGKILL and unchanged-owner/held-lock checks because guardian restoration was
+not implemented. Implementing the fixed return path made it pass. After the
+write-boundary/intent checks, the final combined run passed **6 tests, zero
+skips, in 16.648 seconds**, asserting all **16 old + 10 new real-server cases**.
+The default run completed **6 tests, 2 explicit acceptance skips, in 2.038
+seconds**. The unchanged Rust evidence fixture passed **5 tests on Rust 1.89**;
+no Rust production behavior or format changed and no new Rust TDD cycle is
+claimed. The later review and corrected evidence below supersede this initial
+validation checkpoint.
+
+**Descriptor review follow-up (2026-11-15):** independent review reported the
+previous 26 scenarios / 6 tests passing in 16.966 seconds, but found a real
+inherited accepted-client socket defect; that run was not approval. The guardian
+now explicitly closes its active connection in the recovery fork and clears the
+tracking field in `finally`. The setter-free actual-fork regression failed before
+the fix with client `TimeoutError` (0.520 seconds); it now observes EOF while the
+executor is alive.
+
+Two additional real-server cases extend the table above:
+
+- `guardian-inflight-loss`: stop executor before its first return put, kill the
+  guardian, observe actual client EOF while `/proc` still reports the executor
+  stopped, then kill/reap it without resuming. Both applied values remain;
+  5 steps / `Uncertain`, zero recovery puts. This is **not recovery**.
+- `return-late-reply`: first return write/readback completes, but reply stalls
+  beyond RPC deadline; guardian kills/reaps executor. Mixed values remain;
+  5 / `Uncertain`. Subsequent commands cannot write. This tests stalled-reply
+  timeout and child cleanup, **not delivery of a late reply after timeout**.
+  An abrupt client and serialized audit barrier avoid confusing the GUI frame
+  deadline with the guardian RPC deadline plus cleanup. All completed recovery
+  executor PIDs are checked absent after reaping.
+
+The combined command above, with the fixed private Xvfb override, passed
+**7 tests, zero skips, 28 scenarios (16 old + 12 new), in 19.777 seconds**.
+Default execution passed **7 tests in 2.272 seconds with 2 explicit acceptance
+skips**. These supersede the earlier counts above. No Rust behavior changed;
+raw private diagnostics remained suppressed. Follow-up independent review
+approved the scoped changes with no blockers: default 7 tests / 2 skips in
+2.268 seconds, opt-in 7 passing tests / 28 scenarios in 19.658 seconds, and
+`git diff --check` passed. These are attributed independent results, not another
+implementation run.
+
+**Remaining critical path:** a living guardian is a required precondition, not
+an answer to loss of every owner. Host session launch/revocation authority,
+real libinput/physical input acceptance, durable authenticated identity, arbitrary
+in-flight child/guardian failure and ambiguous server-side timeouts remain open.
+A host deployment or restart-adoption policy requires separate review/authorization;
+none is inferred from this disposable experiment. Safely autonomous next work
+can extend disposable hung-child/late-reply/guardian-loss cut acceptance and
+cleanup failure coverage without adopting evidence. **J10 stays 50% → 50%; J9
+stays 75% → 75%** until the actual milestone gates pass.
+
 ## Supervisor-loss and interrupted-return refusal acceptance (2026-11-13)
 
 The [owner lab](../tests/fixtures/touch_owner_lab.py) now contains the earlier
