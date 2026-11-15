@@ -774,6 +774,182 @@ fallback and not completion of the general application milestone. Neither
 choice grants permission for an ELAN write before its own recovery/identity
 gates and specific trial authorization are met.
 
+## Attested-launch experiment preparation (2026-11-15)
+
+**Design and source research only; no provider implemented or attestation
+issued.** Permission to prepare this experiment is not permission to edit host
+SDDM/PAM/services/authentication, log out, restart anything or run setters.
+The existing desktop remains unverified and preview-only.
+
+### Version-matched provenance and the actual launch boundary
+
+The installed package is **SDDM 0.19.0-5**. `apt-get source --download-only
+sddm=0.19.0-5` retrieved its Debian source, then SHA256 checks against
+`apt-cache showsrc sddm` passed before `dpkg-source -x` extraction in the private
+research directory. Nothing was built or installed. The source archives were:
+
+| Artifact | SHA256 |
+|---|---|
+| `sddm_0.19.0-5.dsc` | `39cfd2a1695af304ac44164090b6e02e419051abee021efb28929b3ddea2ab44` |
+| `sddm_0.19.0.orig.tar.gz` | `e76da1f13d5ad5e0179e3fec57543126044339405ef19c397e105e0807bd4e41` |
+| `sddm_0.19.0-5.debian.tar.xz` | `e0460c9eafb5f1825ddf5069dac01c22e26243dddea8bdac2ccf943c71742569` |
+
+`dpkg-source` could not verify the maintainer signature because its public key
+was unavailable. These are digest checks against local APT source metadata,
+not independent signature verification or proof of binary reproducibility.
+The installed `/etc/sddm/Xsession` matches the extracted `debian/Xsession`
+byte-for-byte (SHA256 `9bdbde965c5b5ad98939e3541e4c64133b6a34589d8083fcf26e4606fbe103e0`).
+The inspected `/etc/sddm.conf` and `/etc/sddm.conf.d/kde_settings.conf` contain
+no overrides of the inspected X11 executable-hook keys. Debian's build selects
+`/etc/sddm/Xsession` as `SessionCommand`.
+
+Version-specific source findings, not claims about every SDDM release:
+
+- [`Display.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/daemon/Display.cpp/)
+  constructs one `Auth` and `XorgDisplayServer` under each `Display`. It assigns
+  that display's name/seat to the login helper; it also has a reuse-session
+  branch. That branch must be rejected by the first experiment, not silently
+  treated as a fresh authenticated launch.
+- [`XorgDisplayServer.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/daemon/XorgDisplayServer.cpp/)
+  owns the server `QProcess`, starts it with `-displayfd` and the display's seat,
+  and observes its termination. `DisplayCommand` runs during server setup,
+  before a user session is established. `DisplayStopCommand` runs after server
+  termination. Neither supplies the live user-session association or a timely
+  session-switch revocation by itself. **Do not run these hooks for research:**
+  the existing setup path also invokes `xsetroot`.
+- [`PamBackend.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/helper/backend/PamBackend.cpp/)
+  calls `pam_open_session`, imports PAM environment, then calls
+  `Backend::openSession` to launch `UserSession`.
+  [`UserSession.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/helper/UserSession.cpp/)
+  drops groups/UID before executing `SessionCommand`. The installed Xsession
+  script can source user profiles before `/etc/X11/Xsession`; a root-owned
+  wrapper there is still user-context code, not a trusted issuer.
+- [`HelperApp.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/helper/HelperApp.cpp/)
+  reports a boolean session status and closes PAM when the session finishes.
+  [`Auth.cpp`](https://sources.debian.org/src/sddm/0.19.0-5/src/auth/Auth.cpp/)
+  relays that boolean, not an authenticated logind-session lifetime assertion.
+  Its existing helper handshake must not be repurposed as an attestation
+  protocol merely because it is local; a new issuer needs explicit peer and
+  child-lifetime verification.
+- In the extracted `src` tree, `DisplayManager::AddSession`/`RemoveSession`
+  occur only as declarations/definitions, with no callers found. This is
+  consistent with the observed empty manager/seat `Sessions` arrays; it does
+  not prove the runtime cause. Even publishing those objects would not alone
+  bind an authenticated X connection to a logind session lifetime.
+
+### Proposed provider and exact source touchpoints
+
+**Candidate provider: an instrumented SDDM daemon plus its original PAM helper,
+not a shell wrapper, ordinary user service or new root process guessing labels.**
+This is a proposed source change, not an available extension/API or a ready
+host patch. The first implementation would be an observer only: no authorization
+capability, X cookie export, input/display setter or production admission API.
+
+The proposed changes are confined to a version-matched **disposable guest**:
+
+1. In `XorgDisplayServer.{h,cpp}` and `Display.{h,cpp}`, retain the launched
+   server's kernel lifetime and a fresh per-login generation associated with
+   the existing `Display`/`Auth` objects. Keep it distinct from a reused server
+   name or display number. Instrument server stop, helper finish and display
+   stop. A pidfd is a lifetime pin, not the source of the association; acquisition
+   must occur while the original direct child is still managed without a
+   reap/PID-reuse gap, otherwise emit refusal.
+2. In `Auth.{h,cpp}` and `HelperApp.{h,cpp}`, introduce a dedicated bounded local
+   observer channel. Authenticate the original launched helper's actual kernel
+   credentials against its pinned child lifetime, not a caller-provided PID,
+   helper ID, environment variable or root UID alone. A daemon-created private
+   listener (`0700` parent, `0600` socket) with helper-initiated connection is
+   one candidate. Do not assume socketpair `SO_PEERCRED` identifies the forked
+   sender: those credentials reflect connection creation. Descriptor ownership,
+   exec inheritance and channel teardown need real tests before selecting the
+   final transport. Never log the existing auth protocol or credentials.
+3. In `PamBackend::openSession`, after successful `pam_open_session`, trigger
+   a report from the original helper. The daemon must independently ask logind
+   `GetSessionByPID` for that credential-verified helper, then read the returned
+   session object's user, seat, type, service, active/state and leader. Reject
+   missing/ambiguous lookup, greeter, remote, reused or non-X11 session. Do not
+   substitute PAM/XDG environment labels when lookup fails. Whether this helper
+   is attributable at that exact point is a **runtime hypothesis to test**.
+4. Join those observations only inside the daemon's original display/login
+   generation. Require successful actual `UserSession` launch as well as the
+   PAM-open observation; a PAM success alone is not a launched user session.
+   Preserve the mapping through this original helper, never reconstruct it by
+   scanning existing sessions. The later read-only consumer must compare its
+   actual authenticated X peer with this pinned server while both remain live;
+   this preparation has not executed that join.
+5. Subscribe to logind session/seat changes and system-bus owner loss, and
+   retire the observation on inactive/closing/removed session, server/helper/
+   provider death, channel loss, missing events or bounded liveness failure.
+   Register watches before the initial snapshot and revalidate it. Use a
+   proposed 2-second observation expiry checked by the consumer; expiry or
+   uncertainty cannot be repaired by an old positive record. This bounds stale
+   **observation**, not atomic revocation of an in-flight X request. No restart
+   adoption or issuance from retained history is allowed.
+
+Only a root-compromise-excluded threat model is plausible here: a malicious
+privileged issuer can lie. Same-UID callers, mutable labels, PID reuse, inherited
+FDs and stale/replayed messages must nevertheless fail the contract. Log only
+bounded generation/sequence, relative monotonic timing, process/session lifetime
+metadata, event source and refusal reason in guest-private storage. Do not log
+cookies, passwords, full environment, auth file paths, user profiles or raw PAM
+traffic. Export a sanitized result summary, not guest auth/debug logs.
+
+### Execution, negative controls, rollback and stop gates
+
+No executable prototype was added: without the real helper/PAM/logind join,
+another synthetic issuer would only repeat the disconnected-model problem.
+A complete SDDM build was not attempted: existing `pkg-config` finds Qt5Core,
+DBus, Gui and Test 5.15.8 plus libsystemd 252, but Qt5Qml, Qt5Quick and PAM
+metadata probes fail. This is missing build metadata, not proof their runtime
+libraries are absent. No `qemu-system-x86_64` executable was found. Do not run
+SDDM's `--test-mode` on the host as a substitute: its inspected path starts
+Xephyr and is not a demonstrated isolation boundary for PAM/logind.
+
+The proposed experiment must first have a named, disposable guest image and
+runner with recorded digests, the matching source/build dependency manifest,
+no shared host home/input/GPU/session bus, and a recoverable snapshot. None is
+currently selected or validated. Inside that guest only:
+
+1. Build the observer patch and review its executable/security diff before
+   deployment. Record exact patch and binary hashes. Keep guest PAM policy and
+   Xsession scripts unchanged; the proposed binary changes are the instrumented
+   daemon and its helper as a matched pair. Exact install/restore commands depend
+   on that guest's approved package layout and are deliberately **not invented**.
+2. Start a fresh guest login under that pair. Capture prepare, PAM/logind join,
+   actual session launch and observed-active events. Destroying a separate
+   read-only observer client must not destroy the provider or lose revocation.
+3. Mutate client `DISPLAY`/`XDG_SESSION_ID`, submit another process/session PID,
+   replay a prior generation/sequence, reconnect after provider restart, keep
+   inherited channel copies open and stall replies. Each must refuse/expire;
+   no stale positive may survive by timeout being mistaken for EOF.
+4. Exercise actual guest logout, a second guest session/seat activation,
+   helper/server/provider termination and observer disconnection. Verify
+   explicit retirement or expiry within the stated bound, without rebinding an
+   old generation to a new login. A server retained across sessions is a
+   mandatory negative control. Label-only mutations are not lifecycle tests.
+5. If `GetSessionByPID` at the PAM boundary fails, any lifetime pin/channel
+   check is ambiguous, dependencies differ, auth material appears in output,
+   or isolation cannot be demonstrated, stop and record refusal. Do not move
+   processes between scopes, change PAM, repair SDDM or restart the host to
+   make the hypothesis pass. Even success remains read-only guest evidence,
+   not production host authority or permission for physical input actions.
+
+Rollback is guest snapshot destruction/reversion after all guest processes are
+stopped, with the original matched SDDM package restored if the guest is reused.
+A retained experimental binary or missing snapshot blocks further runs. No host
+service/configuration was changed, so this design has no host rollback action.
+
+**Smallest next authorization/resource:** supply or approve a specific throwaway
+VM image/runner and guest-only dependency provisioning, source build/replacement
+of the matched SDDM daemon/helper, plus guest login/logout/session-switch and
+process-kill tests under the above controls. No host install, SDDM/PAM/service
+edit, desktop disruption or setter is requested. Review the source patch before
+any guest deployment. An alternative host experiment needs a separate exact
+file/change/rollback proposal; no shell-hook edit can honestly stand in for the
+missing provider identified here. **J10 50% → 50%; J9 75% → 75%**: this is a
+concrete experiment design with a real resource/authorization gate, not solved
+attestation or milestone completion.
+
 ## Safe next checks
 
 1. On the normal desktop launch path, record the GUI PID, cgroup and relevant session labels without exposing Xauthority contents; check `GetSessionByPID` but treat failure as a documented outcome, not a reason to trust the labels instead.
