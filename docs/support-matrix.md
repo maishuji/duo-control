@@ -5,7 +5,25 @@ observed interface is not a support claim: it does not establish that the
 interface controls the intended physical component, that changes work, or that a
 write path is safe. Evidence from one model must not be applied to another.
 
-Last updated: 2026-10-20.
+Last updated: 2026-11-18.
+
+## Current inventory boundary (J9)
+
+The [dated surface/session refresh](hardware-inventory.md#j9-surfacesession-inventory-refresh-2026-11-18)
+records a changed GX650RX X11 layout: the two built-in outputs are shifted right
+by 1920 pixels, and an additional `HDMI-1-0` output is connected. Historical
+owner-confirmed two-output routing and display trials below remain valid only
+for their recorded configurations. The new HDMI physical assignment and current
+finger-routing destination await owner observation; J9 remains **75%, not
+100%**. This is a read-only inventory gap, separate from J10's host action and
+independent recovery gates.
+
+Three known script shortcut components now report actions, assigned keys and
+active state; the earlier empty-list result does not reproduce, and its cause
+is unknown. Config persistence/registration is not proof of script execution
+or survival across login. Wayland routing, stylus behavior and relative mode
+remain unvalidated/unavailable in their explicitly separate scopes. No host
+settings, input streams, services or sessions were changed by this refresh.
 
 ## Status meanings
 

@@ -98,6 +98,149 @@ The owner separately approved a single, attended `asus_screenpad` native brightn
 
 Read-only introspection of systemd 252's active X11 logind session (`seat0`) showed `org.freedesktop.login1.Session.SetBrightness(ssu)` (two strings and an unsigned value). This is a candidate system-bus route for per-device control, not proof of its argument semantics, authorization for this user, or behavior on `asus_screenpad`; none of those has been tested. Investigate it with fake/disposable-bus tests and a *separately authorized* bounded live trial before selecting it over a narrowly scoped helper; the earlier root-only trial is not approval to invoke this setter.
 
+## J9 surface/session inventory refresh (2026-11-18)
+
+**Read-only inventory, not action admission.** J9's original gate is confirmed
+surface identity/current routing on GX650RX, with API, saved-state and return
+boundaries documented for each targeted session, without requiring a write.
+J10's independently authenticated host owner and working routing setters are
+separate requirements. Neither is inferred from this inventory.
+
+### Current topology and physical-device provenance
+
+Fresh DMI reads identify `ASUSTeK COMPUTER INC.`, product
+`ROG Zephyrus Duo 16 GX650RX_GX650RX`, board `GX650RX`. Bounded read-only
+KScreen JSON and XRandR properties agree on **three**, not two, connected
+outputs in a `5760 × 3500` framebuffer:
+
+| Output | Current position | Current mode | Identity evidence / physical interpretation |
+|---|---|---|---|
+| `eDP` | `(1920,0)` | `3840 × 2400`, approximately 120 Hz, primary in XRandR | XRandR EDID digest equals DRM `card0-eDP-1`; historical owner-confirmed upper built-in panel |
+| `DisplayPort-0` | `(1920,2400)` | `3840 × 1100`, approximately 60.02 Hz | XRandR EDID digest equals DRM `card0-DP-1`; historical owner-confirmed lower built-in panel |
+| `HDMI-1-0` | `(0,0)` | `1920 × 1080`, 60 Hz | Distinct XRandR EDID; its physical screen/location has not been owner-confirmed in this refresh |
+
+All three KScreen records report scale `1`, rotation `1`. The queried JSON
+`primary` key was absent, so primary is attributed to XRandR, not guessed from
+KScreen. No off/on, remapping, brightness or shortcut action was invoked.
+
+EDID SHA256 identifiers (raw serial fields are not published):
+
+- `eDP`: `a26a5e332b15ec3e8ed61d3143a71c5c2814a1d619183e91d791b30e17f96b1e`
+- `DisplayPort-0`: `3ed963d20c5b087016f3fa184e5b70da2d92f854fbca0d2056f4d77e1449129f`
+- `HDMI-1-0`: `07f41c3bffc2984b8588b3e0171facef86e2db12cf3cda37972b72cc7f0f428e`
+
+These identify observed bytes, not authenticated physical panels or guaranteed
+persistent identities. DRM card numbers, output names and XInput/event IDs can
+change. The built-in DRM paths currently descend from PCI `0000:06:00.0`.
+The XRandR HDMI output was not joined to a DRM sysfs connector in this check;
+no cross-backend identity is claimed for it.
+
+| Input surface | Non-ephemeral candidate metadata | Current read-only distinction |
+|---|---|---|
+| Lower finger touch | I²C `ELAN9009:00`, HID `04f3:2a5a`, exact input name `ELAN9009:00 04F3:2A5A`; parent under `AMDI0010:01/i2c-1` | XInput 20 / event12 at capture; physical input metadata only, no event node opened |
+| Stylus | Same ELAN HID parent, separate `Stylus` input | XInput 21 / event15; identity matrices, no hover/contact/click acceptance |
+| Physical NumberPad touchpad | I²C `ASUE140F:00`, HID `04f3:31f7`, parent under `AMDI0010:00/i2c-0` | Touchpad XInput 18 / event5; tapping readback `1`; distinct Mouse/Keyboard inputs share the HID parent |
+| Driver-created NumberPad | Virtual sysfs parent, input VID:PID `0000:0000` | Pointer/keyboard XInput 25/26 share event31; not a second physical touchpad or proof of current activation |
+
+Other ELAN inputs labelled `UNKNOWN` were observed under the same HID parent;
+they are not silently selected as finger/stylus devices. Neither I²C naming nor
+VID:PID alone proves uniqueness across replacement or authorizes a setter.
+
+The finger Coordinate Transformation Matrix is identity. Its current libinput
+Calibration Matrix readback is:
+
+```text
+0.666667  0         0.333333
+0         0.685714  0
+0         0         1
+```
+
+The default calibration and both stylus matrices are identity. Numerically the
+finger calibration is consistent, within printed rounding, with the upper
+built-in rectangle in the new framebuffer: width `3840/5760`, X offset
+`1920/5760`, height `2400/3500`. This is **inference from readback**, not a fresh
+physical routing observation, causal attribution or a proposed setter. The
+owner's earlier lower-to-upper centre/top-corner confirmations apply to the
+recorded earlier layout, not automatically to this changed three-output layout.
+The fixed `~/.cache/duo-touch-state` currently contains `top`; it remains saved
+script intent, not readback or an acknowledgement. Its earlier `bottom` value
+is historical, not the current value.
+
+Read-only brightness metadata is now ScreenPad requested/actual `11/11`, max
+`235`, and eDP `12/12`, max `255`. The earlier approved `92→160→92` trial is
+historical evidence for the named path only; these fresh values do not establish
+who changed them or a safe new brightness range.
+
+### KDE configured shortcuts versus current registrations
+
+On installed KGlobalAccel **5.103.0-1**, all three previously identified script
+configuration groups now match registered component IDs exactly. Two reference
+`change_brightness_backlight_screenplus`; one references
+`toggle_touch_and_pen_map_screen`. Each has a non-`none` current `_launch`
+assignment on disk, one action returned by `allActionsForComponent`, one action
+with shortcut keys, and component `isActive=true`. PowerDevil is a positive
+control: ten actions, nine with shortcut keys, active. Actual private bindings,
+component paths and command arguments are deliberately not published. The
+shortcut config was byte-identical before/after the investigation.
+
+The queries used `busctl --user --auto-start=no --timeout=3 --json=short` and
+only introspection, `allMainComponents`, `allActionsForComponent`, lookup-only
+`getComponent`, `shortcutKeys` and component `isActive`. One-element component
+arguments and full four-string descriptors produced equal action lists. No
+registration, activation, shortcut press, settings reload or script execution
+was performed. The earlier empty-list result **does not reproduce**. No captured
+historical state establishes its cause, so it is not described as fixed or
+attributed to a particular login, daemon restart or parser error.
+
+The [matching-version source](https://sources.debian.org/src/kglobalaccel/5.103.0-1/src/runtime/)
+clarifies the interpretation: `allMainComponents` enumerates registry components;
+`allActionsForComponent` skips fresh/intermediate shortcuts, not simply all
+inactive ones. `Component::isActive` checks whether a shortcut is present.
+Settings loading reconstructs components and action entries; `.desktop` service
+actions have a separate presence path. Thus a file group, enumerated component,
+action list, active registration and successful script invocation are different
+evidence. Source archives were SHA256-checked against APT source metadata before
+private extraction; the unavailable maintainer public key prevented independent
+signature verification. No package was installed or source executed.
+
+### Session, persistence and return evidence classification
+
+| Scope | API and saved-state inventory | Return/recovery evidence and limits |
+|---|---|---|
+| Current KDE/X11 | Active local logind session on seat0; XInput exposes both finger matrices; KScreen/XRandR expose geometry. Shortcut assignments persist in a config file and current registrations exist. | No host routing writes in this refresh. XInput properties are current server/device state, not a reboot-persistent profile. A safe future return needs both matrices and fresh device/layout/session evidence; saved labels or the script cache cannot authorize it. |
+| Existing scripts | Static touch script resets calibration, maps an output, applies fixed Y ratios, ignores setter failures and saves intent; may start finite detached device watchers. Brightness script writes through `sudo tee`. | No durable acknowledged snapshot or independently authenticated recovery endpoint. A watcher that maps a late device is not a restoration owner. Neither script was run or edited. |
+| Historical target trials | Earlier owner-confirmed X11 panel off/return and root-only brightness return are recorded above. | Exact past operations only, not routing restoration or current three-output recovery acceptance. |
+| Disposable X11 lab | Real virtual-property writes/readbacks and the original Rust evidence owner; independent live guardian endpoint survives subordinate supervisor loss. | [28-scenario evidence](x11-session-observation.md#live-guardian-recovery-after-subordinate-supervisor-loss-2026-11-15), including refusals; guardian loss is not recovered. Synthetic property/identity, not host ELAN authority or persistent restart adoption. |
+| KDE Wayland | Not the current session; installed KWin Wayland is not API evidence. No verified touchscreen-output action/return contract. | Unavailable for this project's routing backend. No session switch, Wayland trial or support claim; dedicated future scope remains separate. |
+| Stylus / relative mode | Stylus identity/readbacks inventoried separately; absolute matrices do not implement relative navigation. | Neither has physical behavioral acceptance. No pen tests or relative-mode support inferred from finger observations. |
+
+Configured persistence is established only as file contents plus this session's
+registration. Survival across a fresh login/reboot and successful invocation
+have not been tested; neither service nor session was restarted to investigate.
+The [trusted launch proposal](x11-session-observation.md#attested-launch-experiment-preparation-2026-11-15)
+is a J10 action-admission dependency, not a prerequisite for recording J9's
+read-only inventory or a reason to install a broker during inventory.
+
+### Exact remaining J9 gate
+
+J9 remains **75%, not 100%**: the original requirement to confirm the **current**
+surfaces/routing on the target is not met for this changed topology. Readbacks
+and historical confirmation cannot establish the physical identity/location of
+the newly observed HDMI surface or the finger's current physical destination.
+The initial two-connected-output routing planner would also refuse this third
+connected output; do not disconnect it, run a shortcut or change matrices merely
+to obtain a passing inventory.
+
+The smallest owner action is an observation only, with no setting change:
+identify which physical screen is `HDMI-1-0`, and report where ordinary touches
+at the lower built-in panel's centre, top-left and top-right land in the current
+three-screen layout. No event recorder, stylus trial, shortcut activation,
+calibration, logout or broker deployment is requested. If the layout changes
+before that observation, pair it with a fresh read-only inventory. This can
+close the current-routing inventory evidence gap; it cannot close J10's safe
+write/recovery gate. Historical shortcut emptiness remains unexplained rather
+than becoming a new reason to mutate the desktop.
+
 ## Touchpad NumberPad investigation
 
 The touchpad was identified in the read-only inventory as `ASUE140F:00 04F3:31F7`, connected over I²C-HID and classified by udev as a touchpad. No input device has been verified as an operational NumberPad during this investigation. The initial inventory did not identify a Linux NumberPad control; a later regression check found an installed, failed NumberPad service, described below. ASUS's [GX650RX support page](https://www.asus.com/es/supportonly/gx650rx/helpdesk_download/) lists an ASUS NumberPad Driver under Pointing Device for Windows 11 64-bit, including version V17.0.0.27 dated 2024-12-06 and V17.0.0.25 dated 2024-05-14. This is direct, model-page evidence that ASUS publishes Windows NumberPad software for GX650RX, but it does not prove the exact unit's physical configuration or behavior, nor establish Linux support. A public report for the different ROG GX650RW-XS96 model names this same touchpad identity and reports NumberPad operation; it is now supplementary adjacent-model evidence, not the basis for the GX650RX model-level finding. The standard keyboard NumLock indicator is unrelated evidence and does not demonstrate touchpad NumberPad behavior.
