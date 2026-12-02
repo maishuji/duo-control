@@ -1,4 +1,4 @@
-use super::{BrightnessError, BrightnessLevel, BrightnessRange};
+use super::{BacklightStatus, BrightnessError, BrightnessLevel, BrightnessRange};
 
 /// A requested native level and the value observed after the backend write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,15 +40,6 @@ pub enum ServiceError<E> {
         /// The level the backend read back.
         observed: u32,
     },
-}
-
-/// A validated native brightness observation and the selected device's maximum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BacklightStatus {
-    /// The observed native level; this does not establish visible illumination.
-    pub observed: BrightnessLevel,
-    /// The device-reported native maximum.
-    pub max: u32,
 }
 
 /// Applies the on/off contract to one selected backend and its reported range.

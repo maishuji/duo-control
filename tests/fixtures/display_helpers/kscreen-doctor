@@ -1,0 +1,3 @@
+#!/bin/sh
+printf '%s\n' "unsafe PATH helper executed" >&2
+exit 89

@@ -1,4 +1,6 @@
+#[cfg(feature = "experimental-writes")]
 pub mod asusd;
+#[cfg(feature = "experimental-writes")]
 pub mod service;
 pub mod sysfs;
 
@@ -11,6 +13,15 @@ pub struct BrightnessRange {
 /// A validated native brightness level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrightnessLevel(u32);
+
+/// A validated native brightness observation and the selected device's maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BacklightStatus {
+    /// The observed native level; this does not establish visible illumination.
+    pub observed: BrightnessLevel,
+    /// The device-reported native maximum.
+    pub max: u32,
+}
 
 /// An invalid keyboard brightness capability or requested level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

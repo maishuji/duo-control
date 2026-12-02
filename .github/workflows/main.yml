@@ -14,12 +14,81 @@ jobs:
       uses: dtolnay/rust-toolchain@stable
     - name: Format
       run: cargo fmt --all -- --check
-    - name: Clippy
+    - name: Clippy default features
       run: cargo clippy --all-targets --locked -- -D warnings
-    - name: Build
+    - name: Clippy keyboard writes
+      run: cargo clippy --all-targets --locked --features experimental-writes -- -D warnings
+    - name: Clippy display writes
+      run: cargo clippy --all-targets --locked --features experimental-display-writes -- -D warnings
+    - name: Clippy ScreenPad trial preflight
+      run: cargo clippy --all-targets --locked --features experimental-screenpad-brightness -- -D warnings
+    - name: Clippy combined writes
+      run: cargo clippy --all-targets --locked --features "experimental-writes experimental-display-writes" -- -D warnings
+    - name: Clippy packaged read-only helper paths
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+      run: cargo clippy --all-targets --locked --features packaged-helper-paths -- -D warnings
+    - name: Clippy packaged display writes
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
+      run: cargo clippy --all-targets --locked --features packaged-display-writes -- -D warnings
+    - name: Build default features
       run: cargo build --locked
-    - name: Test
+    - name: Test packaged read-only helper identity
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+      run: cargo test --locked --features packaged-helper-paths --test packaged_display_paths
+    - name: Test packaged display-write helper identity
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
+      run: cargo test --locked --features packaged-display-writes --test packaged_display_paths
+    - name: Test packaged helper build guards
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/kscreen-doctor-absolute-test
+        DUO_SETSID_PATH: ${{ github.workspace }}/tests/fixtures/display_helpers/setsid-absolute-test
+      run: tests/check_packaged_build_guards.sh
+    - name: Test default features
       run: cargo test --locked
+    - name: Test keyboard writes
+      run: cargo test --locked --features experimental-writes
+    - name: Test display writes
+      run: cargo test --locked --features experimental-display-writes
+    - name: Test ScreenPad trial preflight
+      run: cargo test --locked --features experimental-screenpad-brightness
+    - name: Test combined writes
+      run: cargo test --locked --features "experimental-writes experimental-display-writes"
+
+  gui:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install GUI development and private-bus test dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev dbus-daemon python3-gi
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy
+    - name: Install minimum Rust for GUI tests
+      run: rustup toolchain install 1.89.0 --profile minimal
+    - name: Build and test GUI on minimum Rust
+      run: |
+        cargo +1.89.0 build --locked --features gui --bin duo-control-gui
+        cargo +1.89.0 test --locked --features gui --all-targets
+    - name: Test GUI, packaging and fake NumberPad harnesses without a desktop
+      run: python3 -B -m unittest discover -s tests -p 'test_*.py'
+    - name: Test draft NumberPad wire contract on an owned private bus
+      run: /usr/bin/python3 -B tests/numberpad_control_bus_smoke.py
+    - name: Check read-only packaged GUI on minimum Rust
+      env:
+        DUO_KSCREEN_DOCTOR_PATH: /usr/bin/kscreen-doctor
+      run: cargo +1.89.0 check --locked --no-default-features --features packaged-gui-read-only --bin duo-control-gui
+    - name: Lint GUI on stable Rust
+      run: cargo clippy --all-targets --locked --features gui -- -D warnings
 
   minimum-rust:
     runs-on: ubuntu-latest
@@ -28,5 +97,13 @@ jobs:
     - uses: actions/checkout@v4
     - name: Set up minimum Rust
       uses: dtolnay/rust-toolchain@1.89.0
-    - name: Test minimum Rust
+    - name: Test minimum Rust default features
       run: cargo test --locked
+    - name: Test minimum Rust keyboard writes
+      run: cargo test --locked --features experimental-writes
+    - name: Test minimum Rust display writes
+      run: cargo test --locked --features experimental-display-writes
+    - name: Test minimum Rust ScreenPad trial preflight
+      run: cargo test --locked --features experimental-screenpad-brightness
+    - name: Test minimum Rust combined writes
+      run: cargo test --locked --features "experimental-writes experimental-display-writes"

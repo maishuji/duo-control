@@ -10,11 +10,12 @@ use duo_control::backlight::sysfs::{
     inventory_keyboard_led_candidates,
 };
 #[cfg(feature = "experimental-display-writes")]
-use duo_control::display::watchdog::temporarily_disable_output;
+use duo_control::display::watchdog::{WatchdogWorkerArgs, temporarily_disable_output};
 use duo_control::display::{DisplayOutput, inventory_displays};
 #[cfg(feature = "experimental-display-writes")]
 use duo_control::display::{DisplayPlanError, plan_display_disable};
 use duo_control::input::{HidIdentity, inventory_touchpads};
+use duo_control::numberpad_control;
 use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "duo-control")]
-#[command(version = "0.0.1")]
+#[command(version)]
 #[command(author = "Quentin Cartier")]
 #[command(about = "ASUS Duo hardware discovery and guarded keyboard control")]
 struct Cli {
@@ -78,12 +79,17 @@ enum Commands {
         /// Restoration delay, limited to 1 through 60 seconds.
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
         after_seconds: u64,
-        /// Path to the separately built duo-control-display-watchdog binary.
-        #[arg(long, value_name = "PATH")]
-        watchdog_program: PathBuf,
         /// Required acknowledgement that this command changes real display state.
         #[arg(long, required = true)]
         experimental_display_write: bool,
+    },
+    #[cfg(feature = "experimental-display-writes")]
+    #[command(name = "__display-watchdog", hide = true)]
+    DisplayWatchdog(WatchdogWorkerArgs),
+    /// Query the already-running selected NumberPad endpoint without auto-starting it.
+    Numberpad {
+        #[command(subcommand)]
+        action: NumberpadCommand,
     },
     /// List touchpad-name candidates using read-only sysfs metadata only.
     Touchpads {
@@ -100,7 +106,6 @@ enum Commands {
 fn run_display_disable(
     output_name: &str,
     after_seconds: u64,
-    watchdog_program: &std::path::Path,
     experimental_display_write: bool,
 ) -> io::Result<()> {
     if !experimental_display_write {
@@ -127,20 +132,125 @@ fn run_display_disable(
         "EXPERIMENTAL: temporarily disabling {} for up to {} seconds; the watchdog must be ready first",
         restore_point.name, after_seconds
     );
-    let worker = temporarily_disable_output(
+    temporarily_disable_output(
         &restore_point,
         std::time::Duration::from_secs(after_seconds),
-        watchdog_program,
         experimental_display_write,
     )?;
-    let status = worker.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "display restore watchdog failed with {status}"
-        )));
-    }
     eprintln!("display restore watchdog completed successfully");
     Ok(())
+}
+
+#[derive(Subcommand)]
+enum NumberpadCommand {
+    /// Read the typed selected-runtime snapshot.
+    Status {
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request activation through the already-running selected owner.
+    #[cfg(feature = "experimental-numberpad-writes")]
+    Enable {
+        /// Required acknowledgement for the experimental NumberPad writer.
+        #[arg(long, required = true)]
+        experimental_numberpad_write: bool,
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request deactivation through the already-running selected owner.
+    #[cfg(feature = "experimental-numberpad-writes")]
+    Disable {
+        /// Required acknowledgement for the experimental NumberPad writer.
+        #[arg(long, required = true)]
+        experimental_numberpad_write: bool,
+        /// Emit structured JSON instead of a concise summary.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn print_numberpad_status(json_output: bool) -> io::Result<()> {
+    let connection = numberpad_control::connect()?;
+    let snapshot = numberpad_control::snapshot(&connection)?;
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "version": snapshot.version,
+                "instance": snapshot.instance,
+                "state": snapshot.state,
+                "busy": snapshot.busy,
+                "generation": snapshot.generation,
+                "error": snapshot.error,
+            })
+        );
+    } else {
+        println!(
+            "NumberPad: state={}, busy={}, generation={}, instance={}",
+            snapshot.state, snapshot.busy, snapshot.generation, snapshot.instance
+        );
+        if !snapshot.error.is_empty() {
+            println!("NumberPad detail: {}", snapshot.error);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "experimental-numberpad-writes")]
+fn run_numberpad_set_enabled(
+    enabled: bool,
+    experimental_write: bool,
+    json_output: bool,
+) -> ExitCode {
+    if !experimental_write {
+        eprintln!("error: --experimental-numberpad-write is required");
+        return ExitCode::from(2);
+    }
+    let result = numberpad_control::connect()
+        .and_then(|connection| {
+            numberpad_control::snapshot(&connection).map(|snapshot| (connection, snapshot))
+        })
+        .and_then(|(connection, snapshot)| {
+            numberpad_control::set_enabled(
+                &connection,
+                enabled,
+                &snapshot.instance,
+                snapshot.generation,
+            )
+        });
+    match result {
+        Ok(result) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({
+                        "outcome": result.outcome,
+                        "reason": result.reason,
+                        "version": result.snapshot.version,
+                        "instance": result.snapshot.instance,
+                        "state": result.snapshot.state,
+                        "busy": result.snapshot.busy,
+                        "generation": result.snapshot.generation,
+                        "error": result.snapshot.error,
+                    })
+                );
+            } else {
+                println!("NumberPad request: {} ({})", result.outcome, result.reason);
+            }
+            match result.outcome.as_str() {
+                "applied-unverified" | "unchanged" => ExitCode::SUCCESS,
+                "conflict" | "busy" => ExitCode::from(3),
+                "uncertain" => ExitCode::from(4),
+                _ => ExitCode::from(2),
+            }
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(3)
+        }
+    }
 }
 
 #[cfg(feature = "experimental-writes")]
@@ -282,9 +392,7 @@ fn io_error_kind(error: &io::Error) -> &'static str {
     }
 }
 
-fn level_json(
-    result: &Result<duo_control::backlight::service::BacklightStatus, LedReadError>,
-) -> Value {
+fn level_json(result: &Result<duo_control::backlight::BacklightStatus, LedReadError>) -> Value {
     match result {
         Ok(status) => json!({
             "status": "ok",
@@ -469,6 +577,10 @@ fn display_json(output: &DisplayOutput) -> Value {
         "enabled": output.enabled,
         "primary": output.primary,
         "priority": output.priority,
+        "scale": output.scale,
+        "rotation": output.rotation,
+        "replication_source": output.replication_source,
+        "follow_preferred_mode": output.follow_preferred_mode,
         "current_mode": output.current_mode.as_ref().map(|mode| json!({
             "id": mode.id,
             "width": mode.width,
@@ -511,14 +623,18 @@ fn print_displays(json_output: bool) -> io::Result<()> {
                 },
             );
             println!(
-                "{}: {} primary={} priority={} mode={} position={},{}",
+                "{}: {} primary={} priority={} mode={} position={},{} scale={} rotation={} replication_source={} follow_preferred_mode={}",
                 output.name,
                 state,
                 output.primary,
                 output.priority,
                 mode,
                 output.position.x,
-                output.position.y
+                output.position.y,
+                output.scale,
+                output.rotation,
+                output.replication_source,
+                output.follow_preferred_mode
             );
         }
         println!("No output selected; observations only.");
@@ -587,23 +703,46 @@ fn main() -> ExitCode {
         Some(Commands::Devices { json, sysfs_root }) => print_devices(&sysfs_root, json),
         Some(Commands::Status { json, sysfs_root }) => print_status(&sysfs_root, json),
         Some(Commands::Touchpads { json, sysfs_root }) => print_touchpads(&sysfs_root, json),
+        Some(Commands::Numberpad {
+            action: NumberpadCommand::Status { json },
+        }) => print_numberpad_status(json),
+        #[cfg(feature = "experimental-numberpad-writes")]
+        Some(Commands::Numberpad {
+            action:
+                NumberpadCommand::Enable {
+                    experimental_numberpad_write,
+                    json,
+                },
+        }) => return run_numberpad_set_enabled(true, experimental_numberpad_write, json),
+        #[cfg(feature = "experimental-numberpad-writes")]
+        Some(Commands::Numberpad {
+            action:
+                NumberpadCommand::Disable {
+                    experimental_numberpad_write,
+                    json,
+                },
+        }) => return run_numberpad_set_enabled(false, experimental_numberpad_write, json),
         Some(Commands::Displays { json }) => print_displays(json),
         #[cfg(feature = "experimental-display-writes")]
         Some(Commands::DisplayDisable {
             output,
             after_seconds,
-            watchdog_program,
             experimental_display_write,
         }) => {
-            return match run_display_disable(
-                &output,
-                after_seconds,
-                &watchdog_program,
-                experimental_display_write,
-            ) {
+            return match run_display_disable(&output, after_seconds, experimental_display_write) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        #[cfg(feature = "experimental-display-writes")]
+        Some(Commands::DisplayWatchdog(request)) => {
+            return match request.run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("display watchdog error: {error}");
                     ExitCode::FAILURE
                 }
             };

@@ -8,18 +8,50 @@ rust-version = "1.89"
 default = []
 experimental-writes = []
 experimental-display-writes = []
+experimental-numberpad-writes = []
+experimental-screenpad-brightness = []
+packaged-helper-paths = []
+packaged-gui-read-only = ["gui", "packaged-helper-paths"]
+packaged-display-writes = ["experimental-display-writes", "packaged-helper-paths"]
+gui = ["dep:libadwaita"]
+xinput-connection-probe = []
 
 [dependencies]
 clap = { version = "4.5.60", features = ["derive"] }
 serde_json = "1.0.149"
 zbus = { version = "5.5.0", features = ["blocking"] }
+libadwaita = { version = "=0.5.3", optional = true }
+
+[[example]]
+name = "touch-owner-evidence"
+path = "tests/fixtures/touch_owner_evidence.rs"
 
 [[bin]]
-name = "duo-control-display-watchdog"
-path = "src/bin/display_watchdog.rs"
-required-features = ["experimental-display-writes"]
+name = "xinput-connection-probe"
+path = "src/probes/xinput_connection_probe.rs"
+required-features = ["xinput-connection-probe"]
+
+[[bin]]
+name = "duo-control-gui"
+path = "src/gui.rs"
+required-features = ["gui"]
+
+[[test]]
+name = "packaged_display_paths"
+path = "tests/packaged_display_paths.rs"
+required-features = ["packaged-helper-paths"]
 
 [[test]]
 name = "cli_brightness"
 path = "tests/cli_brightness.rs"
+required-features = ["experimental-writes"]
+
+[[test]]
+name = "asusd_backend"
+path = "tests/asusd_backend.rs"
+required-features = ["experimental-writes"]
+
+[[test]]
+name = "backlight_service"
+path = "tests/backlight_service.rs"
 required-features = ["experimental-writes"]

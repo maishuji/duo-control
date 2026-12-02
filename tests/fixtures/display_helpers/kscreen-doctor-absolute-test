@@ -1,0 +1,17 @@
+#!/bin/sh
+case "$1" in
+    --json)
+        if [ -n "${DUO_KSCREEN_STATE:-}" ]; then
+            cat "$DUO_KSCREEN_STATE"
+        else
+            cat "$DUO_KSCREEN_FIXTURE"
+        fi
+        ;;
+    output.DisplayPort-0.disable)
+        cp "$DUO_KSCREEN_DISABLED" "$DUO_KSCREEN_STATE"
+        ;;
+    output.DisplayPort-0.mode.*)
+        cp "$DUO_KSCREEN_RESTORED" "$DUO_KSCREEN_STATE"
+        ;;
+    *) exit 64 ;;
+esac

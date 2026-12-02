@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Duo Control (Read-only)
+Comment=Read-only ASUS Duo hardware and display observations; no hardware changes
+Exec=/usr/bin/duo-control-gui
+Icon=io.github.duo_control.DuoControl
+Terminal=false
+Categories=System;Monitor;
+Keywords=ASUS;Duo;hardware;display;read-only;
+StartupNotify=true

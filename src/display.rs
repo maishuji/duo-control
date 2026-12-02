@@ -1,3 +1,10 @@
+pub mod panel_backlight;
+pub mod persistent;
+pub mod persistent_owner;
+#[cfg(all(feature = "experimental-screenpad-brightness", test))]
+mod screenpad_transaction;
+#[cfg(feature = "experimental-screenpad-brightness")]
+pub mod screenpad_trial;
 #[cfg(feature = "experimental-display-writes")]
 pub mod watchdog;
 
@@ -22,6 +29,14 @@ pub struct DisplayOutput {
     pub primary: bool,
     /// KScreen's current output priority; this is not a stable identifier.
     pub priority: u32,
+    /// Scale factor applied to this output.
+    pub scale: f64,
+    /// KScreen rotation value for this output.
+    pub rotation: u32,
+    /// KScreen output ID used as this output's replication source, or zero for none.
+    pub replication_source: i32,
+    /// Whether KScreen follows the output's preferred mode automatically.
+    pub follow_preferred_mode: bool,
     /// Current mode when KScreen reports a selected mode.
     pub current_mode: Option<DisplayMode>,
     /// Position in the current desktop layout, in pixels.
@@ -52,7 +67,60 @@ pub struct DisplayPosition {
 
 /// Query the current KScreen output inventory without changing the display layout.
 pub fn inventory_displays() -> io::Result<Vec<DisplayOutput>> {
-    inventory_displays_using(Path::new("kscreen-doctor"))
+    inventory_displays_using(default_helper_policy().kscreen_doctor())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayHelperPolicy {
+    kscreen_doctor: &'static Path,
+    #[cfg(feature = "experimental-display-writes")]
+    setsid: &'static Path,
+}
+
+impl DisplayHelperPolicy {
+    pub(crate) const fn new(
+        kscreen_doctor: &'static Path,
+        #[cfg(feature = "experimental-display-writes")] setsid: &'static Path,
+    ) -> Self {
+        Self {
+            kscreen_doctor,
+            #[cfg(feature = "experimental-display-writes")]
+            setsid,
+        }
+    }
+
+    pub(crate) const fn kscreen_doctor(self) -> &'static Path {
+        self.kscreen_doctor
+    }
+
+    #[cfg(feature = "experimental-display-writes")]
+    pub(crate) const fn setsid(self) -> &'static Path {
+        self.setsid
+    }
+}
+
+fn default_helper_policy() -> DisplayHelperPolicy {
+    #[cfg(feature = "packaged-helper-paths")]
+    let kscreen_doctor = Path::new(env!("DUO_COMPILED_KSCREEN_DOCTOR_PATH"));
+    #[cfg(not(feature = "packaged-helper-paths"))]
+    let kscreen_doctor = Path::new("kscreen-doctor");
+
+    #[cfg(all(
+        feature = "experimental-display-writes",
+        feature = "packaged-display-writes"
+    ))]
+    let setsid = Path::new(env!("DUO_COMPILED_SETSID_PATH"));
+    #[cfg(all(
+        feature = "experimental-display-writes",
+        not(feature = "packaged-display-writes")
+    ))]
+    let setsid = Path::new("setsid");
+
+    DisplayHelperPolicy::new(
+        kscreen_doctor,
+        #[cfg(feature = "experimental-display-writes")]
+        setsid,
+    )
 }
 
 fn inventory_displays_using(program: &Path) -> io::Result<Vec<DisplayOutput>> {
@@ -177,11 +245,11 @@ fn parse_output(value: &Value) -> io::Result<DisplayOutput> {
     let name = string_field(value, "name")?.to_owned();
     let connected = bool_field(value, "connected")?;
     let enabled = bool_field(value, "enabled")?;
-    let priority = value
-        .get("priority")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| invalid_kscreen_data("invalid output priority"))?;
+    let priority = nonnegative_u32_field(value, "priority")?;
+    let scale = positive_f64_field(value, "scale")?;
+    let rotation = rotation_field(value)?;
+    let replication_source = nonnegative_i32_field(value, "replicationSource")?;
+    let follow_preferred_mode = bool_field(value, "followPreferredMode")?;
     let position = value
         .get("pos")
         .ok_or_else(|| invalid_kscreen_data("missing output position"))?;
@@ -197,6 +265,10 @@ fn parse_output(value: &Value) -> io::Result<DisplayOutput> {
         enabled,
         primary: enabled && priority == 1,
         priority,
+        scale,
+        rotation,
+        replication_source,
+        follow_preferred_mode,
         current_mode,
         position,
     })
@@ -256,13 +328,45 @@ fn integer_field(value: &Value, field: &str) -> io::Result<i64> {
         .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
 }
 
-fn positive_u32_field(value: &Value, field: &str) -> io::Result<u32> {
+fn positive_f64_field(value: &Value, field: &str) -> io::Result<f64> {
+    value
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn nonnegative_u32_field(value: &Value, field: &str) -> io::Result<u32> {
     value
         .get(field)
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
-        .filter(|value| *value > 0)
         .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn nonnegative_i32_field(value: &Value, field: &str) -> io::Result<i32> {
+    value
+        .get(field)
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| invalid_kscreen_data(format!("missing or invalid {field}")))
+}
+
+fn rotation_field(value: &Value) -> io::Result<u32> {
+    let rotation = nonnegative_u32_field(value, "rotation")?;
+    if !matches!(rotation, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128) {
+        return Err(invalid_kscreen_data("missing or invalid rotation"));
+    }
+    Ok(rotation)
+}
+
+fn positive_u32_field(value: &Value, field: &str) -> io::Result<u32> {
+    let parsed = nonnegative_u32_field(value, field)?;
+    if parsed == 0 {
+        return Err(invalid_kscreen_data(format!("missing or invalid {field}")));
+    }
+    Ok(parsed)
 }
 
 fn invalid_kscreen_data(message: impl Into<String>) -> io::Error {
@@ -360,6 +464,10 @@ mod tests {
             enabled,
             primary,
             priority: if primary { 1 } else { 2 },
+            scale: 1.0,
+            rotation: 1,
+            replication_source: 0,
+            follow_preferred_mode: false,
             current_mode: (connected && enabled).then(|| DisplayMode {
                 id: format!("mode-{name}"),
                 width: 1920,

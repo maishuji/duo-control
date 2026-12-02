@@ -235,12 +235,14 @@ failures regardless of the score.
 
 ## 7. Recommended next action
 
-The owner's exact GX650RX has a [read-only hardware inventory](hardware-inventory.md),
-and the Rust binary exposes fixture-testable `devices` inventory plus read-only
-`status` that refuses zero or multiple candidates and labels a sole candidate's
-identity unverified. The legacy `lsblk` practice command has been retired. Next,
-continue gathering internal-keyboard identity criteria before any production
-writer selects a device. Specialist profiles remain optional; if created later,
-use them to review the installed `asusd` API, authorization, trigger coexistence,
-and exact-model evidence. Do not start the GUI or a privileged writer before the
-[plan's gates](zephyrus-duo-plan.md#7-milestones-and-exit-gates).
+The owner's exact GX650RX has a detailed [hardware inventory](hardware-inventory.md).
+The default Rust binary exposes read-only keyboard, touchpad, and display
+inventory; separate experimental features expose guarded `asusd` brightness and
+KScreen timed-display paths. One repeated keyboard trial and one three-second X11
+display restoration are narrowly hardware-validated. Next, complete the keyboard
+acceptance matrix, remaining fake-backed display failure/race review, and an
+independent security/evidence review. Wayland display acceptance requires its own
+explicitly authorized session. Specialist profiles remain optional; use them to
+review these gates before starting the GUI or package enablement. The legacy
+`lsblk` practice command remains retired; do not introduce a privileged fallback
+writer. See the [milestones](zephyrus-duo-plan.md#7-milestones-and-exit-gates).

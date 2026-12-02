@@ -1,6 +1,6 @@
 # Phase 0 hardware inventory: GX650RX
 
-Status: **partial; evidence is surface-specific**, inventory begun 2026-10-07 and updated 2026-10-11. The owner confirmed that this is the target machine. The record documents narrowly tested keyboard-brightness and X11 display-output operations, not model-wide support.
+Status: **partial; evidence is surface-specific**, inventory begun 2026-10-07 and updated 2026-10-12. The owner confirmed that this is the target machine. The record documents narrowly tested keyboard-brightness and X11 display-output operations, including one corrected Duo Control timed restore, not model-wide or Wayland support.
 
 ## Target configuration
 
@@ -45,7 +45,7 @@ After the owner confirmed no external keyboard was connected, and explicitly app
 
 ### Approved Duo Control adapter trial
 
-On 2026-10-11, the owner separately approved a bounded Duo Control adapter trial after software gates. Read-only preflight confirmed the GX650RX identity, one `asus::kbd_backlight` candidate, USB `0b05:19b6`, HID `asus` driver, brightness `2/3`, and trigger `[none]`; `asusd` was active. Using the non-default `experimental-writes` build and explicit `--experimental-write` flag, Duo Control requested level `1`. Its JSON reported requested and observed level `1`, and sysfs readback showed `1` with trigger still `[none]`. At the owner's request, level `2` was restored before repeating the `2 -> 1` transition; the owner then confirmed visibly lower keyboard-backlight brightness. Duo Control restored level `2`; the final readback showed `2/3` and trigger `[none]`. No direct sysfs setter, trigger change, daemon restart, or permission change was used. This validates only the tested level-1 decrease and restoration through the recorded Duo Control code on this exact machine. A later report that the NumberPad appeared activated was corrected by the owner: this was a mistaken observation, and no NumberPad-specific command was issued during the trial. The NumberPad state before and after the trial was not verified as part of this test. On closer inspection, the owner noticed no visible change on the Duo secondary screen during this keyboard-brightness trial and noted that a future test would need a more clearly visible change than a small brightness adjustment. No Duo Control display operation was tested in this trial; RGB effects have not been reported. Duo Control display behavior and RGB side effects remain unvalidated. Other levels, hotkeys, lifecycle/coexistence, suspend/resume, and release readiness are not validated. The code revision under test was `a185412`.
+On 2026-10-11, the owner separately approved a bounded Duo Control adapter trial after software gates. Read-only preflight confirmed the GX650RX identity, one `asus::kbd_backlight` candidate, USB `0b05:19b6`, HID `asus` driver, brightness `2/3`, and trigger `[none]`; `asusd` was active. Using the non-default `experimental-writes` build and explicit `--experimental-write` flag, Duo Control requested level `1`. Its JSON reported requested and observed level `1`, and sysfs readback showed `1` with trigger still `[none]`. At the owner's request, level `2` was restored before repeating the `2 -> 1` transition; the owner then confirmed visibly lower keyboard-backlight brightness. Duo Control restored level `2`; the final readback showed `2/3` and trigger `[none]`. No direct sysfs setter, trigger change, daemon restart, or permission change was used. This validates only the tested level-1 decrease and restoration through the recorded Duo Control code on this exact machine. A later report that the NumberPad appeared activated was corrected by the owner: this was a mistaken observation, and no NumberPad-specific command was issued during the trial. The NumberPad state before and after the trial was not verified as part of this test. On closer inspection, the owner noticed no visible change on the Duo secondary screen during this keyboard-brightness trial and noted that a future test would need a more clearly visible change than a small brightness adjustment. No Duo Control display operation was tested in this keyboard trial; RGB effects have not been reported. A later, separately authorized display-watchdog trial is recorded below and does not broaden the keyboard result. This 2026-10-11 CLI trial did not test other levels, hotkeys, lifecycle/coexistence, suspend/resume, or release readiness; a later GUI report covers visible levels `0..=3` only. The code revision under test was `a185412`.
 
 `asusd` was already running during the original inventory. Do not choose a production write route merely because sysfs appears writable to some caller. The follow-up read-only D-Bus inspection below adds evidence about the installed daemon, but does not establish a safe writer.
 
@@ -74,7 +74,172 @@ On 2026-10-11, after the owner explicitly authorized a brief X11 test, read-only
 
 After a separate explicit authorization, a KScreen CLI test disabled `DisplayPort-0`, waited three seconds, then restored its discovered mode (`3840×1100@60.02`), position (`0,2400`), and enabled state in one configuration command. The owner confirmed that the lower screen went dark for three seconds and returned. A final KScreen JSON read and `xrandr --query` both reported `eDP` still primary and `DisplayPort-0` enabled at the original mode and position. An intermediate KScreen command log showed the disabled output with priority `0`; the subsequent final readbacks showed priority `2` and the original geometry. The numeric output and mode identifiers were discovered for this session and are not stable identifiers.
 
-These owner-observed tests confirm that `DisplayPort-0` drives the lower Duo screen on this exact X11 session and that both tested XRandR and KScreen CLI off/restore sequences returned to the prior layout. The KScreen trial validates only this manual operation on this session; it is not a Duo Control display command or backend, and it does not validate another session type. No raw EDID was read, and keyboard, RGB, or NumberPad behavior was not part of these display tests.
+These owner-observed tests confirm that `DisplayPort-0` drives the lower Duo screen on this exact X11 session and that both tested XRandR and manual KScreen off/restore sequences returned to the prior layout.
+
+### Approved Duo Control display-watchdog trial
+
+On 2026-10-12, the owner explicitly approved one three-second trial of the feature-gated `display-disable` command. Read-only preflight confirmed `DisplayPort-0` connected, enabled, non-primary, in session-specific mode `103` at `0,2400`, with `eDP` primary. The first attempt disabled the lower output, but the watchdog refused restoration because KScreen reported the disabled output with no current mode and position `0,0`; the saved mode and position were immediately reapplied manually and final readback confirmed the original layout. No automatic retry was made.
+
+The implementation was then corrected to accept KScreen's cleared target state only while the connector remains connected and all non-target outputs still match the pre-disable snapshot. It reapplies the saved mode and position and verifies final readback. Fake-backed tests passed before a separately approved retry. In that retry, the owner saw the lower panel return after three seconds, the command completed successfully, and final KScreen inventory reported `DisplayPort-0` enabled in mode `103` at `0,2400` with `eDP` still primary.
+
+This validates only the corrected bounded Duo Control operation on this exact GX650RX X11 session. It does not validate Wayland, another layout or model, repeated/lifecycle operation, package enablement, raw EDID mapping, or absence of every possible side effect. Keyboard, RGB, and NumberPad behavior were not part of this display acceptance.
+
+### Owner-observed GTK timed-off trial (2026-10-17)
+
+After authorizing an experimental GUI three-second trial, the owner confirmed the lower screen went dark and returned after about three seconds. The trial used the `duo-control-gui` binary built from `944e1aa` with `gui,experimental-display-writes` under KDE/X11. Before launch, read-only `duo-control displays --json` recorded `DisplayPort-0` connected, enabled, non-primary, at 3840×1100 mode `103` and position `0,2400`; `eDP` was connected, enabled, primary, at 3840×2400 mode `90` and position `0,0`. The GUI process exited normally; it printed only an existing GTK configuration warning, not a watchdog success or error message. Five seconds after GUI exit, the complete parsed KScreen JSON inventory matched the pre-trial snapshot and no GUI process remained. The owner then confirmed the visible three-second off/return. The final snapshot and observation establish this narrow result, not the sequence of internal watchdog events, crash/session-loss recovery, persistence, a physical-brightness writer, other layouts/models, or release readiness. No `asus_screenpad` write was made.
+
+### Read-only lower-panel brightness backend check (2026-10-17)
+
+`/sys/class/backlight/asus_screenpad` again reported requested/actual `92/235`, with root-owned mode `0644` for `brightness`; this is a candidate, not visible mapping evidence. `brightnessctl` is not installed. KDE PowerDevil exposes `org.kde.Solid.PowerManagement.Actions.BrightnessControl` on the user bus with global `brightness`, `brightnessMax`, `brightnessSteps`, and setter methods, but no per-output selection in the inspected signature. Read-only calls returned `12`, `255`, and `20` respectively; the first two match the `amdgpu_bl0` backlight underneath the primary eDP connector, not the ScreenPad candidate. The KDE interface is therefore not an established lower-panel writer. No setters were invoked, permissions changed, or packages installed.
+
+### Owner-observed ScreenPad backlight trial (2026-10-17)
+
+The owner separately approved a single, attended `asus_screenpad` native brightness increase from a freshly rechecked requested/actual `92/92` to `160/235` for three seconds, followed by restoration to `92`. An ignored one-off Python script was fake-tested (five unprivileged cases, including parent death after arming and a second termination signal during recovery), then copied to a root-owned, mode-`0500` file in a mode-`0700` temporary `/run` directory; the owner reported the staged SHA-256 matched the reviewed script. The script ran under isolated Python via `sudo`, with exact GX650RX DMI/sysfs-path and native-level preflights. Its detached worker reported `CHANGED 160 160`, `RESTORED 92 92`, and `TRIAL COMPLETE`; the owner then read `asus_screenpad` requested/actual `92/92` and primary-panel `amdgpu_bl0` requested/actual `12/12`. An independent read-only check confirmed these values and found no trial worker. The owner **saw the lower screen brighten temporarily**; the main-panel requested/actual readback remained `12/12`. This supports the ScreenPad backlight path for the tested increase/restoration on this exact unit; it does not validate all native levels, a safe non-black minimum, concurrent writers, suspend/crash recovery, or a normal-user GUI setter. No permission or system policy was changed. The root-owned temporary `/run` copy must be removed after the owner confirms cleanup.
+
+Read-only introspection of systemd 252's active X11 logind session (`seat0`) showed `org.freedesktop.login1.Session.SetBrightness(ssu)` (two strings and an unsigned value). This is a candidate system-bus route for per-device control, not proof of its argument semantics, authorization for this user, or behavior on `asus_screenpad`; none of those has been tested. Investigate it with fake/disposable-bus tests and a *separately authorized* bounded live trial before selecting it over a narrowly scoped helper; the earlier root-only trial is not approval to invoke this setter.
+
+## J9 surface/session inventory refresh (2026-11-18)
+
+**Read-only inventory, not action admission.** J9's original gate is confirmed
+surface identity/current routing on GX650RX, with API, saved-state and return
+boundaries documented for each targeted session, without requiring a write.
+J10's independently authenticated host owner and working routing setters are
+separate requirements. Neither is inferred from this inventory.
+
+### Current topology and physical-device provenance
+
+Fresh DMI reads identify `ASUSTeK COMPUTER INC.`, product
+`ROG Zephyrus Duo 16 GX650RX_GX650RX`, board `GX650RX`. Bounded read-only
+KScreen JSON and XRandR properties agree on **three**, not two, connected
+outputs in a `5760 × 3500` framebuffer:
+
+| Output | Current position | Current mode | Identity evidence / physical interpretation |
+|---|---|---|---|
+| `eDP` | `(1920,0)` | `3840 × 2400`, approximately 120 Hz, primary in XRandR | XRandR EDID digest equals DRM `card0-eDP-1`; historical owner-confirmed upper built-in panel |
+| `DisplayPort-0` | `(1920,2400)` | `3840 × 1100`, approximately 60.02 Hz | XRandR EDID digest equals DRM `card0-DP-1`; historical owner-confirmed lower built-in panel |
+| `HDMI-1-0` | `(0,0)` | `1920 × 1080`, 60 Hz | Distinct XRandR EDID; its physical screen/location has not been owner-confirmed in this refresh |
+
+All three KScreen records report scale `1`, rotation `1`. The queried JSON
+`primary` key was absent, so primary is attributed to XRandR, not guessed from
+KScreen. No off/on, remapping, brightness or shortcut action was invoked.
+
+EDID SHA256 identifiers (raw serial fields are not published):
+
+- `eDP`: `a26a5e332b15ec3e8ed61d3143a71c5c2814a1d619183e91d791b30e17f96b1e`
+- `DisplayPort-0`: `3ed963d20c5b087016f3fa184e5b70da2d92f854fbca0d2056f4d77e1449129f`
+- `HDMI-1-0`: `07f41c3bffc2984b8588b3e0171facef86e2db12cf3cda37972b72cc7f0f428e`
+
+These identify observed bytes, not authenticated physical panels or guaranteed
+persistent identities. DRM card numbers, output names and XInput/event IDs can
+change. The built-in DRM paths currently descend from PCI `0000:06:00.0`.
+The XRandR HDMI output was not joined to a DRM sysfs connector in this check;
+no cross-backend identity is claimed for it.
+
+| Input surface | Non-ephemeral candidate metadata | Current read-only distinction |
+|---|---|---|
+| Lower finger touch | I²C `ELAN9009:00`, HID `04f3:2a5a`, exact input name `ELAN9009:00 04F3:2A5A`; parent under `AMDI0010:01/i2c-1` | XInput 20 / event12 at capture; physical input metadata only, no event node opened |
+| Stylus | Same ELAN HID parent, separate `Stylus` input | XInput 21 / event15; identity matrices, no hover/contact/click acceptance |
+| Physical NumberPad touchpad | I²C `ASUE140F:00`, HID `04f3:31f7`, parent under `AMDI0010:00/i2c-0` | Touchpad XInput 18 / event5; tapping readback `1`; distinct Mouse/Keyboard inputs share the HID parent |
+| Driver-created NumberPad | Virtual sysfs parent, input VID:PID `0000:0000` | Pointer/keyboard XInput 25/26 share event31; not a second physical touchpad or proof of current activation |
+
+Other ELAN inputs labelled `UNKNOWN` were observed under the same HID parent;
+they are not silently selected as finger/stylus devices. Neither I²C naming nor
+VID:PID alone proves uniqueness across replacement or authorizes a setter.
+
+The finger Coordinate Transformation Matrix is identity. Its current libinput
+Calibration Matrix readback is:
+
+```text
+0.666667  0         0.333333
+0         0.685714  0
+0         0         1
+```
+
+The default calibration and both stylus matrices are identity. Numerically the
+finger calibration is consistent, within printed rounding, with the upper
+built-in rectangle in the new framebuffer: width `3840/5760`, X offset
+`1920/5760`, height `2400/3500`. This is **inference from readback**, not a fresh
+physical routing observation, causal attribution or a proposed setter. The
+owner's earlier lower-to-upper centre/top-corner confirmations apply to the
+recorded earlier layout, not automatically to this changed three-output layout.
+The fixed `~/.cache/duo-touch-state` currently contains `top`; it remains saved
+script intent, not readback or an acknowledgement. Its earlier `bottom` value
+is historical, not the current value.
+
+Read-only brightness metadata is now ScreenPad requested/actual `11/11`, max
+`235`, and eDP `12/12`, max `255`. The earlier approved `92→160→92` trial is
+historical evidence for the named path only; these fresh values do not establish
+who changed them or a safe new brightness range.
+
+### KDE configured shortcuts versus current registrations
+
+On installed KGlobalAccel **5.103.0-1**, all three previously identified script
+configuration groups now match registered component IDs exactly. Two reference
+`change_brightness_backlight_screenplus`; one references
+`toggle_touch_and_pen_map_screen`. Each has a non-`none` current `_launch`
+assignment on disk, one action returned by `allActionsForComponent`, one action
+with shortcut keys, and component `isActive=true`. PowerDevil is a positive
+control: ten actions, nine with shortcut keys, active. Actual private bindings,
+component paths and command arguments are deliberately not published. The
+shortcut config was byte-identical before/after the investigation.
+
+The queries used `busctl --user --auto-start=no --timeout=3 --json=short` and
+only introspection, `allMainComponents`, `allActionsForComponent`, lookup-only
+`getComponent`, `shortcutKeys` and component `isActive`. One-element component
+arguments and full four-string descriptors produced equal action lists. No
+registration, activation, shortcut press, settings reload or script execution
+was performed. The earlier empty-list result **does not reproduce**. No captured
+historical state establishes its cause, so it is not described as fixed or
+attributed to a particular login, daemon restart or parser error.
+
+The [matching-version source](https://sources.debian.org/src/kglobalaccel/5.103.0-1/src/runtime/)
+clarifies the interpretation: `allMainComponents` enumerates registry components;
+`allActionsForComponent` skips fresh/intermediate shortcuts, not simply all
+inactive ones. `Component::isActive` checks whether a shortcut is present.
+Settings loading reconstructs components and action entries; `.desktop` service
+actions have a separate presence path. Thus a file group, enumerated component,
+action list, active registration and successful script invocation are different
+evidence. Source archives were SHA256-checked against APT source metadata before
+private extraction; the unavailable maintainer public key prevented independent
+signature verification. No package was installed or source executed.
+
+### Session, persistence and return evidence classification
+
+| Scope | API and saved-state inventory | Return/recovery evidence and limits |
+|---|---|---|
+| Current KDE/X11 | Active local logind session on seat0; XInput exposes both finger matrices; KScreen/XRandR expose geometry. Shortcut assignments persist in a config file and current registrations exist. | No host routing writes in this refresh. XInput properties are current server/device state, not a reboot-persistent profile. A safe future return needs both matrices and fresh device/layout/session evidence; saved labels or the script cache cannot authorize it. |
+| Existing scripts | Static touch script resets calibration, maps an output, applies fixed Y ratios, ignores setter failures and saves intent; may start finite detached device watchers. Brightness script writes through `sudo tee`. | No durable acknowledged snapshot or independently authenticated recovery endpoint. A watcher that maps a late device is not a restoration owner. Neither script was run or edited. |
+| Historical target trials | Earlier owner-confirmed X11 panel off/return and root-only brightness return are recorded above. | Exact past operations only, not routing restoration or current three-output recovery acceptance. |
+| Disposable X11 lab | Real virtual-property writes/readbacks and the original Rust evidence owner; independent live guardian endpoint survives subordinate supervisor loss. | [28-scenario evidence](x11-session-observation.md#live-guardian-recovery-after-subordinate-supervisor-loss-2026-11-15), including refusals; guardian loss is not recovered. Synthetic property/identity, not host ELAN authority or persistent restart adoption. |
+| KDE Wayland | Not the current session; installed KWin Wayland is not API evidence. No verified touchscreen-output action/return contract. | Unavailable for this project's routing backend. No session switch, Wayland trial or support claim; dedicated future scope remains separate. |
+| Stylus / relative mode | Stylus identity/readbacks inventoried separately; absolute matrices do not implement relative navigation. | Neither has physical behavioral acceptance. No pen tests or relative-mode support inferred from finger observations. |
+
+Configured persistence is established only as file contents plus this session's
+registration. Survival across a fresh login/reboot and successful invocation
+have not been tested; neither service nor session was restarted to investigate.
+The [trusted launch proposal](x11-session-observation.md#attested-launch-experiment-preparation-2026-11-15)
+is a J10 action-admission dependency, not a prerequisite for recording J9's
+read-only inventory or a reason to install a broker during inventory.
+
+### Exact remaining J9 gate
+
+J9 remains **75%, not 100%**: the original requirement to confirm the **current**
+surfaces/routing on the target is not met for this changed topology. Readbacks
+and historical confirmation cannot establish the physical identity/location of
+the newly observed HDMI surface or the finger's current physical destination.
+The initial two-connected-output routing planner would also refuse this third
+connected output; do not disconnect it, run a shortcut or change matrices merely
+to obtain a passing inventory.
+
+The smallest owner action is an observation only, with no setting change:
+identify which physical screen is `HDMI-1-0`, and report where ordinary touches
+at the lower built-in panel's centre, top-left and top-right land in the current
+three-screen layout. No event recorder, stylus trial, shortcut activation,
+calibration, logout or broker deployment is requested. If the layout changes
+before that observation, pair it with a fresh read-only inventory. This can
+close the current-routing inventory evidence gap; it cannot close J10's safe
+write/recovery gate. Historical shortcut emptiness remains unexplained rather
+than becoming a new reason to mutate the desktop.
 
 ## Touchpad NumberPad investigation
 
@@ -283,6 +448,63 @@ Status is **Owner-confirmed; limited** for this exact NumberPad configuration, n
 
 The subsequent Rust `touchpads` inventory reads sysfs names/HID metadata only. Its per-candidate `numberpad: "unverified"` value describes what automatic discovery can establish; it does not contradict this separately recorded owner observation or infer current enabled state.
 
+### NumberPad read-only preflight (2026-10-20)
+
+After the owner authorized a manual key-map and recovery check in a blank,
+unsaved local text field, the agent performed only service/configuration/source
+and X11 property queries. No pad activation, event capture, injected keys,
+service restart, or settings write was performed.
+
+- `systemctl --user show asus_numberpad_driver@<owner>.service` reports
+  `ActiveState=active`, `SubState=running`, `Result=success`, and `NRestarts=0`
+  for the current service lifetime, with `Restart=on-failure`. Its command still
+  selects the installed `gx551` layout; only the persistent display-session
+  drop-in is loaded, with `DISPLAY=:0`. Running does not establish usable input.
+- Static inspection of `/usr/share/asus-numberpad-driver/layouts/gx551.py`
+  shows this five-row, four-column layout (repeated cells are intentional in the
+  file, not proof of exact physical alignment):
+
+  ```text
+  Num_Lock  /  *  -
+  7         8  9  +
+  4         5  6  +
+  1         2  3  Enter
+  0         0  .  Enter
+  ```
+
+- Stored `numberpad_dev` settings are `activation_time=1`,
+  `enabled_touchpad_pointer=3`, `key_repetitions=0`, `multitouch=0`,
+  `sys_numlock_enables_numpad=1`, and `touchpad_disables_numpad=1`.
+  These are configuration values, not an observation of current activation.
+- `xinput list-props 'ASUE140F:00 04F3:31F7 Touchpad'` reports
+  `Device Enabled=1` and `libinput Tapping Enabled=1`; its reported tapping
+  default is `0`. This is a current property baseline, not a pointer-behavior
+  test. `xinput list --name-only` also lists a NumberPad-named device, which
+  does not prove key output or physical mapping.
+- In the installed `numberpad.py`, `activate_numpad()` lines 1336–1363 calls
+  `set_touchpad_prop_tap_to_click(0)` for pointer mode `3`;
+  `deactivate_numpad()` lines 1366–1380 sets it to `1`, not a saved starting
+  value. That matches today's tapping baseline only. Source inspection does
+  not prove every desktop setter or hardware write succeeds. Do not change the
+  user's tapping preference for this test.
+
+SHA-256 fingerprints for the inspected installed source (not executed or
+imported by this check):
+
+```text
+numberpad.py  c0c368decc84af0e2209a45baaab9295b5c20d2f2eff23ca3fa8a3fc1557237f
+gx551.py      d02606aed78bb16dd9f00967db0f79bb86e1508237b9f56cf9011b74b0b5dd63
+```
+
+After this preflight and the authorized manual-check instructions, the owner
+reported that the NumberPad “works perfectly.” Record this as a successful
+owner-reported manual check on this GX650RX through the existing external
+driver, extending the earlier activation/usability confirmation. The report
+was overall rather than an itemized key-by-key, decimal/Enter, and pointer
+restoration record; do not invent individual measurements. No input-event
+capture was performed. Future-session persistence, suspend/resume, and a
+Duo Control NumberPad writer are not validated by this result.
+
 ### Read-only investigation checkpoint
 
 On 2026-10-10, the descriptor fingerprint was rechecked and matched the recorded snapshot. The currently selected source/metadata path has reached the following evidence gates; generic continuation requests do not authorize crossing them.
@@ -303,9 +525,10 @@ ASUS's model-specific driver listing establishes vendor-published Windows Number
 
 ## Evidence limits and next gates
 
-- Separately approved `asusctl` low/med trials validated visible dimming and restoration via the installed ASUS path. A further specifically approved Duo Control trial on 2026-10-11 requested native level `1` from initial level `2`, received a matching D-Bus readback, and was visibly confirmed by the owner; the starting level was restored and final readback was `2` with trigger `[none]`. The owner asked for one retry, which was performed after restoring level `2`. This hardware-validates only the level-1 decrease/restoration behavior through Duo Control on this exact unit and code revision `a185412`. The owner later corrected the impression that NumberPad had become active: that observation was mistaken, and no NumberPad-specific command was issued; this trial did not verify NumberPad state. On closer inspection, the owner noticed no visible Duo-screen change during this keyboard-brightness trial and said a future test should produce a more clearly visible effect than a small brightness adjustment. In separate X11 tests recorded below, the owner confirmed the lower Duo panel maps to `DisplayPort-0` and visibly went dark for three seconds during both XRandR and KScreen CLI off/restore trials. These tests did not exercise a Duo Control display backend. RGB side effects remain unreported. Other levels, hotkey/daemon coexistence, suspend/resume, and release readiness remain untested. Further hardware writes require their own explicit approval and bounded rollback plan. The NumberPad service display environment and runtime diagnostic settings were separately authorized, and the installed driver was started once; the owner confirmed NumberPad activation/usability but not all side effects.
+- Separately approved `asusctl` low/med trials validated visible dimming and restoration via the installed ASUS path. A further specifically approved Duo Control trial on 2026-10-11 requested native level `1` from initial level `2`, received a matching D-Bus readback, and was visibly confirmed by the owner; the starting level was restored and final readback was `2` with trigger `[none]`. The owner asked for one retry, which was performed after restoring level `2`. This hardware-validates only the level-1 decrease/restoration behavior through Duo Control on this exact unit and code revision `a185412`. The owner later corrected the impression that NumberPad had become active: that observation was mistaken, and no NumberPad-specific command was issued; this trial did not verify NumberPad state. On closer inspection, the owner noticed no visible Duo-screen change during this keyboard-brightness trial and said a future test should produce a more clearly visible effect than a small brightness adjustment. In the earlier manual X11 tests recorded above, the owner confirmed the lower Duo panel maps to `DisplayPort-0` and visibly went dark for three seconds during both XRandR and KScreen CLI off/restore trials. A later corrected Duo Control display-watchdog trial then completed one owner-confirmed three-second restore on the same X11 session. RGB side effects remain unreported. That CLI trial did not test other levels, hotkey/daemon coexistence, suspend/resume, or release readiness; the later GUI report below covers visible `0..=3` behavior only. Further hardware writes require their own explicit approval and bounded rollback plan. The NumberPad service display environment and runtime diagnostic settings were separately authorized, and the installed driver was started once; the owner confirmed NumberPad activation/usability but not all side effects.
+- On 2026-10-20 the owner reported that the experimental `make gui-keyboard` GUI on the recorded GX650RX works well and visibly applies native levels `0..=3`: `0` turns the keyboard light off, `3` is brightest, and `1 < 2 < 3`. This is owner-reported physical behavior through the GUI, additional to the 2026-10-11 CLI `2 → 1 → 2` evidence above. No exact GUI action sequence, final level/trigger, captured readback, or observations of RGB, NumberPad, displays, hotkeys, daemon restarts, or session transitions accompanied the report. The earlier approval was for an attended bounded GUI `2 → 1 → 2` trial; do not infer authorization for other future tests or production readiness from this report. A separate read-only `duo-control status --json` check after the report observed the candidate at `3/3`, trigger `none`; the CLI still labels identity `unverified`. This snapshot is not the GUI's captured readback or proof of the test sequence or its final restoration.
 - `asusctl --version` reported version 6.1.12 but also printed CLI help. `asusd --version` unexpectedly attempted to read `/etc/asusd/asusd.ron`, received permission denied, and panicked. Do not rerun that command as a version probe or infer daemon API compatibility from it.
 - A previous Zed terminal snapshot resolved `/usr/bin/cargo` 1.65 and `/usr/bin/rustc` 1.63 because `~/.cargo/bin` was absent from `PATH`; this is not the project's supported build toolchain. The project now declares Rust 1.89 as its minimum and documents the validated development checks in the [project README](../README.md#development--testing). Software tests do not imply physical hardware acceptance.
-- The target configuration, installed `asusd` version (6.1.12), current KDE/X11 session, product name (`Duo Control`), and Rust 1.89 minimum are recorded elsewhere in this inventory or the [project README](../README.md). The owner reports no external keyboard connected; combined with the ASUS N-Key identity and hardwired-port metadata, the observed device is the strong working candidate for the built-in keyboard. This is enough to identify the candidate for discussion, not an authoritative mapping or production writer allowlist. The approved low/med `asusctl` test and the separate Duo Control level-1 trial visibly dimmed the built-in keyboard and restored its starting setting. This closes the exact-unit visible-behavior gate only for those tested operations. The owner corrected the mistaken impression that NumberPad appeared active; no NumberPad-specific command was issued, and NumberPad state was not part of this trial. On closer inspection, the owner noticed no visible Duo-screen change during the keyboard-brightness trial. Separate X11 XRandR and KScreen CLI tests confirmed the lower panel mapping and three-second off/restore, but no Duo Control display backend was tested. RGB effects are unreported; no NumberPad state was verified during the brightness test. Production writer security, other brightness levels, and long-term coexistence remain open. Any further test requires its own specific approval and a clear rollback plan. GUI acceptance and Debian 13 packaging remain separate validation gates.
+- The target configuration, installed `asusd` version (6.1.12), current KDE/X11 session, product name (`Duo Control`), and Rust 1.89 minimum are recorded elsewhere in this inventory or the [project README](../README.md). The owner reports no external keyboard connected; combined with the ASUS N-Key identity and hardwired-port metadata, the observed device is the strong working candidate for the built-in keyboard. This is enough to identify the candidate for discussion, not an authoritative mapping or production writer allowlist. The approved low/med `asusctl` test and the separate Duo Control level-1 trial visibly dimmed the built-in keyboard and restored its starting setting. This closes the exact-unit visible-behavior gate only for those tested operations. The owner corrected the mistaken impression that NumberPad appeared active; no NumberPad-specific command was issued, and NumberPad state was not part of this trial. On closer inspection, the owner noticed no visible Duo-screen change during the keyboard-brightness trial. Separate X11 XRandR and manual KScreen tests confirmed the lower panel mapping; the later corrected Duo Control display-watchdog trial also completed one owner-confirmed three-second restore on that X11 session. RGB effects are unreported; no NumberPad state was verified during the brightness test. Production writer security and long-term coexistence remain open; a later GUI report above covers visible native levels `0..=3` but not these gates. Any further test requires its own specific approval and a clear rollback plan. Detailed GUI accessibility and Debian 13 packaging remain separate validation gates.
 
 See the [implementation plan](zephyrus-duo-plan.md) for the staged safety and acceptance gates. Fixture-based software inventory is not additional hardware validation and does not broaden the owner-confirmed NumberPad observation or resolve the keyboard-backlight gates.
