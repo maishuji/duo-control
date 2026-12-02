@@ -235,6 +235,7 @@ mod tests {
 
     #[test]
     fn owner_drop_releases_lock_while_forked_child_keeps_descriptor() {
+        use std::ffi::c_void;
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
@@ -242,8 +243,8 @@ mod tests {
         unsafe extern "C" {
             fn fork() -> c_int;
             fn kill(pid: c_int, signal: c_int) -> c_int;
-            fn read(fd: c_int, buffer: *mut u8, count: usize) -> isize;
-            fn write(fd: c_int, buffer: *const u8, count: usize) -> isize;
+            fn read(fd: c_int, buffer: *mut c_void, count: usize) -> isize;
+            fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize;
             fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
             fn _exit(status: c_int) -> !;
         }
@@ -266,8 +267,8 @@ mod tests {
                 owner.unlock_in_acquiring_process();
                 let ready = 1u8;
                 let mut release = 0u8;
-                if write(child_fd, &ready, 1) != 1
-                    || read(child_fd, &mut release, 1) != 1
+                if write(child_fd, (&raw const ready).cast(), 1) != 1
+                    || read(child_fd, (&raw mut release).cast(), 1) != 1
                     || release != 2
                 {
                     _exit(43);

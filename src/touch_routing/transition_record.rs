@@ -125,9 +125,9 @@ fn decode_ack(payload: &[u8]) -> Result<Acknowledgement, HistoryError> {
         _ => return Err(HistoryError::Malformed),
     };
     let mut values = [0.0; 18];
-    for (value, chunk) in values.iter_mut().zip(payload[1..].chunks_exact(8)) {
-        let bits = u64::from_le_bytes(chunk.try_into().map_err(|_| HistoryError::Malformed)?);
-        *value = f64::from_bits(bits);
+    let (chunks, _) = payload[1..].as_chunks::<8>();
+    for (value, chunk) in values.iter_mut().zip(chunks) {
+        *value = f64::from_le_bytes(*chunk);
     }
     let readback = TouchProperties {
         calibration: TouchMatrix(std::array::from_fn(|i| values[i])),

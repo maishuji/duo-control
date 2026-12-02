@@ -229,16 +229,15 @@ fn inspect_expected(
             MAX_ENTRY_BYTES,
         )?);
     }
-    if let Some((expected_payload, expected_steps)) = expected {
-        if payload != expected_payload
+    if expected.is_some_and(|(expected_payload, expected_steps)| {
+        payload != expected_payload
             || steps.len() != expected_steps.len()
             || steps
                 .iter()
                 .zip(expected_steps)
                 .any(|(actual, expected)| &actual.bytes != expected)
-        {
-            return Err(invalid());
-        }
+    }) {
+        return Err(invalid());
     }
     let entries: Vec<&[u8]> = steps.iter().map(|step| step.bytes.as_slice()).collect();
     let state = inspect_history(&prepared, &entries).map_err(|_| invalid())?;
