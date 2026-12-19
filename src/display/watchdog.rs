@@ -1490,49 +1490,272 @@ fn validate_restore_point(
             format!("restore point does not match {context}"),
         ));
     }
-    // DisplayPort-0 is the owner-mapped GX650RX lower panel only in this X11 layout.
-    // Guard it again inside the detached worker, not just before spawning it.
     if restore_point.name == "DisplayPort-0" {
-        let primary = outputs
-            .iter()
-            .filter(|output| {
-                output.name == "eDP"
-                    && output.connected
-                    && output.enabled
-                    && output.primary
-                    && output
-                        .current_mode
-                        .as_ref()
-                        .is_some_and(|mode| mode.width == 3840 && mode.height == 2400)
-            })
-            .count();
-        let target = outputs
-            .iter()
-            .find(|output| output.name == restore_point.name);
-        if primary != 1
-            || outputs
-                .iter()
-                .filter(|output| output.connected && output.enabled && output.primary)
-                .count()
-                != 1
-            || target.is_none_or(|output| {
-                output
-                    .current_mode
-                    .as_ref()
-                    .is_none_or(|mode| mode.width != 3840 || mode.height != 1100)
-                    || output.position != (super::DisplayPosition { x: 0, y: 2400 })
-                    || output.replication_source != 0
-            })
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "unsafe {context}: GX650RX lower output requires active primary eDP and confirmed X11 layout"
-                ),
-            ));
-        }
+        validate_gx650rx_lower_layout(outputs)?;
     }
     Ok(())
+}
+
+fn has_screenpad_ratio(output: &DisplayOutput) -> bool {
+    output.current_mode.as_ref().is_some_and(|mode| {
+        mode.height != 0 && u64::from(mode.width) * 55 == u64::from(mode.height) * 192
+    })
+}
+
+/// Check the owner-mapped GX650RX panel geometry independently of desktop origin.
+pub fn validate_gx650rx_lower_layout(outputs: &[DisplayOutput]) -> io::Result<()> {
+    let mut candidates = outputs
+        .iter()
+        .filter(|o| o.connected && o.enabled && !o.primary && has_screenpad_ratio(o));
+    if candidates.next().is_none_or(|o| o.name != "DisplayPort-0") || candidates.next().is_some() {
+        return Err(io::Error::other(
+            "Expected one active ScreenPad-shaped output on DisplayPort-0.",
+        ));
+    }
+    let mut primaries = outputs
+        .iter()
+        .filter(|o| o.connected && o.enabled && o.primary);
+    let layout_matches = primaries.next().is_some_and(|primary| {
+        primary.name == "eDP"
+            && primary
+                .current_mode
+                .as_ref()
+                .is_some_and(|mode| mode.width == 3840 && mode.height == 2400)
+            && primary.scale == 1.0
+            && primary.rotation == 1
+            && primary.replication_source == 0
+            && outputs
+                .iter()
+                .find(|o| o.name == "DisplayPort-0")
+                .is_some_and(|lower| {
+                    lower
+                        .current_mode
+                        .as_ref()
+                        .is_some_and(|mode| mode.width == 3840 && mode.height == 1100)
+                        && lower.scale == 1.0
+                        && lower.rotation == 1
+                        && lower.replication_source == 0
+                        && lower.position.x == primary.position.x
+                        && primary.position.y.checked_add(2400) == Some(lower.position.y)
+                })
+    }) && primaries.next().is_none();
+    if layout_matches {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected the lower panel directly below the primary eDP at native scale and rotation.",
+        ))
+    }
+}
+
+/// Derive the supported ScreenPad position from the current primary panel.
+/// The result is independent of the GUI lifetime and does not restore arbitrary layouts.
+pub fn lower_screen_power_state(outputs: &[DisplayOutput], session: &str) -> io::Result<bool> {
+    lower_screen_power_plan(outputs, session).map(|(enabled, _)| enabled)
+}
+
+fn lower_screen_power_plan(
+    outputs: &[DisplayOutput],
+    session: &str,
+) -> io::Result<(bool, super::DisplayPosition)> {
+    let primary = unique_output(outputs, "eDP")?;
+    let lower = unique_output(outputs, "DisplayPort-0")?;
+    let safe = session == "x11"
+        && primary.connected
+        && primary.enabled
+        && primary.primary
+        && outputs
+            .iter()
+            .filter(|o| o.connected && o.enabled && o.primary)
+            .count()
+            == 1
+        && primary.scale == 1.0
+        && primary.rotation == 1
+        && primary.replication_source == 0
+        && primary
+            .current_mode
+            .as_ref()
+            .is_some_and(|m| m.width == 3840 && m.height == 2400)
+        && lower.connected
+        && !lower.primary
+        && lower.scale == 1.0
+        && lower.rotation == 1
+        && lower.replication_source == 0;
+    if !safe {
+        return Err(io::Error::other(
+            "Lower screen control requires the supported X11 display layout.",
+        ));
+    }
+    let position = super::DisplayPosition {
+        x: primary.position.x,
+        y: primary
+            .position
+            .y
+            .checked_add(2400)
+            .ok_or_else(|| io::Error::other("Invalid display position"))?,
+    };
+    let invalid = || io::Error::other("Invalid display bounds; check KDE Display Configuration.");
+    let right = position.x.checked_add(3840).ok_or_else(invalid)?;
+    let bottom = position.y.checked_add(1100).ok_or_else(invalid)?;
+    for other in outputs.iter().filter(|o| o.enabled && o.name != lower.name) {
+        unique_output(outputs, &other.name)?;
+        let mode = other.current_mode.as_ref().ok_or_else(invalid)?;
+        if !other.connected
+            || other.scale != 1.0
+            || other.rotation != 1
+            || other.replication_source != 0
+            || mode.width == 0
+            || mode.height == 0
+        {
+            return Err(io::Error::other(format!(
+                "Cannot verify {} bounds; check scale, rotation and mirroring in KDE Display Configuration.",
+                other.name
+            )));
+        }
+        let x_end = other
+            .position
+            .x
+            .checked_add(i64::from(mode.width))
+            .ok_or_else(invalid)?;
+        let y_end = other
+            .position
+            .y
+            .checked_add(i64::from(mode.height))
+            .ok_or_else(invalid)?;
+        if other.position.x < right
+            && x_end > position.x
+            && other.position.y < bottom
+            && y_end > position.y
+        {
+            return Err(io::Error::other(format!(
+                "{} overlaps the lower screen; move it in KDE Display Configuration and refresh.",
+                other.name
+            )));
+        }
+    }
+    if lower.enabled {
+        validate_gx650rx_lower_layout(outputs)?;
+        if lower.current_mode.as_ref().is_none_or(|m| {
+            !m.refresh_rate_hz.is_finite() || (m.refresh_rate_hz - 60.0).abs() >= 0.1
+        }) {
+            return Err(io::Error::other(
+                "Only the native 60 Hz lower-screen mode is supported.",
+            ));
+        }
+    } else if outputs
+        .iter()
+        .any(|o| o.connected && o.enabled && !o.primary && has_screenpad_ratio(o))
+    {
+        return Err(io::Error::other(
+            "Another active screen matches the lower-panel ratio.",
+        ));
+    }
+    Ok((lower.enabled, position))
+}
+
+/// Explicitly enable or disable the owner-confirmed GX650RX lower panel on X11.
+/// On uses the native mode and current primary position, not process-local state.
+#[cfg(feature = "experimental-display-power")]
+pub fn set_lower_screen_power(enabled: bool, session: &str) -> io::Result<()> {
+    if std::fs::read_to_string("/sys/class/dmi/id/board_name")?.trim() != "GX650RX" {
+        return Err(io::Error::other(
+            "Lower screen control is only supported on GX650RX.",
+        ));
+    }
+    let program = super::default_helper_policy().kscreen_doctor();
+    set_lower_screen_power_using(enabled, session, program, b"duo-control.lower-screen-power")
+}
+
+// Linux releases the abstract address on close, including after a process crash.
+#[cfg(any(test, feature = "experimental-display-power"))]
+fn lower_screen_lock(name: &[u8]) -> io::Result<std::os::unix::net::UnixDatagram> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+    let address = SocketAddr::from_abstract_name(name)?;
+    // A concurrent fork can briefly retain the descriptor until exec.
+    let mut lock = UnixDatagram::bind_addr(&address);
+    for _ in 0..3 {
+        if !matches!(&lock, Err(error) if error.kind() == io::ErrorKind::AddrInUse) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+        lock = UnixDatagram::bind_addr(&address);
+    }
+    lock.map_err(|error| {
+        if error.kind() == io::ErrorKind::AddrInUse {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Another lower-screen change is in progress; wait and refresh before retrying.",
+            )
+        } else {
+            io::Error::new(
+                error.kind(),
+                format!("Cannot lock lower-screen controls: {error}"),
+            )
+        }
+    })
+}
+
+#[cfg(any(test, feature = "experimental-display-power"))]
+fn set_lower_screen_power_using(
+    enabled: bool,
+    session: &str,
+    program: &Path,
+    lock_name: &[u8],
+) -> io::Result<()> {
+    let _guard = lower_screen_lock(lock_name)?;
+    let before = super::inventory_displays_using(program)?;
+    let (current, position) = lower_screen_power_plan(&before, session)?;
+    if current == enabled {
+        return Ok(());
+    }
+    let arguments = if enabled {
+        vec![
+            OsString::from("output.DisplayPort-0.mode.3840x1100@60"),
+            OsString::from(format!(
+                "output.DisplayPort-0.position.{},{}",
+                position.x, position.y
+            )),
+            OsString::from("output.DisplayPort-0.enable"),
+        ]
+    } else {
+        vec![OsString::from("output.DisplayPort-0.disable")]
+    };
+    let latest = super::inventory_displays_using(program)?;
+    if latest.len() != before.len()
+        || before
+            .iter()
+            .any(|o| unique_output(&latest, &o.name).ok() != Some(o))
+    {
+        return Err(io::Error::other(
+            "Display layout changed before the command; nothing was written. Refresh and retry.",
+        ));
+    }
+
+    let apply = || -> io::Result<()> {
+        let result = run_kscreen_program(program, &arguments, KSCREEN_COMMAND_TIMEOUT)?;
+        if !result.status.success() {
+            return Err(io::Error::other(format!(
+                "KScreen returned {}",
+                result.status
+            )));
+        }
+        let after = super::inventory_displays_using(program)?;
+        if lower_screen_power_plan(&after, session)? != (enabled, position) {
+            return Err(io::Error::other(
+                "KScreen reported an unexpected state or position",
+            ));
+        }
+        verify_other_outputs_unchanged(&before, &after, "DisplayPort-0")
+    };
+    apply().map_err(|error| {
+        let action = if enabled { "enable" } else { "disable" };
+        io::Error::new(error.kind(), format!(
+            "Could not confirm {action} of DisplayPort-0: {error}. The layout may have changed. Check KDE Display Configuration, restore the lower panel below eDP at 3840x1100 @ 60 Hz if needed, then refresh before retrying."
+        ))
+    })
 }
 
 fn validate_disabled_layout(
@@ -1714,13 +1937,22 @@ fn restore_disabled_output(
             error.to_string(),
         )
     })?;
-    if restored != initial_outputs {
+    let target_matches = unique_output(initial_outputs, &restore_point.name)
+        .and_then(|initial| {
+            unique_output(&restored, &restore_point.name).map(|current| {
+                same_output_except_priority(initial, current) && current.priority > 1
+            })
+        })
+        .unwrap_or(false);
+    if !target_matches
+        || verify_other_outputs_unchanged(initial_outputs, &restored, &restore_point.name).is_err()
+    {
         return Err(WorkerFailure::new(
             WatchdogPhase::Restoring,
             WatchdogMutation::Disabled,
             WatchdogRecovery::Failed,
             "restore-layout-mismatch",
-            "restored parsed layout fields did not exactly match the original snapshot",
+            "restored layout did not match the original geometry, primary, or remaining output order",
         ));
     }
     Ok(())
@@ -1752,6 +1984,12 @@ fn validate_disabled_output_snapshot(
     }
 }
 
+fn same_output_except_priority(initial: &DisplayOutput, current: &DisplayOutput) -> bool {
+    let mut comparable = current.clone();
+    comparable.priority = initial.priority;
+    &comparable == initial
+}
+
 fn verify_other_outputs_unchanged(
     initial_outputs: &[DisplayOutput],
     current_outputs: &[DisplayOutput],
@@ -1771,8 +2009,25 @@ fn verify_other_outputs_unchanged(
             "display inventory changed while the target was disabled",
         ));
     }
+    // KScreen compacts active priorities when an output is disabled. Compare
+    // the remaining outputs' order, not the numeric gaps left by the target.
+    let ordered = |outputs: &[&DisplayOutput]| {
+        let mut active: Vec<_> = outputs
+            .iter()
+            .filter(|o| o.connected && o.enabled)
+            .map(|o| (o.priority, o.name.clone()))
+            .collect();
+        active.sort_unstable();
+        active.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+    };
+    if ordered(&initial_others) != ordered(&current_others) {
+        return Err(io::Error::other("remaining display priority order changed"));
+    }
     for initial in initial_others {
-        if unique_output(current_outputs, &initial.name)? != initial {
+        let current = unique_output(current_outputs, &initial.name)?;
+        if !same_output_except_priority(initial, current)
+            || (!initial.enabled && initial.priority != current.priority)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "another display changed while the target was disabled",
@@ -2483,6 +2738,138 @@ mod tests {
             } if code.as_str() == "final-preflight-changed"
         ));
         fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn persistent_screen_drift_aborts_before_write_and_failure_guides_recovery() {
+        let root = test_root("power");
+        fs::create_dir_all(&root).unwrap();
+        let helper = root.join("fake");
+        fs::write(root.join("before"), disabled_layout()).unwrap();
+        fs::write(
+            root.join("next"),
+            disabled_layout().replace("\"x\":0", "\"x\":8"),
+        )
+        .unwrap();
+        executable(
+            &helper,
+            &format!(
+                r#"#!/bin/sh
+cd '{}' || exit 1
+if [ "$1" = --json ]; then
+    if [ -f seen ]; then cat next; else touch seen; cat before; fi
+else
+    echo "$@" >> writes
+    exit 7
+fi
+"#,
+                root.display()
+            ),
+        );
+        let name = root.as_os_str().as_encoded_bytes();
+        let run = || set_lower_screen_power_using(true, "x11", &helper, name).unwrap_err();
+        let guard = lower_screen_lock(name).unwrap();
+        assert_eq!(run().kind(), io::ErrorKind::WouldBlock);
+        assert!(!root.join("seen").exists());
+        drop(guard);
+        let drift = run();
+        assert!(!root.join("writes").exists(), "{drift}");
+        assert!(drift.to_string().contains("changed"));
+        let error = run().to_string();
+        assert!(
+            error.contains("Display Configuration") && error.contains('7'),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("writes")).unwrap(),
+            "output.DisplayPort-0.mode.3840x1100@60 output.DisplayPort-0.position.8,2400 output.DisplayPort-0.enable\n"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persistent_screen_round_trip_and_post_write_drift() {
+        let root = test_root("power-round-trip");
+        fs::create_dir_all(&root).unwrap();
+        let (helper, state) = transactional_helper(&root, 0, 0);
+        let set = |enabled| {
+            set_lower_screen_power_using(
+                enabled,
+                "x11",
+                &helper,
+                root.as_os_str().as_encoded_bytes(),
+            )
+        };
+        set(false).unwrap();
+        assert_eq!(fs::read_to_string(&state).unwrap(), disabled_layout());
+        set(true).unwrap();
+        assert_eq!(fs::read_to_string(&state).unwrap(), ENABLED_LAYOUT);
+        fs::write(
+            root.join("disabled.json"),
+            disabled_layout().replace("120.0", "90.0"),
+        )
+        .unwrap();
+        let error = set(false).unwrap_err().to_string();
+        assert!(
+            error.contains("another display changed") && error.contains("Display Configuration")
+        );
+        assert_eq!(
+            fs::read_to_string(state).unwrap(),
+            disabled_layout().replace("120.0", "90.0")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persistent_screen_rejects_overlap_but_allows_shared_edge() {
+        for layout in [disabled_layout(), ENABLED_LAYOUT.to_owned()] {
+            let mut outputs = super::super::parse_kscreen_outputs(layout.as_bytes()).unwrap();
+            let mut hdmi = unique_output(&outputs, "eDP").unwrap().clone();
+            hdmi.name = "HDMI-1".into();
+            hdmi.primary = false;
+            hdmi.priority = 3;
+            hdmi.position = DisplayPosition { x: -3840, y: 2400 };
+            outputs.push(hdmi);
+            assert!(lower_screen_power_state(&outputs, "x11").is_ok());
+            outputs[2].position.x += 1;
+            assert!(lower_screen_power_state(&outputs, "x11").is_err());
+            outputs[2].current_mode = None;
+            assert!(lower_screen_power_state(&outputs, "x11").is_err());
+        }
+    }
+
+    #[test]
+    fn persistent_screen_on_plan_uses_primary_position_without_saved_gui_state() {
+        let mut outputs =
+            super::super::parse_kscreen_outputs(disabled_layout().as_bytes()).unwrap();
+        let primary = outputs.iter_mut().find(|o| o.name == "eDP").unwrap();
+        primary.position.x = 1920;
+        let (enabled, position) = lower_screen_power_plan(&outputs, "x11").unwrap();
+        assert!(!enabled);
+        assert_eq!(position, super::super::DisplayPosition { x: 1920, y: 2400 });
+        assert!(lower_screen_power_plan(&outputs, "wayland").is_err());
+        outputs.retain(|o| o.name != "eDP");
+        assert!(lower_screen_power_plan(&outputs, "x11").is_err());
+    }
+
+    #[test]
+    fn disabled_layout_accepts_hdmi_priority_compaction_only() {
+        let mut initial = super::super::parse_kscreen_outputs(ENABLED_LAYOUT.as_bytes()).unwrap();
+        let mut hdmi = initial
+            .iter()
+            .find(|o| o.name == "DisplayPort-0")
+            .unwrap()
+            .clone();
+        hdmi.name = "HDMI-1-0".into();
+        hdmi.priority = 3;
+        initial.push(hdmi.clone());
+        let mut disabled =
+            super::super::parse_kscreen_outputs(disabled_layout().as_bytes()).unwrap();
+        hdmi.priority = 2;
+        disabled.push(hdmi);
+        assert!(validate_disabled_layout(&initial, &disabled, &restore_point()).is_ok());
+        disabled.last_mut().unwrap().position.x += 1;
+        assert!(validate_disabled_layout(&initial, &disabled, &restore_point()).is_err());
     }
 
     #[test]

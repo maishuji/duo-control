@@ -4,6 +4,12 @@
 - **Date:** 2026-10-14
 - **Scope:** `kscreen-doctor` used by read-only display inventory and display control, plus `setsid` used by the experimental write path
 
+## Desktop application update — 2026-12-19
+
+`make build` and `make install` select `packaged-display-writes` in addition to `desktop-alpha`. They pin `/usr/bin/kscreen-doctor` and `/usr/bin/setsid` at build time. `make run` uses development lookup. These paths identify the intended helpers, not the physical panel or the current desktop session. Geometry, ownership and post-change checks remain separate requirements.
+
+See [DA-04 and DA-08](../../prd/desktop-alpha.md#requirements-and-acceptance-criteria) and [ADR 0004](0004-desktop-ui-boundaries.md).
+
 ## Context
 
 The current experimental display path relaunches the running `duo-control` image, but it still resolves `setsid` and `kscreen-doctor` through the inherited `PATH`. On the investigated Debian 12 host, the intended executables are:

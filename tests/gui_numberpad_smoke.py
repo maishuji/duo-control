@@ -59,6 +59,25 @@ def isolated_run(binary):
     # (including document mounts/keyring probes) during GTK initialization.
     claim("org.freedesktop.portal.Desktop")
     claim("org.freedesktop.systemd1")
+    claim("io.github.duo_control.NumberPad")
+    pad_interface = Gio.DBusNodeInfo.new_for_xml("""
+      <node><interface name="io.github.duo_control.NumberPad1">
+        <method name="GetSnapshot"><arg type="(ussbts)" direction="out"/></method>
+        <method name="SetEnabled"><arg type="b" direction="in"/>
+          <arg type="s" direction="in"/><arg type="t" direction="in"/>
+        </method>
+      </interface></node>
+    """).interfaces[0]
+    pad_state = "Enabled"
+    mutations = []
+
+    def pad_call(connection, sender, path, interface, method, parameters, invocation):
+        if method == "GetSnapshot":
+            snapshot = (1, "fixture", pad_state, False, 1, "")
+            invocation.return_value(GLib.Variant("((ussbts))", (snapshot,)))
+        else:
+            mutations.append(method)
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "read-only test")
 
     class Manager:
         mode = "running"
@@ -117,6 +136,7 @@ def isolated_run(binary):
     manager_context = GLib.MainContext.new()
     manager_context.push_thread_default()
     try:
+        bus.register_object("/io/github/duo_control/NumberPad", pad_interface, pad_call, None, None)
         registration = bus.register_object("/org/freedesktop/systemd1", interface, Manager.call, None, None)
     finally:
         manager_context.pop_thread_default()
@@ -177,7 +197,7 @@ def isolated_run(binary):
                 tab_list = wait_for(lambda: next((n for n in nodes(app)
                                                   if n.getRole() == pyatspi.ROLE_PAGE_TAB_LIST), None), "tab list")
                 assert tab_list.querySelection().selectChild(2), "select NumberPad tab"
-                wait_for(lambda: find(app, pyatspi.ROLE_LABEL, "Touchpad NumberPad"), "NumberPad view")
+                wait_for(lambda: find(app, pyatspi.ROLE_HEADING, "NumberPad"), "NumberPad view")
                 refresh = wait_for(lambda: find(app, pyatspi.ROLE_PUSH_BUTTON, "Refresh"), "Refresh button")
 
                 def service_text():
@@ -188,10 +208,8 @@ def isolated_run(binary):
                     return refresh.getState().contains(pyatspi.STATE_SENSITIVE)
 
                 def core_ready():
-                    return sensitive() and any(
-                        n.getRole() == pyatspi.ROLE_LABEL
-                        and n.name.startswith("No connected KScreen outputs observed.")
-                        for n in nodes(app)
+                    return sensitive() and helper_calls.exists() and (
+                        len(helper_calls.read_text().splitlines()) >= core_refreshes
                     )
 
                 def click(widget):
@@ -211,6 +229,14 @@ def isolated_run(binary):
                 click(clear_sketch)
                 assert tab_list.querySelection().selectChild(2), "return to NumberPad tab"
 
+                def check_read_only_pad(mode):
+                    wait_for(lambda: find(app, pyatspi.ROLE_LABEL, f"Driver reports · {mode} mode"), mode)
+                    for action in ("Turn on NumberPad", "Turn off NumberPad"):
+                        assert find(app, pyatspi.ROLE_PUSH_BUTTON, action) is None, action
+                    assert not mutations, mutations
+
+                check_read_only_pad("Numeric")
+                pad_state = "Disabled"
                 core_refreshes = 1
                 expected_service_calls = 1
 
@@ -230,6 +256,10 @@ def isolated_run(binary):
                     wait_for(core_ready, "core refresh completion with successful display fixture")
                     print(f"PASS: Refresh -> {mode}")
 
+                expander = wait_for(lambda: find(app, pyatspi.ROLE_PUSH_BUTTON, "Touchpad identification details"), "descriptive evidence expander name")
+                assert not expander.getState().contains(pyatspi.STATE_EXPANDED), "diagnostics collapsed initially"
+                click(expander)
+                wait_for(lambda: expander.getState().contains(pyatspi.STATE_EXPANDED), "expanded driver diagnostics")
                 wait_for(lambda: "Running" in service_text(), "initial running service")
                 for mode, expected in [("stopped", "Stopped"), ("failed", "Failed"),
                                        ("empty", "No loaded"), ("denied", "smoke denial"),
@@ -279,7 +309,6 @@ def isolated_run(binary):
                 assert refresh.getState().contains(pyatspi.STATE_FOCUSABLE), "Refresh focusability"
                 expander = wait_for(lambda: find(app, pyatspi.ROLE_PUSH_BUTTON, "Touchpad identification details"), "descriptive evidence expander name")
                 assert expander.getState().contains(pyatspi.STATE_FOCUSABLE), "evidence expander focusability"
-                click(expander)
                 wait_for(lambda: expander.getState().contains(pyatspi.STATE_EXPANDED)
                          and find(app, pyatspi.ROLE_HEADING, "Touchpad metadata"), "expanded touchpad evidence")
                 click(expander)
@@ -289,6 +318,8 @@ def isolated_run(binary):
                 invocations = [json.loads(line) for line in helper_calls.read_text().splitlines()]
                 assert len(invocations) == core_refreshes, "display fixture did not handle every refresh"
                 assert all(args == ["--json"] for args in invocations), "unexpected display helper operation"
+                check_read_only_pad("Pointer")
+                print("PASS: both NumberPad states observed without write controls or requests")
                 print("PASS: every display query used the read-only fixture")
                 close = find(app, pyatspi.ROLE_PUSH_BUTTON, "Close window")
                 assert close is not None, "Close button exported"

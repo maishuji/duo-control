@@ -8,6 +8,10 @@
         feature = "experimental-writes",
         feature = "experimental-display-writes",
         feature = "experimental-screenpad-brightness",
+        feature = "experimental-numberpad-writes",
+        feature = "experimental-touch-routing",
+        feature = "experimental-display-power",
+        feature = "desktop-alpha",
         feature = "packaged-display-writes"
     )
 ))]

@@ -1,6 +1,8 @@
 # Duo Control for ASUS Duo laptops on Linux
 
-Status: living plan (begun 2026-10-06; GUI architecture updated 2026-10-17). The default build
+**Desktop alpha checkpoint (2026-12-19):** See the [product requirements](prd/desktop-alpha.md), [GUI module boundaries](architecture/decisions/0004-desktop-ui-boundaries.md) and [build profiles](../README.md#overview) for the current X11 scope. Wayland is postponed indefinitely. The earlier milestones below preserve the original sequence and evidence, not the current desktop feature list.
+
+Status: living plan (begun 2026-10-06). The default build
 remains read-only and provides fixture-backed LED, touchpad, and KScreen output
 inventory. The non-default `experimental-writes` feature exposes guarded
 keyboard-brightness commands through the fake-tested core and isolated-bus-tested

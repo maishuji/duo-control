@@ -4,6 +4,12 @@
 - **Date:** 2026-10-11
 - **Scope:** The recorded GX650RX on Debian 12 only; no family-wide support claim
 
+## Desktop application update — 2026-12-19
+
+The selected writer remains `asusd`. The inspection GUI cannot submit a brightness change. The keyboard trial requires a fresh confirmation and **Apply brightness**; the explicitly selected desktop alpha debounces direct edits, including wheel input. Both paths recheck the target before submitting. Readback and preference restoration are not requests. These interaction differences do not grant broader system authority or close the release gates below.
+
+See [DA-01 and DA-03](../../prd/desktop-alpha.md#requirements-and-acceptance-criteria) and [ADR 0004](0004-desktop-ui-boundaries.md).
+
 ## Context
 
 The default application remains read-only. The `asusd` Aura adapter now has

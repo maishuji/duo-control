@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Duo Control (Alpha)
+Comment=Adjust keyboard lighting, lower screen, touch destination and NumberPad
+Exec="@EXEC@"
+Icon=io.github.duo_control.DuoControl.Alpha
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=ASUS;Duo;ScreenPad;NumberPad;brightness;touchscreen;
+StartupNotify=true
