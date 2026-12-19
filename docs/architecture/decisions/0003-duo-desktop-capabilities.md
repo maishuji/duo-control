@@ -4,6 +4,18 @@
 - **Date:** 2026-10-17
 - **Scope:** One Rust/GTK desktop application for ASUS Duo laptops, starting with the recorded GX650RX on Debian 12 KDE/X11
 
+## Desktop application update — 2026-12-19
+
+[ADR 0004](0004-desktop-ui-boundaries.md) describes how the [desktop alpha requirements](../../prd/desktop-alpha.md) map to individual GTK pages and shared refresh coordination. The original decision to isolate capabilities remains in effect. The table below describes the original baseline, not the current alpha feature list.
+
+| Current alpha surface | Selected route | Remaining verification |
+| --- | --- | --- |
+| Keyboard | Guarded `asusd` request with readback | Restart and coexistence checks on the target |
+| Lower display | User-session KScreen, separate timed and persistent controls | Recovery after termination and changes by external desktop tools |
+| ScreenPad brightness | Existing non-interactive permission for the fixed backlight path; no permission installed by the app | Independently enforced range and safe recovery from late completion |
+| NumberPad | Compatible D-Bus service, or explicit system Num Lock consent when the service is absent | Physical input, driver disagreement and external keyboard effects |
+| Finger touchscreen | Session-only X11 calibration preview for one active output | Device lifetime, external changes and independent restoration across the target matrix |
+
 ## Context
 
 The owner wants one desktop application that brings together model-specific ASUS Duo functions, not separate applications for the keyboard, lower screen, and NumberPad. Today the optional GTK GUI displays read-only keyboard, touchpad, and KScreen observations. An experimental build can temporarily disable the lower output for three seconds on the recorded X11 layout; its default brightness slider is disabled. One bounded root-only ScreenPad brightness increase/restoration was visibly confirmed, but it does not authorize or validate a normal-user GUI slider. The [model/surface matrix](../../support-matrix.md) records exact-configuration evidence rather than family-wide compatibility.
@@ -16,7 +28,7 @@ Keep one unprivileged Rust/GTK GUI and a shared library usable by both GUI and C
 
 Use one selected writer per surface, with no automatic fallback after denial, timeout, drift, or ambiguity:
 
-| Surface on the recorded GX650RX | Current route | Remaining gate |
+| Surface on the recorded GX650RX | Original route (2026-10-17) | Original gate |
 | --- | --- | --- |
 | Keyboard brightness | Existing guarded `asusd` Aura adapter, not a new helper | Broader exact-host lifecycle/coexistence and GUI acceptance; installed bus policy is broader than brightness-only. |
 | Lower display layout | KDE KScreen in the user's desktop session, not root | Timed trial only; persistent Off requires its own recovery owner and lifecycle acceptance. |

@@ -1,36 +1,38 @@
-# Documentation
+# Duo Control documentation
 
-Duo Control is an independent Linux project whose long-term goal is to support keyboard backlighting, NumberPad behavior, and Duo secondary screens across ASUS Duo laptops. The default build provides read-only keyboard LED discovery/status, touchpad metadata inventory, and KDE display-output inventory through `kscreen-doctor`, initially investigated on one Zephyrus Duo GX650RX. Separate non-default features expose guarded keyboard-brightness and timed display-output commands; neither is release-ready. On the target X11 session, the owner confirmed one approved repeated CLI keyboard-transition trial and one Duo Control three-second lower-display disable/restore. The owner later reported that the opt-in GX650RX keyboard GUI visibly applies levels `0..=3` (`0` off; `1 < 2 < 3`), without supplying a final readback or side-effect record. A separately authorized three-second X11 display trial has now exercised the current same-executable worker on the target; the owner saw the lower panel turn off and return, and immediate KScreen readback matched the original layout. The Debian 12 read-only package was temporarily installed, its help and display-inventory commands succeeded, and it was removed. The writer-enabled Debian package has also been temporarily installed on the target: installed help and read-only display inventory succeeded, then removal was confirmed. Clean Debian 12 container install/upgrade/purge passed; a full clean-VM test remains open. The installed writer package has also passed one narrow X11 hardware trial; broader hardware acceptance remains open. The narrow current-worker hardware trial does not validate other sessions or models. Wayland, other models, broader lifecycle behavior, GUI release readiness, and production packaging remain unvalidated. A later, separately authorized 2026-10-17 GTK/X11 timed GUI trial on code revision `944e1aa` was visibly confirmed by the owner, with a matching post-trial KScreen snapshot; this does not validate a persistent toggle or brightness control. Start with the [project README](../README.md) for safe build and usage instructions.
+Start with the [installation instructions](../README.md#installation) or [usage guide](../README.md#usage). The [build comparison](../README.md#overview) describes which commands can change device state. Older investigation reports describe specific revisions, not guarantees about the current GUI.
 
-## Reading paths
+For current scope and acceptance checks, see the [desktop alpha PRD](prd/desktop-alpha.md). The [desktop UI decision](architecture/decisions/0004-desktop-ui-boundaries.md) maps those requirements to the Rust modules and test commands.
 
-- **Understand the project and its gates:** The [implementation plan](zephyrus-duo-plan.md)
-  covers scope, architecture, security, validation, and release milestones. The
-  [read-only native GUI roadmap](zephyrus-duo-plan.md#phase-5--deliver-a-native-read-only-gui-in-parallel-with-phase-4)
-  has an opt-in GTK4 prototype; the owner reports CI is OK. The
-  [capability-driven GUI foundation](zephyrus-duo-plan.md#phase-5a--build-a-capability-driven-duo-desktop-foundation)
-  plans one unprivileged app with distinct per-model, per-surface backends. The
-  [X11 lower-display control gates](zephyrus-duo-plan.md#phase-5b--x11-lower-display-controls-one-owner-observed-gui-trial)
-  include one owner-observed experimental timed GUI action and a disabled
-  brightness slider. Persistent on/off and GUI brightness writes remain gated
-  despite one owner-observed root-only ScreenPad brightness trial. Orca and
-  Wayland are deferred; GUI release packaging remains open.
-- **Review persistent lower-screen control gates:** [Inert persistent on/off preflight](lower-screen-persistent-preview.md) and [proposed recovery contract](persistent-display-recovery-contract.md) — fake-only decisions and failure gates, not an enabled GUI toggle, writer, or independent recovery owner.
-- **Understand the inert GX650RX X11 touchscreen preview:** [Touch routing planner and remaining gates](touch-routing-preview.md) — pure geometry/refusal tests, not a live XInput setter or a delivered GUI control. The [X11 session identity investigation](x11-session-observation.md) records why inherited `XDG_SESSION_ID` and successful XInput queries do not prove process membership in the intended logind session.
-- **Explore DRAW groundwork without touching the pad:** [Offline drawing canvas model](draw-canvas-prototype.md) — bounded in-memory normalized strokes with an on-screen-pointer Sketch demo tab, not a physical driver mode or handwriting GUI. The [local IBus handwriting investigation](handwriting-ime-investigation.md) distinguishes installed keyboard engines from unverified recognition and focused text insertion.
-- **Check per-model coverage:** [ASUS Duo model and hardware-surface matrix](support-matrix.md) — read-only evidence and validation status for each model/surface pair; unknowns are not presented as unsupported.
-- **Check the exact target evidence:** [GX650RX hardware inventory](hardware-inventory.md) — dated Debian 12 observations, bounded owner-confirmed keyboard-brightness and X11 display trials, authorized external-driver recovery, and limited NumberPad usability, with explicit limits. The keyboard writer is validated only for its recorded operation; the current display worker has one owner-observed three-second X11 trial on this GX650RX, not general session/model acceptance.
-- **Understand the NumberPad toggle gate:** [Installed driver control-interface review](numberpad-control-interface.md) — explains why a watched configuration file is not acknowledged physical activation and why service restart is not a toggle. The [fake-only controller prototype](numberpad-controller-prototype.md) tests serialized requests and revision-based preference ownership, plus a draft wire contract on an owned private bus, without a live backend or GUI switch.
-- **Prepare a driver change without deploying it:** [NumberPad integration workbench](numberpad-driver-integration.md) — pinned source/GPL provenance, a private transport-error candidate, and fake execution of extracted definitions only; no driver installation or whole-module execution.
-- **Follow the remaining implementation:** [NumberPad implementation plan](numberpad-implementation-plan.md) — ordered configuration, observation, input-lifetime, bootstrap, endpoint/client, packaging and acceptance gates; implementation and validation are separate from deployment.
-- **Diagnose the current Wayland blocker:** [GX650RX Wayland service recovery plan](numberpad-wayland-service-recovery.md) — read-only evidence for the failed X11-forced user unit, current touchpad identity, KWin tapping state, and an ordered sole-owner/rollback trial plan. No service change is performed by the guide.
-- **Review the candidate release boundary:** [NumberPad candidate release policy](numberpad-candidate-release-policy.md) — exact read-only bundle contents, reproducible packaging gates, disposable lifecycle checks and explicit limits on publication, hardware acceptance and writer activation.
-- **Check actual driver source adoption:** [NumberPad source-adoption checks](numberpad-source-adoption.md) — pinned transport hooks, owned-key/contact lifetimes and selected real listener/reset paths, tested without importing the complete driver or writing hardware. Whole-profile readiness remains refused.
-- **Review the desktop architecture:** [Capability-driven Duo GUI ADR](architecture/decisions/0003-duo-desktop-capabilities.md) — keeps one unprivileged GUI, separates backend decisions and validation gates by model/surface, and defers any Polkit-backed service until a specific capability needs it.
-- **Review the keyboard write-path decision:** [Keyboard brightness authorization ADR](architecture/decisions/0001-keyboard-write-authorization.md) — selects compatible pre-existing `asusd` as the only v0.1 writer and rejects helper/sysfs/subprocess fallbacks. The default build remains read-only; only the explicitly gated experimental keyboard-brightness build can request writes, and its exact-host acceptance remains incomplete.
-- **Review display helper identity:** [Display helper executable identity ADR](architecture/decisions/0002-display-helper-identity.md) — implements compile-time absolute helper paths for packaged read-only inventory and the explicitly gated display-write mode; runtime `PATH` substitution is covered by fake-backed integration tests. Both read-only and writer-enabled Debian 12 packages passed temporary install, read-only help/inventory, and removal. The local writer binary and the installed writer-enabled package each passed one owner-observed three-second X11 trial on the exact target; full clean-VM testing and broader hardware acceptance remain open.
-- **Build the separate desktop package:** [Read-only GUI Debian package](gui-debian-package.md) — native amd64 build with compiler-enforced write isolation, desktop entry/icon, bounded artifact tests, container dependency/install/purge acceptance, and installed GUI/Gio desktop-entry launch under disposable Xvfb; no host install or release enablement.
-- **Run a live read-only GUI regression check:** [X11/AT-SPI smoke test](gui-smoke-tests.md) — drives NumberPad service Refresh states, named evidence controls and normal Close using private D-Bus fixtures; does not operate the physical pad or real service. Includes a separate installed-package Debian/Xvfb variant.
-- **Coordinate specialist work:** [Agent-team proposal](agent-team.md) — optional roles, TDD handoffs, and review responsibilities; not an installed set of agents.
+## Hardware and recovery
 
-For development today, run `cargo test --locked` with an edition-2024-compatible toolchain. Tests use fakes and repository fixtures, not host `/sys` writes. Exact-host identity, one narrow repeated-transition Duo Control brightness trial, one predecessor-code and one current-worker three-second Duo Control display restoration, and temporary install/read-only invocation/removal of the Debian 12 package are established. The current display worker relaunches the same executable, owns the complete disable/restore transaction after a versioned `ARM`, and verifies only parsed KScreen fields. KScreen TOCTOU, broader write-enabled-package acceptance beyond the narrow installed-package X11 trial, keyboard lifecycle/coexistence, other brightness levels, Wayland, and the wider hardware matrix remain open. See [security and authorization](zephyrus-duo-plan.md#6-security-and-authorization-gate).
+| Question | Reference |
+| --- | --- |
+| Which laptops and interfaces have been inspected? | [Model matrix](support-matrix.md) and [GX650RX observations](hardware-inventory.md) |
+| What happens if a display change fails? | [Persistent power preflight](lower-screen-persistent-preview.md) and [proposed recovery contract](persistent-display-recovery-contract.md) |
+| How are touch coordinates mapped? | [Original routing planner](touch-routing-preview.md) and [X11 session investigation](x11-session-observation.md) |
+| How is the NumberPad controlled? | [Driver interface review](numberpad-control-interface.md) and [controller prototype](numberpad-controller-prototype.md) |
+
+The desktop alpha implements a subset of the recovery designs. The designs are not evidence that every failure mode has been tested. Wayland support is deferred.
+
+## Build and test
+
+- [Desktop alpha installation](../README.md#desktop-alpha) — user-local installation, runtime dependencies and removal.
+- [CLI package](cli-packaging.md) and [GTK development package](gui-debian-package.md) — separate Debian build and inspection workflows.
+- [GUI smoke tests](gui-smoke-tests.md) — isolated D-Bus and X11 accessibility checks.
+- [NumberPad integration workbench](numberpad-driver-integration.md), [source adoption](numberpad-source-adoption.md) and [candidate release policy](numberpad-candidate-release-policy.md) — upstream licensing, fixtures and distribution limits.
+
+## Architecture decisions
+
+1. [Keyboard brightness authorization](architecture/decisions/0001-keyboard-write-authorization.md)
+2. [Display helper identity](architecture/decisions/0002-display-helper-identity.md)
+3. [Capability-driven desktop UI](architecture/decisions/0003-duo-desktop-capabilities.md)
+4. [Desktop pages, inventory and hardware actions](architecture/decisions/0004-desktop-ui-boundaries.md)
+
+## Plans and investigations
+
+These documents record design work, earlier tests and proposals. They are not setup instructions.
+
+- [Project implementation plan](zephyrus-duo-plan.md) and [review roles](agent-team.md)
+- [NumberPad implementation plan](numberpad-implementation-plan.md) and [Wayland service investigation](numberpad-wayland-service-recovery.md)
+- [Offline drawing prototype](draw-canvas-prototype.md) and [handwriting input investigation](handwriting-ime-investigation.md)

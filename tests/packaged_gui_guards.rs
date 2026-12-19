@@ -30,6 +30,10 @@ fn packaged_gui_rejects_writer_or_trial_cfg_even_outside_cargo_feature_graph() {
         "experimental-writes",
         "experimental-display-writes",
         "experimental-screenpad-brightness",
+        "experimental-numberpad-writes",
+        "experimental-touch-routing",
+        "experimental-display-power",
+        "desktop-alpha",
         "packaged-display-writes",
     ] {
         let output = compile_guards(&["packaged-gui-read-only", forbidden]);

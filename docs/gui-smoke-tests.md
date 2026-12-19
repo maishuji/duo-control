@@ -1,4 +1,6 @@
-# Read-only GUI runtime smoke test
+# GTK runtime smoke test with isolated fixtures
+
+A private D-Bus fixture reports both enabled and disabled NumberPad states. The test checks that the inspection GUI displays each state, exposes neither mode-change button and sends no mutation request. It does not test the alpha’s X11 Num Lock fallback. See the [build comparison](../README.md#overview).
 
 This optional test drives the real GTK NumberPad view using accessibility
 actions on an X11 desktop. It does not repeat the physical NumberPad tests.

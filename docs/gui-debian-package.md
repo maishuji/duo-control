@@ -1,13 +1,10 @@
-# Optional read-only GUI Debian package
+# GTK development package for Debian
 
-`duo-control-gui` is a separate development package for the read-only GTK
-application. The CLI package is unchanged and does not acquire a GTK dependency.
-Neither package requires the other to be installed.
+`duo-control-gui` is separate from the CLI and the [desktop alpha](../README.md#desktop-alpha). Neither Debian package depends on the other.
 
-This is not a release-ready writer package. It contains no keyboard writer,
-display writer, NumberPad toggle, privileged helper, service unit, policy change,
-autostart entry, or maintainer script. The working external NumberPad driver
-remains untouched.
+The inspection GUI reads NumberPad mode from an already running D-Bus service. The mode-change handler and the X11 Num Lock fallback are excluded from this build.
+
+The package does not install a privileged helper, service unit, policy change, autostart entry or maintainer script.
 
 ## Build and inspect
 
@@ -38,9 +35,7 @@ The compiler feature `packaged-gui-read-only` includes `gui` and
 `packaged-helper-paths`. The builder requests exactly those three features with
 no defaults, selects the exact Cargo JSON executable artifact, and validates
 its complete native ELF header. Unsupported host architectures and non-native
-binaries fail before dependency scanning/publication. A compile-time guard also
-rejects writer/trial cfg combinations, even when compiler flags inject them
-outside Cargo's reported feature graph.
+binaries fail before dependency scanning/publication. The compile-time guard rejects the desktop alpha and individual writer features, including compiler-injected flags. The [GUI smoke test](gui-smoke-tests.md) checks both NumberPad states against a private D-Bus endpoint.
 
 ## Payload and dependencies
 

@@ -1,5 +1,7 @@
 # GX650RX X11 touchscreen routing preview
 
+**Scope:** This report covers the original two-panel planner and its observation adapters. The [desktop alpha](../README.md#use-the-desktop-alpha) uses a separate session-only worker in `src/gui_touch.rs`. It can change the finger device’s libinput calibration matrix and supports external destinations. The planner tests below do not validate that worker.
+
 `src/touch_routing.rs` is an **inert geometry planner and captured-output
 parser**, not a touchscreen control. Its separate host observation adapter
 executes only read-only XInput listings; there is no XInput setter, CLI
