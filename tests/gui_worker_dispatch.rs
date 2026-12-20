@@ -57,3 +57,39 @@ fn gui_worker_mode_rejects_incomplete_request_before_starting_gtk() {
         "GTK must not start in worker mode: {error}"
     );
 }
+
+#[cfg(feature = "desktop-alpha")]
+#[test]
+fn shortcut_help_and_errors_do_not_start_gtk() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_duo-control-gui"))
+            .args(args)
+            .env("GDK_BACKEND", "none")
+            .env("XDG_SESSION_TYPE", "invalid")
+            .output()
+            .expect("shortcut dispatch")
+    };
+    let flag = "--screenpad-brightness";
+    let help = run(&[flag, "--help"]);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("up|down"));
+    for args in [
+        &[flag][..],
+        &[flag, "UP"],
+        &["--SCREENPAD-BRIGHTNESS", "up"],
+        &[flag, "up", "extra"],
+        &[flag, "235"],
+        &["--screenpad-brightness=down"],
+        &["--other", flag, "up"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("up|down"));
+    }
+    for direction in ["up", "down"] {
+        let output = run(&[flag, direction]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("X11"));
+        assert!(output.stdout.is_empty());
+    }
+}

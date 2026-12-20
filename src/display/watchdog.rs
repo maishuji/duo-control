@@ -1322,6 +1322,16 @@ fn worker_transaction(
     })?;
     *arm_accepted = true;
 
+    // The detached worker must retain exclusion even if the GUI disappears.
+    let _guard = lower_screen_guard().map_err(|error| {
+        WorkerFailure::new(
+            WatchdogPhase::Armed,
+            WatchdogMutation::NotStarted,
+            WatchdogRecovery::NotNeeded,
+            "display-lock-failed",
+            error.to_string(),
+        )
+    })?;
     let final_preflight = super::inventory_displays_using(kscreen_program).map_err(|error| {
         WorkerFailure::new(
             WatchdogPhase::Armed,
@@ -1664,26 +1674,35 @@ pub fn set_lower_screen_power(enabled: bool, session: &str) -> io::Result<()> {
         ));
     }
     let program = super::default_helper_policy().kscreen_doctor();
-    set_lower_screen_power_using(enabled, session, program, b"duo-control.lower-screen-power")
+    set_lower_screen_power_using(enabled, session, program, LOWER_SCREEN_LOCK)
+}
+
+const LOWER_SCREEN_LOCK: &[u8] = b"duo-control.lower-screen-power";
+
+pub(super) fn lower_screen_guard() -> io::Result<std::os::unix::net::UnixDatagram> {
+    lower_screen_lock(LOWER_SCREEN_LOCK)
 }
 
 // Linux releases the abstract address on close, including after a process crash.
-#[cfg(any(test, feature = "experimental-display-power"))]
 fn lower_screen_lock(name: &[u8]) -> io::Result<std::os::unix::net::UnixDatagram> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixDatagram};
 
+    // Independent fake transactions must not contend with the live desktop or one another.
+    #[cfg(test)]
+    let test_name = format!(
+        "duo.test.{}.{:?}",
+        std::process::id(),
+        thread::current().id()
+    );
+    #[cfg(test)]
+    let name = if name == LOWER_SCREEN_LOCK {
+        test_name.as_bytes()
+    } else {
+        name
+    };
     let address = SocketAddr::from_abstract_name(name)?;
-    // A concurrent fork can briefly retain the descriptor until exec.
-    let mut lock = UnixDatagram::bind_addr(&address);
-    for _ in 0..3 {
-        if !matches!(&lock, Err(error) if error.kind() == io::ErrorKind::AddrInUse) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-        lock = UnixDatagram::bind_addr(&address);
-    }
-    lock.map_err(|error| {
+    UnixDatagram::bind_addr(&address).map_err(|error| {
         if error.kind() == io::ErrorKind::AddrInUse {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -2740,6 +2759,26 @@ mod tests {
         fs::remove_dir_all(root).expect("remove test root");
     }
 
+    // A concurrent test can fork with this descriptor open until exec. Wait
+    // only in the fixture; production requests must fail immediately on busy.
+    fn wait_for_fixture_unlock(name: &[u8]) {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixDatagram};
+        let address = SocketAddr::from_abstract_name(name).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while UnixDatagram::unbound()
+            .unwrap()
+            .connect_addr(&address)
+            .is_ok()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture lock not released"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn persistent_screen_drift_aborts_before_write_and_failure_guides_recovery() {
         let root = test_root("power");
@@ -2772,9 +2811,11 @@ fi
         assert_eq!(run().kind(), io::ErrorKind::WouldBlock);
         assert!(!root.join("seen").exists());
         drop(guard);
+        wait_for_fixture_unlock(name);
         let drift = run();
         assert!(!root.join("writes").exists(), "{drift}");
         assert!(drift.to_string().contains("changed"));
+        wait_for_fixture_unlock(name);
         let error = run().to_string();
         assert!(
             error.contains("Display Configuration") && error.contains('7'),
@@ -2793,6 +2834,7 @@ fi
         fs::create_dir_all(&root).unwrap();
         let (helper, state) = transactional_helper(&root, 0, 0);
         let set = |enabled| {
+            wait_for_fixture_unlock(root.as_os_str().as_encoded_bytes());
             set_lower_screen_power_using(
                 enabled,
                 "x11",

@@ -311,6 +311,36 @@ impl LowerPage {
     }
 }
 
+// Keep the display lock alive on normal window closure, even after a helper timeout.
+#[cfg(all(
+    feature = "experimental-display-writes",
+    any(
+        feature = "experimental-display-power",
+        feature = "experimental-screenpad-brightness"
+    )
+))]
+fn hold_for_display_worker(widget: &impl IsA<gtk::Widget>, worker: std::thread::JoinHandle<()>) {
+    let Some(app) = widget
+        .root()
+        .and_then(|root| root.downcast::<gtk::Window>().ok())
+        .and_then(|window| window.application())
+    else {
+        return;
+    };
+    let hold = app.hold();
+    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        let _keep_alive = &hold;
+        if !worker.is_finished() {
+            return glib::ControlFlow::Continue;
+        }
+        #[cfg(feature = "experimental-screenpad-brightness")]
+        if duo_control::display::screenpad_brightness::writer_pending() {
+            return glib::ControlFlow::Continue;
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 #[cfg(feature = "experimental-display-writes")]
 impl LowerPage {
     pub(super) fn connect_actions(&self, ctx: &super::ActionContext) {
@@ -459,7 +489,7 @@ impl LowerPage {
                     refresh.set_sensitive(false);
                     status.set_text("");
                     let sender = sender.clone();
-                    std::thread::spawn(move || {
+                    let worker = std::thread::spawn(move || {
                         let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
                         let result = std::panic::catch_unwind(|| {
                             duo_control::display::screenpad_brightness::set_brightness(
@@ -473,6 +503,7 @@ impl LowerPage {
                         });
                         let _ = sender.send(TrialOutcome::Brightness(result));
                     });
+                    hold_for_display_worker(slider, worker);
                 },
             );
         }
@@ -531,7 +562,7 @@ impl LowerPage {
                 power_refresh.set_sensitive(false);
                 power_status.set_text("Applying display change…");
                 let sender = power_sender.clone();
-                std::thread::spawn(move || {
+                let worker = std::thread::spawn(move || {
                     let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
                     let result = std::panic::catch_unwind(|| set_lower_screen_power(!on, &session))
                         .unwrap_or_else(|_| {
@@ -541,6 +572,7 @@ impl LowerPage {
                         });
                     let _ = sender.send(TrialOutcome::Power(result, !on));
                 });
+                hold_for_display_worker(button, worker);
             });
         }
         let timed_power = power.downgrade();

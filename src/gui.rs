@@ -35,6 +35,8 @@ mod gui_diagnostics;
 mod gui_refresh;
 use gui_refresh::{FocusRefresh, RefreshTracker, ServiceRefreshTracker, Surface};
 mod gui_settings;
+#[cfg(feature = "desktop-alpha")]
+mod gui_shortcut;
 #[cfg(feature = "experimental-numberpad-writes")]
 use gui_settings::START_PAGES;
 use gui_settings::theme_selector;
@@ -274,6 +276,8 @@ fn build_window(
 }
 
 fn main() {
+    #[cfg(feature = "desktop-alpha")]
+    gui_shortcut::dispatch();
     #[cfg(feature = "experimental-touch-routing")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__touch-preview")) {
         if let Err(error) = gui_touch::worker() {
