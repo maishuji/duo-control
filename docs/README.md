@@ -4,6 +4,8 @@ Start with the [installation instructions](../README.md#installation) or [usage 
 
 For current scope and acceptance checks, see the [desktop alpha PRD](prd/desktop-alpha.md). The [desktop UI decision](architecture/decisions/0004-desktop-ui-boundaries.md) maps those requirements to the Rust modules and test commands.
 
+See [Desktop Alpha 2: KDE shortcuts on X11](prd/desktop-alpha-2.md) for manual setup and ScreenPad brightness acceptance criteria. The first command implementation is available for review; live shortcut acceptance is pending.
+
 ## Hardware and recovery
 
 | Question | Reference |
@@ -28,6 +30,7 @@ The desktop alpha implements a subset of the recovery designs. The designs are n
 2. [Display helper identity](architecture/decisions/0002-display-helper-identity.md)
 3. [Capability-driven desktop UI](architecture/decisions/0003-duo-desktop-capabilities.md)
 4. [Desktop pages, inventory and hardware actions](architecture/decisions/0004-desktop-ui-boundaries.md)
+5. [Native KDE command shortcuts on X11](architecture/decisions/0005-desktop-shortcuts.md) — proposed, not accepted.
 
 ## Plans and investigations
 

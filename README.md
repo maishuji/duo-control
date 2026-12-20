@@ -84,6 +84,8 @@ For example, `cargo run --locked --bin duo-control -- displays --json` reports t
 
 If a change is not confirmed, inspect the actual device state before repeating it. See [hardware evidence and known limits](docs/README.md#hardware-and-recovery).
 
+**[ScreenPad shortcuts (Alpha 2 preview)](docs/prd/desktop-alpha-2.md):** On KDE Plasma X11, check `~/.local/bin/duo-control-alpha --screenpad-brightness --help` before assigning keys. This prints usage without device access. The `up` and `down` commands request brightness changes without opening the GUI. Installation does not change KDE shortcuts.
+
 ## Development / Testing
 
 ```sh
