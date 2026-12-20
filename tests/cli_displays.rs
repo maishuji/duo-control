@@ -6,6 +6,10 @@ use std::process::Child;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// These fixtures launch real detached processes that share the display mutation lock.
+#[cfg(feature = "experimental-display-writes")]
+static DISPLAY_TRIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct FakeKScreen {
     root: PathBuf,
     bin: PathBuf,
@@ -366,6 +370,7 @@ fn install_blocking_disable_kscreen(fake: &FakeKScreen) -> (PathBuf, PathBuf, Ve
 #[cfg(feature = "experimental-display-writes")]
 #[test]
 fn display_disable_self_relaunches_and_completes_the_full_fake_transaction() {
+    let _trial = DISPLAY_TRIAL.lock().unwrap();
     let fake = FakeKScreen::new("");
     let state = install_transactional_kscreen(&fake, 0, KSCREEN_JSON);
 
@@ -398,6 +403,7 @@ fn display_disable_self_relaunches_and_completes_the_full_fake_transaction() {
 #[cfg(feature = "experimental-display-writes")]
 #[test]
 fn detached_self_worker_restores_after_abrupt_parent_death() {
+    let _trial = DISPLAY_TRIAL.lock().unwrap();
     let fake = FakeKScreen::new("");
     let (state, release_disable, disabled_json) = install_blocking_disable_kscreen(&fake);
     let path = format!("{}:/usr/bin:/bin", fake.bin.display());
@@ -422,6 +428,13 @@ fn detached_self_worker_restores_after_abrupt_parent_death() {
         "worker did not reach the disabled boundary"
     );
     parent.kill_and_reap();
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    let address = SocketAddr::from_abstract_name(b"duo-control.lower-screen-power").unwrap();
+    assert_eq!(
+        UnixDatagram::bind_addr(&address).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
     fs::write(&release_disable, b"release").expect("release fake disable command");
 
     assert!(
@@ -432,11 +445,25 @@ fn detached_self_worker_restores_after_abrupt_parent_death() {
         ),
         "detached worker did not restore after parent death"
     );
+    // The state file changes just before the worker verifies recovery and exits.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while UnixDatagram::unbound()
+        .unwrap()
+        .connect_addr(&address)
+        .is_ok()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker retained display lock"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[cfg(feature = "experimental-display-writes")]
 #[test]
 fn display_disable_failure_runs_guarded_recovery_in_the_worker() {
+    let _trial = DISPLAY_TRIAL.lock().unwrap();
     let fake = FakeKScreen::new("");
     let state = install_transactional_kscreen(&fake, 7, KSCREEN_JSON);
 
@@ -462,6 +489,7 @@ fn display_disable_failure_runs_guarded_recovery_in_the_worker() {
 #[cfg(feature = "experimental-display-writes")]
 #[test]
 fn display_disable_rejects_a_parsed_layout_field_mismatch_after_restore() {
+    let _trial = DISPLAY_TRIAL.lock().unwrap();
     let fake = FakeKScreen::new("");
     let mismatched = KSCREEN_JSON.replacen("\"y\": 0", "\"y\": 1", 1);
     let state = install_transactional_kscreen(&fake, 0, &mismatched);
@@ -488,6 +516,7 @@ fn display_disable_rejects_a_parsed_layout_field_mismatch_after_restore() {
 #[cfg(feature = "experimental-display-writes")]
 #[test]
 fn display_disable_rejects_a_scale_mismatch_after_restore() {
+    let _trial = DISPLAY_TRIAL.lock().unwrap();
     let fake = FakeKScreen::new("");
     let mismatched = KSCREEN_JSON.replacen("\"scale\": 1.0", "\"scale\": 1.25", 1);
     let state = install_transactional_kscreen(&fake, 0, &mismatched);

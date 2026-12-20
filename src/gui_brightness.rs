@@ -9,7 +9,7 @@
 ))]
 use libadwaita::{self as adw, glib};
 use libadwaita::{gtk, prelude::*};
-#[cfg(test)]
+#[cfg(all(test, feature = "experimental-writes"))]
 use std::cell::RefCell;
 #[cfg(any(
     feature = "desktop-alpha",
