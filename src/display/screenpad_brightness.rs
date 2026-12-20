@@ -116,18 +116,56 @@ pub fn writer_pending() -> bool {
 /// Concurrent attempts in this process return `WouldBlock` while the writer is pending.
 #[cfg(feature = "experimental-display-writes")]
 pub fn set_brightness(level: u32, session: &str) -> io::Result<u32> {
+    change_brightness(session, |_| Ok(level))
+}
+
+#[cfg(feature = "experimental-display-writes")]
+fn change_brightness(
+    session: &str,
+    target: impl FnOnce(&PanelBacklightObservation) -> io::Result<u32>,
+) -> io::Result<u32> {
+    if session != "x11" {
+        return Err(io::Error::other(
+            "ScreenPad brightness requires an X11 session",
+        ));
+    }
     let permit = writer::Permit::acquire(&BUSY)?;
+    let guard = std::sync::Arc::new(super::watchdog::lower_screen_guard()?);
     if !super::watchdog::lower_screen_power_state(&super::inventory_displays()?, session)? {
         return Err(io::Error::other(
             "Turn on the lower screen before adjusting brightness",
         ));
     }
-    let host = observe_trial_host(Path::new("/sys"))?;
-    validate_level(&host.panel, level)?;
-    writer::run(permit.clone(), Duration::from_secs(2), move || {
-        write_level(level)
-    })?;
-    let observed = observe_trial_host(Path::new("/sys"))?.panel;
+    let worker_guard = guard.clone();
+    apply_verified(
+        target,
+        || Ok(observe_trial_host(Path::new("/sys"))?.panel),
+        |level| {
+            writer::run(permit.clone(), Duration::from_secs(2), move || {
+                // A timeout returns to the GUI before the helper has necessarily exited.
+                let _guard = worker_guard;
+                write_level(level)
+            })
+        },
+    )
+}
+
+#[cfg(feature = "experimental-display-writes")]
+fn apply_verified(
+    target: impl FnOnce(&PanelBacklightObservation) -> io::Result<u32>,
+    mut observe: impl FnMut() -> io::Result<PanelBacklightObservation>,
+    write: impl FnOnce(u32) -> io::Result<()>,
+) -> io::Result<u32> {
+    let before = observe()?;
+    let level = target(&before)?;
+    validate_level(&before, level)?;
+    if before.brightness == level && before.actual_brightness == level {
+        return Ok(level);
+    }
+    write(level)?;
+    let observed =
+        observe().map_err(|e| io::Error::other(format!("Brightness write not verified: {e}")))?;
+    validate_level(&observed, level)?;
     if observed.brightness != level || observed.actual_brightness != level {
         return Err(io::Error::other(format!(
             "Requested {level}; driver reports target {} and actual {}",
@@ -160,6 +198,34 @@ fn write_level(level: u32) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(feature = "desktop-alpha")]
+#[derive(Clone, Copy)]
+/// One relative ScreenPad brightness change requested by the desktop user.
+pub enum Step {
+    Up,
+    Down,
+}
+
+#[cfg(feature = "desktop-alpha")]
+fn step_target(panel: &PanelBacklightObservation, step: Step) -> io::Result<u32> {
+    validate_level(panel, panel.brightness)?;
+    if panel.actual_brightness != panel.brightness {
+        return Err(io::Error::other(
+            "ScreenPad brightness is unsettled; refresh before retrying",
+        ));
+    }
+    Ok(match step {
+        Step::Up => (panel.brightness + 10).min(MAX_LEVEL),
+        Step::Down => panel.brightness.saturating_sub(10).max(MIN_LEVEL),
+    })
+}
+
+/// Apply one bounded step to the freshly observed level under the display lock.
+#[cfg(feature = "desktop-alpha")]
+pub fn step_brightness(step: Step, session: &str) -> io::Result<u32> {
+    change_brightness(session, |panel| step_target(panel, step))
 }
 
 #[cfg(test)]
@@ -222,5 +288,79 @@ mod tests {
         assert!(validate_level(&panel, MAX_LEVEL + 1).is_err());
         panel.max_brightness = 255;
         assert!(validate_level(&panel, 11).is_err());
+    }
+
+    #[cfg(feature = "desktop-alpha")]
+    #[test]
+    fn relative_steps_require_matching_valid_levels_and_clamp_only_the_result() {
+        let panel = |brightness, actual_brightness| PanelBacklightObservation {
+            brightness,
+            actual_brightness,
+            max_brightness: 235,
+            kind: "raw".into(),
+        };
+        for (start, up, down) in [
+            (10, 20, 10),
+            (15, 25, 10),
+            (120, 130, 110),
+            (230, 235, 220),
+            (235, 235, 225),
+        ] {
+            assert_eq!(step_target(&panel(start, start), Step::Up).unwrap(), up);
+            assert_eq!(step_target(&panel(start, start), Step::Down).unwrap(), down);
+        }
+        for invalid in [panel(0, 0), panel(9, 9), panel(236, 236), panel(50, 49)] {
+            assert!(step_target(&invalid, Step::Up).is_err());
+        }
+    }
+
+    #[cfg(feature = "desktop-alpha")]
+    #[test]
+    fn shortcut_skips_bounds_and_verifies_each_write() {
+        let panel = |level, actual| PanelBacklightObservation {
+            brightness: level,
+            actual_brightness: actual,
+            max_brightness: 235,
+            kind: "raw".into(),
+        };
+        let up = |p: &PanelBacklightObservation| step_target(p, Step::Up);
+        assert_eq!(
+            apply_verified(up, || Ok(panel(235, 235)), |_| panic!("already at maximum")).unwrap(),
+            235
+        );
+        assert!(apply_verified(up, || Ok(panel(50, 49)), |_| panic!("unstable")).is_err());
+        for (requested, actual) in [(60, 60), (50, 60), (60, 50)] {
+            let mut reads = [panel(50, 50), panel(requested, actual)].into_iter();
+            let mut writes = Vec::new();
+            let result = apply_verified(
+                up,
+                || Ok(reads.next().unwrap()),
+                |level| {
+                    writes.push(level);
+                    Ok(())
+                },
+            );
+            assert_eq!(writes, [60]);
+            assert_eq!(result.ok(), (requested == 60 && actual == 60).then_some(60));
+        }
+        let error = apply_verified(
+            up,
+            || Ok(panel(50, 50)),
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(feature = "desktop-alpha")]
+    #[test]
+    fn display_guard_refuses_a_second_owner() {
+        let _guard = super::super::watchdog::lower_screen_guard().unwrap();
+        assert_eq!(
+            super::super::watchdog::lower_screen_guard()
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 }
