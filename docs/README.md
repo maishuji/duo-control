@@ -31,6 +31,7 @@ The desktop alpha implements a subset of the recovery designs. The designs are n
 3. [Capability-driven desktop UI](architecture/decisions/0003-duo-desktop-capabilities.md)
 4. [Desktop pages, inventory and hardware actions](architecture/decisions/0004-desktop-ui-boundaries.md)
 5. [Native KDE command shortcuts on X11](architecture/decisions/0005-desktop-shortcuts.md) — proposed, not accepted.
+6. [NumberPad drawing ownership and recovery](architecture/decisions/0006-numberpad-draw.md) — proposed; simulation only.
 
 ## Plans and investigations
 
@@ -38,4 +39,5 @@ These documents record design work, earlier tests and proposals. They are not se
 
 - [Project implementation plan](zephyrus-duo-plan.md) and [review roles](agent-team.md)
 - [NumberPad implementation plan](numberpad-implementation-plan.md) and [Wayland service investigation](numberpad-wayland-service-recovery.md)
+- [NumberPad drawing requirements](prd/numberpad-draw.md) — interaction, accessibility and physical acceptance criteria.
 - [Offline drawing prototype](draw-canvas-prototype.md) and [handwriting input investigation](handwriting-ime-investigation.md)
