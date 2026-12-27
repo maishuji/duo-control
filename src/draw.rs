@@ -1,4 +1,5 @@
 //! Offline stroke model. No input device, mode switch, GUI writer or IME access.
+pub mod simulation;
 
 /// Selected pad axis bounds supplied by a future authenticated owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
