@@ -38,6 +38,7 @@ pub enum CanvasError {
 pub struct Canvas {
     bounds: PadBounds,
     completed: Vec<Stroke>,
+    previous: Vec<Stroke>,
     active: Option<(i32, Stroke)>,
 }
 
@@ -50,6 +51,7 @@ impl Canvas {
         Ok(Self {
             bounds,
             completed: Vec::new(),
+            previous: Vec::new(),
             active: None,
         })
     }
@@ -57,6 +59,11 @@ impl Canvas {
     /// Return completed strokes; an interrupted or unfinished trace is excluded.
     pub fn completed(&self) -> &[Stroke] {
         &self.completed
+    }
+
+    /// Return the last character put aside. Only one is kept.
+    pub fn previous(&self) -> &[Stroke] {
+        &self.previous
     }
 
     /// Return the current unfinished trace for local display only.
@@ -111,10 +118,28 @@ impl Canvas {
         self.active = None;
     }
 
+    /// Put the finished character aside and start an empty one.
+    /// An empty canvas changes nothing, so the last character is not lost.
+    pub fn next_character(&mut self) -> Result<bool, CanvasError> {
+        if self.active.is_some() {
+            return Err(CanvasError::ContactBusy);
+        }
+        if self.completed.is_empty() {
+            return Ok(false);
+        }
+        self.previous = std::mem::take(&mut self.completed);
+        Ok(true)
+    }
+
     /// Remove the last completed stroke, not a live trace.
+    /// On an empty canvas, bring back the character put aside.
     pub fn undo(&mut self) -> Result<bool, CanvasError> {
         if self.active.is_some() {
             return Err(CanvasError::ContactBusy);
+        }
+        if self.completed.is_empty() {
+            self.completed = std::mem::take(&mut self.previous);
+            return Ok(!self.completed.is_empty());
         }
         Ok(self.completed.pop().is_some())
     }
@@ -123,6 +148,7 @@ impl Canvas {
     pub fn clear(&mut self) {
         self.active = None;
         self.completed.clear();
+        self.previous.clear();
     }
 
     fn normalize(&self, x: i32, y: i32) -> Result<CanvasPoint, CanvasError> {

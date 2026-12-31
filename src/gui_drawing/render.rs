@@ -128,7 +128,24 @@ fn check_interactions(ui: &Workspace) {
     assert!(ui.cancel.is_focus());
     ui.cancel.emit_clicked();
     assert_eq!(count(), 2);
+    let ctrl_enter = || ui.key(Key::Return, ModifierType::CONTROL_MASK);
+    assert!(!ctrl_enter() && !ui.next.is_sensitive());
+    ui.mode.emit_clicked();
+    assert!(!ui.key(Key::Return, ModifierType::empty()));
+    assert!(start() && ctrl_enter());
+    assert_eq!(count(), 2);
+    assert!(ui.active() && ui.status.text().contains("Lift your finger"));
+    ui.motion(0., 0., true);
+    assert!(ctrl_enter() && ui.active());
+    assert_eq!(count(), 0);
+    ui.next.emit_clicked();
+    assert!(ui.status.text().contains("Draw a character first"));
+    assert!(ui.undo.is_sensitive() && ui.clear.is_sensitive());
+    ui.undo.emit_clicked();
+    assert_eq!(count(), 3);
+    ui.next.emit_clicked();
     ui.clear.emit_clicked();
     ui.confirm.emit_clicked();
     assert_eq!(count(), 0);
+    assert!(!ui.undo.is_sensitive());
 }

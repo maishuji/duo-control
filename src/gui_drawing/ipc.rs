@@ -210,6 +210,27 @@ fn run_fixture(script: &str) {
 }
 
 #[test]
+fn one_stream_carries_two_characters() {
+    let fixtures = replay::fixtures();
+    let mut session = simulated_session();
+    let mut receiver = Receiver::default();
+    receiver
+        .accept(b"[1,7,0,90,0,[]]", 1, &mut session)
+        .unwrap();
+    for name in ["十", "口"] {
+        let (paths, frames) = &fixtures[name];
+        for fields in frames {
+            let packet = serde_json::to_vec(&(1, 7, receiver.sequence, 90, 1, fields)).unwrap();
+            assert_eq!(receiver.accept(&packet, 1, &mut session), Ok(false));
+        }
+        replay::check_paths(&session, paths);
+        assert_eq!(session.next_character(), Ok(true));
+    }
+    // The same generation is still drawing: no reconnection or new entry.
+    assert_eq!((receiver.generation, session.mode()), (Some(7), Mode::Draw));
+}
+
+#[test]
 fn expired_lift_cannot_publish_ink() {
     let mut session = simulated_session();
     let mut receiver = Receiver::default();

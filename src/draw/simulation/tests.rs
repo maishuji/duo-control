@@ -245,3 +245,35 @@ fn a_later_coordinate_cannot_mask_an_invalid_sample() {
         assert_eq!(pad.canvas().completed().len(), 1);
     }
 }
+
+#[test]
+fn next_character_keeps_drawing_and_undo_brings_the_last_one_back() {
+    let dot = |x| [Tracking(1), X(x), Y(5), Report, Tracking(-1), Report];
+    let mut pad = Session::new(BOUNDS, 2).unwrap();
+    assert_eq!(pad.next_character(), Err(Refusal::NotDrawing));
+    pad.enter(Mode::Draw, READY).unwrap();
+    assert_eq!(pad.next_character(), Ok(false));
+    replay(&mut pad, &dot(10)).unwrap();
+    let first = pad.canvas().completed().to_vec();
+    replay(&mut pad, &dot(20)[..4]).unwrap();
+    assert_eq!(pad.next_character(), Err(Refusal::Busy));
+    assert_eq!(pad.mode(), Mode::Draw);
+    replay(&mut pad, &dot(20)[4..]).unwrap();
+    assert_eq!(pad.undo(), Ok(true));
+    assert_eq!(pad.next_character(), Ok(true));
+    // No new entry or contact is needed, and an empty canvas keeps the last one.
+    assert_eq!(pad.next_character(), Ok(false));
+    assert_eq!(pad.mode(), Mode::Draw);
+    assert!(pad.canvas().completed().is_empty());
+    assert_eq!(pad.canvas().previous(), first);
+    replay(&mut pad, &dot(30)).unwrap();
+    assert_eq!(pad.canvas().completed().len(), 1);
+    assert_eq!(pad.undo(), Ok(true));
+    assert!(pad.canvas().completed().is_empty());
+    assert_eq!(pad.undo(), Ok(true));
+    assert_eq!(pad.canvas().completed(), first);
+    assert!(pad.canvas().previous().is_empty());
+    pad.next_character().unwrap();
+    pad.clear_confirmed().unwrap();
+    assert_eq!(pad.undo(), Ok(false));
+}

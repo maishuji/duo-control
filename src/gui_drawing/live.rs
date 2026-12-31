@@ -308,6 +308,22 @@ pub(super) fn workspace_rescue(socket: io::Stdin, fd: u32, fault: &str) {
                 window.set_title(Some("DuoCancel"));
             }
         }
+        if fault == "sequence" && saved.is_none() {
+            let session = ui.session.borrow();
+            let canvas = session.canvas();
+            let title = match (canvas.previous().len(), canvas.completed().len()) {
+                (0, 2) => Some("DuoFirst"),
+                (2, 0) => Some("DuoNext"),
+                (2, 3) => Some("DuoSecond"),
+                _ => None,
+            };
+            if title.is_some() && window.title().as_deref() != title {
+                window.set_title(title);
+            }
+            if title == Some("DuoSecond") {
+                saved = Some(canvas.completed().to_vec());
+            }
+        }
         let previous = progress(&ui);
         let result = receiver.step(&socket, &mut ui.session.borrow_mut(), RecvFlags::DONTWAIT);
         match result {
@@ -321,6 +337,7 @@ pub(super) fn workspace_rescue(socket: io::Stdin, fd: u32, fault: &str) {
         }
         let session = ui.session.borrow();
         if saved.is_none()
+            && fault != "sequence"
             && session.canvas().completed().len() == 1
             && session.canvas().active().is_some()
         {
@@ -348,6 +365,14 @@ pub(super) fn workspace_rescue(socket: io::Stdin, fd: u32, fault: &str) {
         ui.session.borrow().canvas().completed(),
         saved.expect("one completed stroke")
     );
+    if fault == "sequence" {
+        let fixtures = replay::fixtures();
+        replay::check_paths(&ui.session.borrow(), &fixtures["口"].0);
+        for _ in 0..4 {
+            ui.undo.emit_clicked(); // Three strokes, then the character put aside.
+        }
+        replay::check_paths(&ui.session.borrow(), &fixtures["十"].0);
+    }
     window.close();
     other.close();
 }

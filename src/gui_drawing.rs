@@ -39,6 +39,7 @@ pub(super) struct Workspace {
     pub(super) page: gtk::Box,
     area: gtk::DrawingArea,
     mode: gtk::Button,
+    next: gtk::Button,
     undo: gtk::Button,
     clear: gtk::Button,
     sample: gtk::Button,
@@ -154,10 +155,12 @@ impl Workspace {
         let mode = button("Start drawing");
         mode.add_css_class("suggested-action");
         mode.add_css_class("duo-primary");
+        let next = button("Next character (Ctrl+Enter)");
         let undo = button("Undo (Ctrl+Z)");
         let clear = button("Clear drawing…");
         page.append(&toolbar(&[
             mode.upcast_ref(),
+            next.upcast_ref(),
             undo.upcast_ref(),
             clear.upcast_ref(),
         ]));
@@ -203,6 +206,7 @@ impl Workspace {
             page,
             area,
             mode,
+            next,
             undo,
             clear,
             sample,
@@ -226,6 +230,7 @@ impl Workspace {
     fn connect(self: &Rc<Self>) {
         for (button, action) in [
             (&self.mode, Self::toggle as fn(&Self)),
+            (&self.next, Self::next_character),
             (&self.undo, Self::undo),
             (&self.clear, Self::ask_clear),
             (&self.cancel, Self::cancel_clear),
@@ -380,6 +385,13 @@ impl Workspace {
         {
             self.undo();
             true
+        } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && state & gtk::accelerator_get_default_mod_mask() == gdk::ModifierType::CONTROL_MASK
+            && self.active()
+            && !self.confirmation.get_visible()
+        {
+            self.next_character();
+            true
         } else {
             false
         }
@@ -390,7 +402,11 @@ impl Workspace {
     }
 
     fn refresh(&self, message: &str) {
-        let count = self.session.borrow().canvas().completed().len();
+        let (count, previous) = {
+            let session = self.session.borrow();
+            let canvas = session.canvas();
+            (canvas.completed().len(), !canvas.previous().is_empty())
+        };
         let active = self.active();
         let editing =
             self.local_input() && !self.confirmation.get_visible() && self.origin.get().is_none();
@@ -405,8 +421,12 @@ impl Workspace {
             .set_sensitive(active || !self.confirmation.get_visible());
         self.area
             .set_cursor_from_name(if active { Some("crosshair") } else { None });
-        self.undo.set_sensitive(editing && count > 0);
-        self.clear.set_sensitive(editing && count > 0);
+        // Stay focusable on an empty canvas; activation then explains itself.
+        self.next.set_sensitive(
+            active && !self.confirmation.get_visible() && self.origin.get().is_none(),
+        );
+        self.undo.set_sensitive(editing && (count > 0 || previous));
+        self.clear.set_sensitive(editing && (count > 0 || previous));
         self.sample.set_sensitive(editing && count == 0);
         let mode = if active {
             "Drawing"
@@ -415,7 +435,7 @@ impl Workspace {
         } else {
             "Ready"
         };
-        let message = if self.local_input() {
+        let message = if self.local_input() || !message.is_empty() {
             message
         } else {
             "Editing is disabled until the stream ends. Cancel to edit finished strokes."
@@ -482,7 +502,7 @@ impl Workspace {
             Refusal::Ink(CanvasError::CapacityReached) => {
                 "Drawing full. Undo or clear strokes to continue."
             }
-            Refusal::Busy => "Lift your finger before editing.",
+            Refusal::Busy => "Lift your finger first.",
             _ => "Input interrupted. Start drawing again.",
         };
         if self.session.borrow().mode() == Mode::Recovering {
@@ -522,6 +542,7 @@ impl Workspace {
             return false;
         }
         self.origin.set(Some((surface, x, y)));
+        self.next.set_sensitive(false);
         self.undo.set_sensitive(false);
         self.clear.set_sensitive(false);
         self.sample.set_sensitive(false);
@@ -546,17 +567,37 @@ impl Workspace {
         }
     }
 
+    // Allowed during a stream: the owner keeps sending reports, not characters.
+    fn next_character(&self) {
+        let result = self.session.borrow_mut().next_character();
+        match result {
+            Ok(true) => {
+                self.example.set(false);
+                self.refresh(if self.local_input() {
+                    "Next character. Undo brings the last one back."
+                } else {
+                    "Next character. The last one is kept."
+                });
+            }
+            Ok(false) => self.refresh("Draw a character first."),
+            Err(e) => self.fail(e),
+        }
+    }
+
     fn undo(&self) {
         if !self.local_input() {
             return;
         }
+        let restoring = self.session.borrow().canvas().completed().is_empty();
         let result = self.session.borrow_mut().undo();
         match result {
             Ok(removed) => {
                 if self.session.borrow().canvas().completed().is_empty() {
                     self.example.set(false);
                 }
-                self.refresh(if removed {
+                self.refresh(if removed && restoring {
+                    "Last character restored."
+                } else if removed {
                     "Stroke removed."
                 } else {
                     "Nothing to undo."
