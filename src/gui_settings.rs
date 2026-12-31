@@ -94,7 +94,18 @@ fn settings_restore_only_known_pages_and_text_sizes() {
     assert_eq!(settings_indices(&serde_json::Value::Null), (0, 2));
 }
 
-#[cfg(feature = "experimental-numberpad-writes")]
+#[cfg(feature = "desktop-alpha")]
+pub(super) const START_PAGES: [&str; 5] = [
+    "Overview",
+    "Keyboard",
+    "Lower screen",
+    "NumberPad",
+    "Drawing",
+];
+#[cfg(all(
+    feature = "experimental-numberpad-writes",
+    not(feature = "desktop-alpha")
+))]
 pub(super) const START_PAGES: [&str; 4] = ["Overview", "Keyboard", "Lower screen", "NumberPad"];
 
 #[cfg(feature = "experimental-numberpad-writes")]

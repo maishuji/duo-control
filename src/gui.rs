@@ -23,6 +23,8 @@ mod gui_touch;
 #[path = "gui_numberpad_x11.rs"]
 mod numberpad_x11;
 
+#[cfg(feature = "desktop-alpha")]
+mod gui_drawing;
 mod gui_inventory;
 mod gui_numberpad;
 use gui_diagnostics::{numberpad_service_text, touchpad_text};
@@ -114,6 +116,8 @@ struct Pages {
     kb: KeyboardPage,
     lower: LowerPage,
     pad: PadPage,
+    #[cfg(feature = "desktop-alpha")]
+    drawing: Rc<gui_drawing::Workspace>,
 }
 
 impl Pages {
@@ -122,13 +126,15 @@ impl Pages {
             kb: KeyboardPage::new(),
             lower: LowerPage::new(),
             pad: PadPage::new(),
+            #[cfg(feature = "desktop-alpha")]
+            drawing: gui_drawing::Workspace::new(),
         }
     }
 }
 
 #[cfg(feature = "experimental-numberpad-writes")]
 fn sidebar_navigation(pages: &Pages) -> (gtk::Box, gtk::ListBox, gtk::Box) {
-    let Pages { kb, lower, pad } = pages;
+    let Pages { kb, lower, pad, .. } = pages;
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar = gtk::ListBox::new();
     sidebar.add_css_class("navigation-sidebar");
@@ -160,6 +166,10 @@ fn sidebar_navigation(pages: &Pages) -> (gtk::Box, gtk::ListBox, gtk::Box) {
     for section in &sections {
         content.append(section);
     }
+    #[cfg(feature = "desktop-alpha")]
+    let drawing = pages.drawing.clone();
+    #[cfg(feature = "desktop-alpha")]
+    content.append(&drawing.page);
     let settings = page();
     page_intro(
         &settings,
@@ -177,6 +187,8 @@ fn sidebar_navigation(pages: &Pages) -> (gtk::Box, gtk::ListBox, gtk::Box) {
     sidebar.connect_row_selected(move |_, row| {
         let index = row.map_or(0, |row| row.index());
         let compact = index == 0;
+        #[cfg(feature = "desktop-alpha")]
+        drawing.show(index == START_PAGES.len() as i32 - 1);
         settings_page.set_visible(index == START_PAGES.len() as i32);
         overview.set_visible(compact);
         keyboard_details.set_visible(!compact);
@@ -254,6 +266,8 @@ fn build_window(
         .default_height(580)
         .content(&layout)
         .build();
+    #[cfg(feature = "desktop-alpha")]
+    pages.drawing.attach(&window);
     let theme = theme_selector(&window);
     #[cfg(not(feature = "experimental-numberpad-writes"))]
     header.pack_end(&theme);

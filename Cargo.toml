@@ -58,3 +58,6 @@ required-features = ["experimental-writes"]
 name = "backlight_service"
 path = "tests/backlight_service.rs"
 required-features = ["experimental-writes"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["net", "process", "time"] }

@@ -69,10 +69,12 @@ fn check_sidebar_navigation() {
         &pages.lower.lower_page,
         &pages.pad.numberpad_page,
     ];
-    for index in [0, 1, 2, 3, 4, 0] {
+    for index in [0, 1, 2, 3, 4, 5, 0] {
         let row = sidebar.row_at_index(index).expect("navigation row");
         sidebar.select_row(Some(&row));
-        assert_eq!(settings.get_visible(), index == 4);
+        assert_eq!(settings.get_visible(), index == 5);
+        assert_eq!(START_PAGES.get(4), Some(&"Drawing"));
+        assert_eq!(pages.drawing.page.get_visible(), index == 4);
         assert_eq!(pages.kb.keyboard_details.get_visible(), index != 0);
         assert_eq!(pages.lower.timed_off.get_visible(), index != 0);
         for (i, section) in controls.iter().enumerate() {
