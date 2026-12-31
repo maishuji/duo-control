@@ -79,6 +79,8 @@ jobs:
       run: |
         cargo +1.89.0 build --locked --features gui --bin duo-control-gui
         cargo +1.89.0 test --locked --features gui --all-targets
+    - name: Test desktop alpha on minimum Rust
+      run: cargo +1.89.0 test --locked --features desktop-alpha --tests
     - name: Test GUI, packaging and fake NumberPad harnesses without a desktop
       run: python3 -B -m unittest discover -s tests -p 'test_*.py'
     - name: Test draft NumberPad wire contract on an owned private bus
@@ -89,6 +91,8 @@ jobs:
       run: cargo +1.89.0 check --locked --no-default-features --features packaged-gui-read-only --bin duo-control-gui
     - name: Lint GUI on stable Rust
       run: cargo clippy --all-targets --locked --features gui -- -D warnings
+    - name: Lint desktop alpha on stable Rust
+      run: cargo clippy --all-targets --locked --features desktop-alpha -- -D warnings
 
   minimum-rust:
     runs-on: ubuntu-latest
