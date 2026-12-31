@@ -950,6 +950,134 @@ missing provider identified here. **J10 50% → 50%; J9 75% → 75%**: this is a
 concrete experiment design with a real resource/authorization gate, not solved
 attestation or milestone completion.
 
+## Read-only VM resource feasibility (2026-12-04)
+
+**Feasibility inventory only.** No package/image was downloaded, installed,
+extracted or booted during this check. No host configuration, service, group,
+ACL, PAM/SDDM/authentication or desktop session was changed. The only device
+operation was a bounded read-only KVM API query, not VM creation. This refines
+the proposed experiment above; it does not demonstrate trusted launch.
+
+### Observed resources, not an installed guest environment
+
+| Item | Observed result | Boundary |
+|---|---|---|
+| CPU | x86-64, 16 logical CPUs available to this process, AMD `svm` flag; `kvm` and `kvm_amd` already loaded | No module loading or BIOS change; guest acceleration has not been exercised |
+| KVM access | `/dev/kvm` has a named-user read/write ACL; `O_RDONLY` plus `KVM_GET_API_VERSION` returned `12` under a 2-second bound | No `KVM_CREATE_VM`, vCPU allocation or write; API access is not a successful QEMU/KVM boot, and the ACL may not persist across sessions |
+| RAM | 62.08 GiB total; available-memory samples approximately 44.5–46.2 GiB | No finite `memory.max`/`cpu.max` found in the six visible current cgroup ancestors; no memory reservation or runtime allocation test |
+| Storage | Repository, `.private` and `/tmp` share one filesystem with approximately **22.04 GiB free** at capture | `/tmp` is not additional capacity; no alternate filesystem identified in the shallow `/mnt`/`/media` check; nothing deleted |
+| Runner | No QEMU system executable, `qemu-img`, libvirt/virt tools, VirtualBox/VMware runner or Boxes executable found in the checked system paths | A Docker client exists, but no daemon was contacted and no container/image inventory or VM runner is established |
+| Guest images | No candidate image in the bounded project private/debian/validation search or the fixed standard libvirt/Boxes/VirtualBox image locations | Not a claim that no image exists elsewhere; no broad home scan, image mount/import or image-content read |
+| Existing source | All three retained SDDM `0.19.0-5` source archives still match the previously recorded SHA256 values; extracted source exists | No new source download needed; the earlier missing maintainer-signature verification remains a limitation |
+| Console/media tools | X11 environment labels present, `ssh` and `genisoimage` available; no VNC viewer, virt-viewer or QEMU GUI module installed via the checked packages | No window/viewer, SSH connection or media generation was attempted; labels are not GUI acceptance |
+
+A read-only package simulation used:
+
+```sh
+apt-get --simulate --no-install-recommends install qemu-system-x86 qemu-utils qemu-system-gui
+```
+
+It proposed **21 new packages, zero upgrades and zero removals**. Cached metadata
+selects QEMU `1:7.2+dfsg-7+deb12u18+b3` for those three packages; the complete
+proposed set totals approximately **16.26 MiB of package downloads** and
+**83.12 MiB of Installed-Size**. These are metadata estimates, not actual disk
+allocation, a verified relocatable runtime or a current remote-availability
+check. `apt-cache policy sddm` still selects `0.19.0-5`. No APT update, install,
+autoremove or network download was performed.
+
+### Smallest proposed guest, with explicit resource and version gates
+
+Use **direct unprivileged QEMU**, not a new libvirt service or privileged
+container. The first proposed guest is Debian **12 Bookworm amd64**, with real
+systemd/logind, Xorg, SDDM **exactly `0.19.0-5`**, and a minimal X11 desktop/session
+rather than full KDE. This tests the daemon/helper/PAM boundary; it is not KDE
+or GX650RX hardware acceptance. A Bookworm label alone is insufficient: record
+and check guest package/source versions before patching, and refuse a different
+SDDM version instead of silently calling it matched.
+
+Proposed starting allocation (not measured guest requirements):
+
+- **2 vCPUs, 6 GiB RAM**, software-emulated display, no host GPU/USB/input device
+  passthrough. Recheck host availability immediately before any approved boot.
+- **16 GiB virtual qcow2 base plus one disposable overlay**, with a hashed,
+  read-only prepared base. No simultaneous duplicate guests or accumulating
+  overlay chain. Guest package/build caches count inside those disks.
+- Require **48 GiB free** in the selected lab filesystem before provisioning:
+  budget up to 16 GiB each for base and overlay, up to 1 GiB ISO, 0.5 GiB tools,
+  1.5 GiB logs/export, 10 GiB untouched host reserve, plus headroom. This is a
+  conservative planning gate, not a measured minimum. The observed 22 GiB does
+  **not** meet it. Select owner-approved storage or have the owner free space;
+  do not delete data or assume sparse files cannot fill the host filesystem.
+- Proposed artifact root: ignored `.private/sddm-vm-lab/`, not created by this
+  inventory. Keep disks/control sockets host-private; never expose their parent
+  home or repository as a guest shared filesystem.
+
+The candidate image source is an **official Debian 12 amd64 netinst ISO**,
+not an unspecified `latest` cloud image or a newer Debian desktop. No exact
+point-release filename, image digest or bootability has been selected/verified.
+Before downloading the ISO, resolve the official Debian CD-image archive entry
+and authenticate its checksum manifest with a trusted Debian CD-signing key;
+the existing Debian package keyring alone is not proof of that CD-signing trust.
+Record the exact ISO URL, size and signed digest, then compare the downloaded
+bytes against that digest before extraction or boot. Stop if unavailable,
+unverifiable or above the approved bound; do not substitute another OS/SDDM
+version.
+
+Prefer staging the small **Debian QEMU package set in a private tool root** over
+host installation, subject to approval for downloads/extraction. First verify
+fresh signed package metadata/digests, then inspect dynamic libraries, module
+and SeaBIOS data lookup before executing that runner. Private extraction is
+**not yet proven relocatable**; do not copy it into `/usr`, invoke maintainer
+scripts, change library configuration or fall back to a host install on failure.
+The simulated host installation above is an alternative requiring its own
+explicit authorization, not the current recommendation or an action performed.
+
+### Console, credentials, network and staged permission
+
+A prospective local QEMU GTK software-rendered console avoids needing a new
+VNC service, TCP listener or host display-configuration change. Its package
+module and actual console accessibility remain untested. Opening that window
+and interacting with a future guest requires separate boot/interaction approval.
+Do not enable clipboard sharing, shared folders/9p/virtiofs, guest agents,
+USB/PCI passthrough or host input-event access. Any control socket must remain
+inside a `0700` private directory with `0600` permissions.
+
+Guest accounts must be throwaway, with a unique guest-only credential supplied
+or generated only when provisioning is approved. Never reuse host login/SSH
+credentials, commit passwords or put them in process arguments, transcripts,
+images exported for publication or raw console logs. A disposable credential
+is not an attestation key. No guest account/password exists from this check.
+
+Keep lifecycle acceptance **offline**, without a host session bus, network
+bridge, port forwarding or access to host-local services. Provisioning needs
+additional Debian guest packages and build dependencies; plan a separately
+verified read-only offline package medium using the available media tool.
+Do not assume default user-mode NAT excludes host-local services. An online
+provisioning alternative needs a reviewed egress/isolation plan and its own
+permission before use. Budget **up to 4 GiB total downloads** for a future
+complete ISO/runner/offline-package preparation, as an explicit ceiling to
+reassess rather than an observed requirement. No network test or contact with
+image servers was performed here.
+
+Permission terms are distinct: **download** transfers artifact/verification
+bytes to private files; **private extraction** unpacks files there without
+package registration or maintainer scripts; **host installation** changes host
+package state/system paths and may run package scripts; **guest installation**
+creates/modifies a VM disk, guest accounts and guest services. Neither extraction
+nor any kind of installation occurred here. Approval of one stage does not
+approve the others.
+
+**Next narrow authorization, not blanket deployment approval:** allow only
+verified artifact download/extraction into the proposed private root, capped at
+**128 MiB of QEMU packages plus one Debian 12 ISO of at most 1 GiB**. This would
+select/check the exact image and validate runner relocation without a host
+install, VM disk creation or guest boot. Storage selection is still needed
+before the larger base/overlay stage. Guest package-medium downloads, VM
+creation/provisioning, local GUI interaction, guest-only daemon/helper replacement
+and guest lifecycle faults require a later exact manifest/resource approval and
+executable patch review. No such operation is implied by permission for this
+read-only inventory. **J9 remains 75%; J10 remains 50%.**
+
 ## Safe next checks
 
 1. On the normal desktop launch path, record the GUI PID, cgroup and relevant session labels without exposing Xauthority contents; check `GetSessionByPID` but treat failure as a documented outcome, not a reason to trust the labels instead.
