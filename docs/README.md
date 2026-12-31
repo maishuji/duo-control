@@ -31,7 +31,7 @@ The desktop alpha implements a subset of the recovery designs. The designs are n
 3. [Capability-driven desktop UI](architecture/decisions/0003-duo-desktop-capabilities.md)
 4. [Desktop pages, inventory and hardware actions](architecture/decisions/0004-desktop-ui-boundaries.md)
 5. [Native KDE command shortcuts on X11](architecture/decisions/0005-desktop-shortcuts.md) — proposed, not accepted.
-6. [NumberPad drawing ownership and recovery](architecture/decisions/0006-numberpad-draw.md) — proposed; simulation only.
+6. [NumberPad drawing ownership and recovery](architecture/decisions/0006-numberpad-draw.md) — proposed; [integration options](architecture/decisions/0006-numberpad-draw.md#j13c5--integration-options) and simulation only.
 
 ## Plans and investigations
 
@@ -40,4 +40,7 @@ These documents record design work, earlier tests and proposals. They are not se
 - [Project implementation plan](zephyrus-duo-plan.md) and [review roles](agent-team.md)
 - [NumberPad implementation plan](numberpad-implementation-plan.md) and [Wayland service investigation](numberpad-wayland-service-recovery.md)
 - [NumberPad drawing requirements](prd/numberpad-draw.md) — interaction, accessibility and physical acceptance criteria.
-- [Offline drawing prototype](draw-canvas-prototype.md) and [handwriting input investigation](handwriting-ime-investigation.md)
+- [Try Drawing in the local desktop alpha](draw-canvas-prototype.md) — GTK simulation and offline process tests, not physical NumberPad input.
+- [Draw rescue console](draw-rescue.md) — focused pseudoterminal tests and limits of keyboard abort on KDE X11.
+- [Physical drawing trial: preflight and rollback](draw-physical-trial.md) — XI2 source checks, driver return, prerequisites and stop conditions; trial blocked.
+- [Handwriting input investigation](handwriting-ime-investigation.md)
