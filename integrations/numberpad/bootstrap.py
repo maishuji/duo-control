@@ -29,6 +29,14 @@ class SelectedRuntimeBootstrap:
     def ready(self) -> bool:
         return self._ready and not self._failed and self.lifecycle.result.status.value == "active"
 
+    def bind_synthetic_drawing(self):
+        """Attach the offline policy once, without changing the public endpoint."""
+        from .draw_owner import DrawOwner
+
+        if not self.ready:
+            raise SliceRefused('drawing requires completed bootstrap')
+        return DrawOwner(self._driver, bootstrap=self)
+
     def start(self, configuration: DriverConfiguration, *, contact_provider,
               layout_runtime: SelectedLayoutRuntime, observation_reader,
               lifetime_monitor: LinuxInputLifetimeMonitor, namespace: dict,

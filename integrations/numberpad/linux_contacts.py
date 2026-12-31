@@ -76,6 +76,48 @@ class TypeBContactSnapshot:
             raise ValueError("finite trusted capture time required")
 
 
+class BorrowedContactReader:
+    """Decode kernel buffers on a borrowed handle; never open or close it."""
+
+    def __init__(self, slot_count, ioctl):
+        eviocgmtslots_request(slot_count)
+        self._slot_count = slot_count
+        self._ioctl = ioctl
+
+    def read_slots(self, fd: int) -> tuple[int, ...]:
+        layout = struct.Struct(f"@{self._slot_count + 1}i")
+        buffer = bytearray(layout.size)
+        struct.pack_into("@i", buffer, 0, ABS_MT_TRACKING_ID)
+        result = self._ioctl(fd, eviocgmtslots_request(self._slot_count), buffer, True)
+        if type(result) is not int or result != 0:
+            raise OSError("EVIOCGMTSLOTS returned an unexpected ioctl result")
+        code, *values = layout.unpack(buffer)
+        if code != ABS_MT_TRACKING_ID:
+            raise OSError("EVIOCGMTSLOTS returned the wrong multitouch code")
+        return tuple(values)
+
+    def read_current_slot(self, fd: int) -> int:
+        buffer = bytearray(_ABSINFO.size)
+        result = self._ioctl(fd, EVIOCGABS_SLOT_REQUEST, buffer, True)
+        if type(result) is not int or result != 0:
+            raise OSError("EVIOCGABS(ABS_MT_SLOT) returned an unexpected ioctl result")
+        value, minimum, maximum, _, _, _ = _ABSINFO.unpack(buffer)
+        if (minimum, maximum) != (0, self._slot_count - 1):
+            raise ValueError("ABS_MT_SLOT range differs from selected slot metadata")
+        return value
+
+    def read_keys(self, fd) -> bytes:
+        buffer = bytearray(_KEY_BUFFER_SIZE)
+        result = self._ioctl(fd, EVIOCGKEY_REQUEST, buffer, True)
+        if type(result) is not int or result != 0:
+            raise OSError("EVIOCGKEY returned an unexpected ioctl result")
+        return bytes(buffer)
+
+    def read_touch(self, fd: int) -> int:
+        buffer = self.read_keys(fd)
+        return int(bool(buffer[BTN_TOUCH // 8] & (1 << (BTN_TOUCH % 8))))
+
+
 class LinuxTypeBContactProvider:
     """Capture repeated slot state plus current slot and optional BTN_TOUCH.
 
@@ -123,10 +165,11 @@ class LinuxTypeBContactProvider:
             expected_dev = (self._device.device_major, self._device.device_minor)
             if actual_dev != expected_dev:
                 raise InputIdentityError("opened touchpad dev_t differs from selected identity")
-            first = self._read_slots(fd)
-            current_slot = self._read_current_slot(fd)
-            touch = self._read_touch(fd) if self._reports_touch else None
-            second = self._read_slots(fd)
+            reader = BorrowedContactReader(self._slot_count, self._ioctl)
+            first = reader.read_slots(fd)
+            current_slot = reader.read_current_slot(fd)
+            touch = reader.read_touch(fd) if self._reports_touch else None
+            second = reader.read_slots(fd)
             if first != second:
                 raise InputIdentityError("tracking IDs changed during contact snapshot")
             after = self._resolver.resolve(self._device.event_path)
@@ -139,32 +182,3 @@ class LinuxTypeBContactProvider:
             )
         finally:
             self._close(fd)
-
-    def _read_slots(self, fd: int) -> tuple[int, ...]:
-        layout = struct.Struct(f"@{self._slot_count + 1}i")
-        buffer = bytearray(layout.size)
-        struct.pack_into("@i", buffer, 0, ABS_MT_TRACKING_ID)
-        result = self._ioctl(fd, eviocgmtslots_request(self._slot_count), buffer, True)
-        if type(result) is not int or result != 0:
-            raise OSError("EVIOCGMTSLOTS returned an unexpected ioctl result")
-        code, *values = layout.unpack(buffer)
-        if code != ABS_MT_TRACKING_ID:
-            raise OSError("EVIOCGMTSLOTS returned the wrong multitouch code")
-        return tuple(values)
-
-    def _read_current_slot(self, fd: int) -> int:
-        buffer = bytearray(_ABSINFO.size)
-        result = self._ioctl(fd, EVIOCGABS_SLOT_REQUEST, buffer, True)
-        if type(result) is not int or result != 0:
-            raise OSError("EVIOCGABS(ABS_MT_SLOT) returned an unexpected ioctl result")
-        value, minimum, maximum, _, _, _ = _ABSINFO.unpack(buffer)
-        if (minimum, maximum) != (0, self._slot_count - 1):
-            raise ValueError("ABS_MT_SLOT range differs from selected slot metadata")
-        return value
-
-    def _read_touch(self, fd: int) -> int:
-        buffer = bytearray(_KEY_BUFFER_SIZE)
-        result = self._ioctl(fd, EVIOCGKEY_REQUEST, buffer, True)
-        if type(result) is not int or result != 0:
-            raise OSError("EVIOCGKEY returned an unexpected ioctl result")
-        return int(bool(buffer[BTN_TOUCH // 8] & (1 << (BTN_TOUCH % 8))))
