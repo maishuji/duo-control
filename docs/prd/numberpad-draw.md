@@ -1,6 +1,6 @@
 # NumberPad drawing mode (J13)
 
-**Status: proposed interaction; J13a is simulation only.** No physical switch, input capture, handwriting recognition or text insertion is available. The [existing Sketch demo](../draw-canvas-prototype.md) uses pointer drags, not the physical NumberPad protocol.
+**J13 remains open (50%).** The offline model (J13a) and [local GTK simulation](../draw-canvas-prototype.md) (J13b) are implemented in the checkout, not installed. J13c.1 exercises the selected listener offline. J13c.2a/b simulate exclusive ownership and driver loss. Physical testing requires separate approval. Recognition and text insertion are outside J13.
 
 ## User goal
 
@@ -16,16 +16,56 @@ Draw a multi-stroke character on the physical touchpad and see it on the lower d
 | D4 | Ordinary switching waits for lift. Emergency exit cancels ink immediately, even mid-frame. | Esc, lost focus, display loss or disconnect request recovery. Do not claim Pointer until the owner confirms all-up and restoration. Never replay a suppressed contact. |
 | D5 | Keep ink in bounded process memory. | Undo removes one completed stroke. No device, service, network, disk, keyboard injection or IME access. Report capacity refusal rather than silently truncating. |
 
-## J13b — workspace acceptance, not implemented here
+## J13b — local workspace and acceptance criteria
 
-- Label the prototype **Simulation only — physical NumberPad unchanged**. Show the selected mode in text and a persistent **Exit Draw — Esc** control. Keep Undo (`Ctrl+Z`) and confirmed or reversible Clear outside the ink area. No hidden command corners.
+The `desktop-alpha` **Drawing** page labels the simulation, shows Ready or Drawing and a stroke count, and offers **Exit drawing (Esc)**, Undo (`Ctrl+Z`) and confirmed Clear outside the frame. The simulated 3:2 frame is not a physical calibration.
+
+Acceptance checks still require direct observation:
 - Show a live contact indicator and ink immediately. Do not snap, straighten or discard dots. Fit the calibrated physical surface uniformly inside the canvas; raw axis ranges alone do not establish its proportions. Offer a centered square guide, not a stretched square mapping. Check circles and squares across resize with synthetic geometries (target: within 1% before rasterization).
 - Test `十`, `口`, `あ`, `が`, `永`, `學` and `體` for stroke separation, fine marks and dense components, not recognition. Preserve the ink when moving the window to another display; stop accepting input if its display disappears.
 - Support keyboard-only navigation, visible focus, named controls, theme-aware high contrast and 200% text. Announce mode and actionable errors, not every point. Example: “Lift your finger to switch modes.” Test screen-reader output and keyboard escape from every state.
 
-## J13c — physical acceptance, separately authorized
+## J13c.1 — offline owner contract
 
-Require the [owner and recovery guarantees](../architecture/decisions/0006-numberpad-draw.md) first. Demonstrate that no pointer movement, clicks, numeric keys or activation gestures leak while drawing. Verify safe recovery on crash, held contact, unplug and session loss. Measure finger-to-visible-ink latency (proposed p95 ≤ 50 ms), comfort and accuracy with the owner. Never treat synthetic results as hardware acceptance.
+The [synthetic listener tests](../../tests/test_numberpad_draw_owner.py) must show that Drawing bypasses normal processing, rejects ambiguous contacts and stops delivering queued frames on loss of exclusivity, client expiry or overflow. Recovery must reject a snapshot taken at or before interruption or the last discarded input. These tests do not establish operating-system pointer suppression.
+
+The [offline replay](../draw-canvas-prototype.md#replay-handwriting-offline) must preserve every point and stroke boundary for 十, 口, が, 永 and 學 across alternating slots. If the client disappears mid-stroke, expiry must not require a client stop request or another input event. Discard incomplete ink and refuse to resume normal processing while a contact remains down.
+
+The [Linux process trial](../draw-canvas-prototype.md#exercise-the-private-channel-on-linux) must reject unexpected peers, expired or out-of-order reports and oversized packets. A responsive user can pause without losing the session. A stalled client must not block input processing or publish a queued lift after expiry. The test owner must revoke the session independently of new input and wait for explicit recovery evidence.
+
+## J13c.2a/b — offline ownership and driver failure
+
+The [guardian trials](../draw-canvas-prototype.md#exercise-recovery-after-driver-loss) must distinguish driver loss from guardian loss. While the simulated grab is held, competing consumers must receive no events. If the driver crashes or stops responding, the guardian must keep the grab until a complete, fresh all-up reading, then verify release without waiting for the driver. Reject stale generations and preserve the selected slot across restarts. A lost guardian, changed device or failed release cannot establish recovery.
+
+The [combined offline trial](../draw-canvas-prototype.md#exercise-the-three-process-runtime) must preserve all five handwriting paths through the guardian, driver and Rust session. Failure of any process must stop delivery without automatically resuming drawing. In particular, a client that resumes before a suspended driver must reject an expired lift even while the connection remains open.
+
+## J13c.2c — candidate checks before physical acceptance
+
+The [isolated GTK client](../draw-canvas-prototype.md#stream-synthetic-reports-into-gtk) must show incremental ink without accepting local gestures during streaming. Escape or focus loss must preserve completed ink. A separate guardian abort channel must work even when the driver and client are suspended. The integrated fixture must keep the original service stopped after pad release until the supervisor confirms both drawing processes have exited. A failed restart or stale reply must leave restoration unknown without retry. Mock handoff must refuse identity drift or input during acquisition and require both the original baseline and a fresh Pointer acknowledgement after release. The [Xvfb rescue test](../draw-rescue.md#run-the-isolated-x11-rescue-test) must demonstrate cancellation before lease expiry on Escape, transient focus loss, helper death and X server loss. The final workspace must not require a second focused window. If a local shortcut consumes Escape, the exit control must remain reachable by keyboard from the drawing area. A stalled UI must revoke drawing even while the driver responds. The minimal GTK 4 test covers shortcut interception. The [Rust workspace test](../draw-rescue.md#rust-drawing-workspace) verifies keyboard traversal, Escape, focus loss and suspension. Each interruption must discard the active stroke, preserve completed coordinates and restore editing. Neither test establishes KDE shortcut delivery. These checks do not authorize a physical run.
+
+## J13c.3 — offline handoff acceptance
+
+The [mock handoff](../draw-physical-trial.md#j13c3--what-the-offline-checks-prove) must reject incomplete, expired or excessive scope before stopping the owner. Any simulated motion, click, gesture, numeric output or activation during protected input must fail suppression, even if restoration succeeds. Observer loss must stop forwarding without abandoning held contacts. No grant may exceed the absolute trial deadline. Late handback, an unexpected owner or configuration drift must not produce a verified return.
+
+## J13c.4 — source attribution and return identity
+
+The [feasibility assessment](../draw-physical-trial.md#j13c4--source-attribution-and-driver-return) must distinguish detection from suppression for each output. A synthetic pointer positive control cannot satisfy physical acceptance. Reject a changed original instance or revision before stopping it. A returned driver must identify a new instance, the expected session and device lifetime, and a stable idle Pointer revision across both return checks. Missing evidence blocks the trial.
+
+## J13c.5 — in-place transition acceptance
+
+For the [preferred same-owner design](../architecture/decisions/0006-numberpad-draw.md#j13c5--integration-options), a request captured before or during drawing must not activate Numeric after Pointer returns. Reject stale configuration reads and NumLock observations without changing preferences or emitting keys. Preserve the driver instance and require fresh revisions on both transitions. A failed return must leave legacy processing blocked. These [synthetic owner tests](../../tests/test_numberpad_draw_owner.py) do not exercise installed-driver startup or shutdown.
+
+## J13c.6 — selected driver lifecycle
+
+The [offline lifecycle suite](../../tests/test_numberpad_draw_lifecycle.py) must reject incomplete or occupied startup, duplicate binding and replayed guardian grants. Require an explicit return from Numeric to Pointer before drawing. Reject stale reloads, block drawing after uncertain transport, and refuse queued frames as soon as retirement begins. Shutdown must retire the input resource once without claiming physical recovery.
+
+## J13c.7a — policy process loss during a stroke
+
+If the policy process dies mid-stroke, the guardian must stop forwarding, reject the old generation and keep the simulated grab until a complete lift and report. No event may reach another consumer before release. The [process tests](../../tests/test_numberpad_draw_process.py) cover this with a simulated pad. Containing the loss of the guardian itself remains open and blocks physical testing.
+
+### Physical acceptance, separately authorized
+
+Follow the [preflight and rollback checklist](../draw-physical-trial.md). Require the [owner and recovery guarantees](../architecture/decisions/0006-numberpad-draw.md) first. Demonstrate that no pointer movement, clicks, numeric keys or activation gestures leak while drawing. Verify safe recovery on crash, held contact, unplug and session loss. Measure finger-to-visible-ink latency (proposed p95 ≤ 50 ms), comfort and accuracy with the owner. Never treat synthetic results as hardware acceptance.
 
 ## Design references
 
