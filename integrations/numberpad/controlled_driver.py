@@ -9,9 +9,8 @@ This slice really binds selected sends, contacts, gestures, MODE3 hooks and
 bookkeeping and owner-supplied runtime preferences. Ownership/profile readiness is
 derived only from a completed SelectedRuntimeBootstrap and terminal lifecycle gates;
 there is no caller-supplied readiness switch. Selected
-idle/wake/brightness updates are runtime-only, never persistence acknowledgments. Public
-commands therefore refuse without transport/settings mutation. There is no
-readiness=True switch. Known-on system NumLock remains an activation prerequisite;
+idle/wake/brightness updates are runtime-only, never persistence acknowledgments. Commands require
+completed bootstrap and current admission evidence. Known-on system NumLock remains an activation prerequisite;
 this API never synthesizes it. No exclusive grab or pointer-profile change.
 
 The uinput contract is libevdev's synchronous send_events: return None only after
@@ -94,8 +93,8 @@ class _SelectedDispatcher(Dispatcher):
                 unlocked.wait()
                 callback(result)
         try:
-            if owner._auxiliary_active:
-                result = Result(Outcome.BUSY, "Selected auxiliary mutation is in progress", self.query())
+            if owner._legacy_blocked or owner._auxiliary_active:
+                result = Result(Outcome.BUSY, "Selected producer is unavailable", self.query())
             elif preflight is not None and not preflight():
                 result = Result(Outcome.REFUSED, "Observation changed before command reservation", self.query())
             else:
@@ -219,6 +218,8 @@ class ControlledDriver:
         if not callable(getattr(self._uinput, "send_events", None)):
             raise TypeError("driver-owned synchronous uinput required")
         self._pending = None
+        self._drawing = None
+        self._legacy_blocked = False
         self._producer_closing = Event()
         self._slot_keys = [set() for _ in range(selection.slot_count)]
         self._closing = self._faulted = self._command_active = False
@@ -666,7 +667,7 @@ class ControlledDriver:
 
     def _check_mutation(self):
         self._check_producer_admission()
-        if (self._closing or self._faulted or self._auxiliary_active
+        if (self._legacy_blocked or self._closing or self._faulted or self._auxiliary_active
                 or self.ledger.faulted or self.ledger.closing
                 or not self._identity_valid() or self.adapter.uncertain or self.adapter.closing):
             raise SliceRefused("selected source lifetime is closed, faulted or changed")
@@ -713,15 +714,19 @@ class ControlledDriver:
             committed = self.contacts.active_contacts
             # A producer stop is not an interruption of an already admitted
             # transition. Internal gates cannot finalize until its lock is free.
-            input_ready = (self._identity_valid()
+            input_ready = (not self._legacy_blocked and self._identity_valid()
                            and (not self._producer_closing.is_set() or self._command_active)
                            and not self._closing and not self._faulted
                            and not self.ledger.closing and not self.ledger.faulted
                            and committed is not None)
             bootstrap = self._bootstrap_owner
-            ready = (bootstrap is not None and bootstrap.ready
+            # Retirement sets the producer gate before teardown. Do not take
+            # the lifecycle lock here: shutdown can be waiting for this lock.
+            # The adapter latches uncertainty during its own completion checks;
+            # its operation gate rejects any previously latched failure.
+            ready = (bootstrap is not None and bootstrap._ready
                      and not self._producer_closing.is_set() and not self._closing
-                     and not self._faulted and not self.adapter.uncertain)
+                     and not self._faulted and (self._command_active or not self.adapter.uncertain))
             return DriverObservation(state=state, ownership_ready=ready,
                 mode3_profile_ready=ready, input_ready=input_ready,
                 system_numlock=(self._observation_owner.system_numlock() if self._observation_owner is not None
@@ -739,7 +744,7 @@ class ControlledDriver:
             read_tapping_enabled=self._read_tapping)
 
     def _check_hook(self):
-        if self._closing or self._faulted or self.ledger.faulted or not self._identity_valid():
+        if self._legacy_blocked or self._closing or self._faulted or self.ledger.faulted or not self._identity_valid():
             raise SliceRefused("MODE3 hook lifetime is closed, faulted or changed")
 
     def _enable(self):
@@ -809,7 +814,7 @@ class ControlledDriver:
                 self._command_active = False
 
     def set_device_enabled(self, enabled):
-        """Dispatcher-owned backend; public readiness remains permanently refused."""
+        """Dispatcher-owned backend; the adapter validates admission and completion."""
         with self._lock:
             self._command_active = True
             try:
@@ -1090,11 +1095,24 @@ class ControlledDriver:
         return intent
 
     @contextmanager
+    def _route_input(self, event):
+        self._check_producer_admission()
+        with self._lock:
+            self._check_producer_admission()
+            if self._drawing is not None and self._drawing._consume_locked(event):
+                yield None
+                return
+            with self.mutation():
+                yield _normalized(event)
+
+    @contextmanager
     def event(self, event):
         """Lock ONE event; finalize SYN even on continue; submit after unlocking."""
         intent = None
-        with self.mutation():
-            normalized = _normalized(event)
+        with self._route_input(event) as normalized:
+            if normalized is None:
+                yield False
+                return
             self._advance_runtime(activity=normalized[0] in (1, 3, 4))
             report = normalized == (EV_SYN, SYN_REPORT, 0)
             if not report:
@@ -1126,6 +1144,8 @@ class ControlledDriver:
             if not self._producer_closing.is_set():
                 with self._lock:
                     if not self._producer_closing.is_set():
+                        if self._drawing is not None:
+                            self._drawing.suppression_lost()
                         self.contacts.invalidate()
                         self._baseline = None
                         self._dirty = False
@@ -1191,7 +1211,7 @@ class ControlledDriver:
         self._check_producer_admission()
         with self._lock:
             self._check_producer_admission()
-            if (self._closing or self._faulted or self._command_active
+            if (self._legacy_blocked or self._closing or self._faulted or self._command_active
                     or self.dispatcher.query().busy or self.adapter.uncertain or self.ledger.faulted
                     or self.contacts.active_contacts != 0 or not self._identity_valid()):
                 raise SliceRefused("input replacement conflicts with lifecycle/command")
@@ -1221,6 +1241,8 @@ class ControlledDriver:
             return False
         try:
             self._closing = True
+            if self._drawing is not None:
+                self._drawing.suppression_lost()
             self._baseline = None
             if layout_closed:
                 self._layout_runtime = None
