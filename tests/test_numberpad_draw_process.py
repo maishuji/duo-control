@@ -280,7 +280,8 @@ def guardian(keyboard, *, runtime=False, canvas=False, policy_pidfd=None):
             # that the rescue channel initiated quarantine.
             was_drawing = canvas and g is not None and g.state == State.DRAW
             revoke()
-            if was_drawing and g.state == State.QUARANTINE:
+            # Without a contact, revocation releases to Pointer at once.
+            if was_drawing and g.state in (State.QUARANTINE, State.POINTER):
                 revoked_by_rescue = aborted
             recover()
         if time.monotonic() >= next_tick:

@@ -160,7 +160,18 @@ impl Session {
         self.transition(Mode::Pointer, snapshot)
     }
 
-    /// Undo one completed stroke only between contacts.
+    /// Start another character between contacts without leaving Draw.
+    pub fn next_character(&mut self) -> Result<bool, Refusal> {
+        if self.mode != Mode::Draw {
+            return Err(Refusal::NotDrawing);
+        }
+        if self.frames.busy() {
+            return Err(Refusal::Busy);
+        }
+        self.canvas.next_character().map_err(Refusal::Ink)
+    }
+
+    /// Undo one completed stroke, or restore the previous character, between contacts.
     pub fn undo(&mut self) -> Result<bool, Refusal> {
         if self.frames.busy() {
             return Err(Refusal::Busy);

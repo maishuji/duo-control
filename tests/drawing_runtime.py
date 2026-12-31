@@ -247,6 +247,15 @@ class RuntimeTrials(unittest.TestCase):
             self.assertIsNone(self.request('route', event))
         self.wait_state('POINTER')
 
+    def draw(self, strokes):
+        batch = []
+        for item in events(strokes):
+            batch.append((item.type.value, item.code.value, item.value))
+            if batch[-1] == REPORT:
+                self.assertIs(self.request('feed', batch), True)
+                batch.clear()
+                time.sleep(0.002)
+
     def completed(self, expected=0):
         self.assertEqual(receive(self.observer), expected)
         self.assertEqual(self.driver.wait(timeout=3), 0)
@@ -257,13 +266,7 @@ class RuntimeTrials(unittest.TestCase):
                 if name == '十':
                     time.sleep(2.5 * Guardian.LEASE_SECONDS)
                     self.wait_state('DRAW')
-                batch = []
-                for item in events(strokes):
-                    batch.append((item.type.value, item.code.value, item.value))
-                    if batch[-1] == REPORT:
-                        self.assertIs(self.request('feed', batch), True)
-                        batch.clear()
-                        time.sleep(0.002)
+                self.draw(strokes)
                 send(self.observer, 'finish')
                 self.completed()
                 self.wait_state('POINTER')
@@ -432,9 +435,9 @@ class RuntimeTrials(unittest.TestCase):
                 self.assertTrue(self.request('feed', [(3, 57, 9), (3, 53, 400), (3, 54, 300), REPORT]))
                 self.assertEqual(self.find_window('DuoInk'), self.target)
                 if fault == 'button':
-                    self.xdo('key', 'Tab')
+                    self.xdo('key', 'Tab', 'Tab')  # Past Next character.
                     self.find_window('DuoGuide')
-                    self.xdo('key', 'shift+Tab')
+                    self.xdo('key', 'shift+Tab', 'shift+Tab')
                     self.find_window('DuoCancel')
                 deadline = self.request('deadline')
                 if fault == 'stalled':
@@ -450,6 +453,25 @@ class RuntimeTrials(unittest.TestCase):
                 self.completed()
                 self.lift()
                 self.assertIsNone(self.request('acquire'))
+
+    @unittest.skipUnless(os.environ.get('DUO_DRAW_X11_LAB') == '1', 'opt-in owned Xvfb')
+    def test_two_characters_in_one_window(self):
+        with self.trial('sequence', x11='workspace'):
+            client = self.rust_pid
+            self.draw(PATHS['十'])
+            self.assertEqual(self.find_window('DuoFirst'), self.target)
+            self.xdo('key', 'ctrl+Return')
+            self.assertEqual(self.find_window('DuoNext'), self.target)
+            self.wait_state('DRAW')
+            self.draw(PATHS['口'])
+            self.assertEqual(self.find_window('DuoSecond'), self.target)
+            # Same client, still running: only the ink was put aside.
+            os.kill(client, 0)
+            self.wait_state('DRAW')
+            self.xdo('key', 'Escape')
+            self.completed()
+            self.assertEqual(self.request('revoked_by_rescue'), 'escape')
+            self.wait_state('POINTER')
 
     def test_emergency_with_queued_lift(self):
         with self.trial():

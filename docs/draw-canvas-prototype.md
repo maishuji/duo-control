@@ -9,7 +9,8 @@ With the [desktop alpha prerequisites](../README.md#desktop-alpha), run `make ru
 1. On an empty canvas, choose **Show example** to see two crossing strokes, or choose **Start drawing** to practise.
 2. Drag or use one finger inside the frame. Lift between strokes. Watch the contact marker and completed stroke count. **Square guide** and **Ink width** change the rendering, not the input mapping.
 3. After lifting, use **Undo (Ctrl+Z)** to remove one stroke. **Clear drawing…** offers **Cancel** or **Clear all**. Confirmed clearing cannot be undone. If the drawing fills up, undo or clear before continuing.
-4. Choose **Exit drawing (Esc)** or press `Esc`. Leaving the frame mid-stroke, resizing the surface, changing pages, losing window focus or cancelling a gesture also stops drawing. Completed strokes remain in memory; unfinished ink is discarded. Choose **Start drawing** to resume.
+4. Between characters, choose **Next character** or press `Ctrl+Enter`. Drawing stays on and the canvas empties. Only the last character is kept: on an empty canvas, **Undo** brings it back. Moving on again replaces it. **Clear all** also removes the kept character.
+5. Choose **Exit drawing (Esc)** or press `Esc`. Leaving the frame mid-stroke, resizing the surface, changing pages, losing window focus or cancelling a gesture also stops drawing. Completed strokes remain in memory; unfinished ink is discarded. Choose **Start drawing** to resume.
 
 ## What the simulation demonstrates
 
@@ -55,7 +56,7 @@ On Linux with Python 3.11, `/proc` and PID file descriptor support, run:
 cargo test --locked --offline --features desktop-alpha --bin duo-control-gui integrated_drawing_runtime -- --nocapture
 ```
 
-The [supervisor](../tests/drawing_runtime.py) runs twelve default scenarios and skips two [opt-in X11 rescue tests](draw-rescue.md#run-the-isolated-x11-rescue-test). It launches a simulated guardian, a Python driver and the Rust test client, then compares each of the 31 decoded strokes with its original path. Failure tests suspend or kill fixture processes, interrupt a queued lift, inject a lost report and exercise cleanup after an interrupted test. The supervisor adopts orphaned test children. It never opens the physical pad. The default run is headless; the X11 option also exercises a minimal GTK canvas and the actual Rust Drawing page. Expect 14 Python tests (two skipped by default) and one Rust wrapper test.
+The [supervisor](../tests/drawing_runtime.py) runs twelve default scenarios and skips three [opt-in X11 tests](draw-rescue.md#run-the-isolated-x11-rescue-test). It launches a simulated guardian, a Python driver and the Rust test client, then compares each of the 31 decoded strokes with its original path. Failure tests suspend or kill fixture processes, interrupt a queued lift, inject a lost report and exercise cleanup after an interrupted test. The supervisor adopts orphaned test children. It never opens the physical pad. The default run is headless; the X11 option also exercises a minimal GTK canvas and the actual Rust Drawing page. Expect 15 Python tests (three skipped by default) and one Rust wrapper test.
 
 ## Stream synthetic reports into GTK
 

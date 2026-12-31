@@ -28,7 +28,7 @@ From the repository root on Linux, use the desktop-alpha build dependencies, `/u
 DUO_DRAW_X11_LAB=1 cargo test --locked --offline --features desktop-alpha --bin duo-control-gui integrated_drawing_runtime -- --nocapture
 ```
 
-Expect 14 Python tests inside one Rust test. Without the flag, 12 run and two X11 tests are skipped. The private bus has no service activation directories.
+Expect 15 Python tests inside one Rust test. Without the flag, 12 run and three X11 tests are skipped. The private bus has no service activation directories.
 
 ### Minimal GTK fixture
 
@@ -52,6 +52,8 @@ A live pulse does not prove that Escape will arrive. The interception test uses 
 
 The second X11 test mounts the [actual Drawing page](../src/gui_drawing.rs) in a standalone window. The [Rust test client](../src/gui_drawing/live.rs) drives the heartbeat from the GTK thread. The supervisor confirms focus and guardian readiness before mock acquisition, then sends one finished stroke and starts a second.
 
-Each run interrupts the second stroke differently: Escape, keyboard activation of **Cancel stream**, focus loss, or suspension of the Rust process. For keyboard activation, Tab moves from Cancel to Square guide; Shift+Tab returns to Cancel and Space activates it. The guardian must enter quarantine because of the expected rescue signal before the driver grant expires. A later signal after driver disconnection does not count.
+Each run interrupts the second stroke differently: Escape, keyboard activation of **Cancel stream**, focus loss, or suspension of the Rust process. For keyboard activation, two Tab presses move from Cancel past Next character to Square guide; two Shift+Tab presses return to Cancel and Space activates it. The guardian must enter quarantine because of the expected rescue signal before the driver grant expires. A later signal after driver disconnection does not count.
+
+A third X11 test draws 十, presses `Ctrl+Enter` and draws 口 in the same window, process and stream. Escape then ends drawing. Rust checks every point of both characters, using Undo to bring 十 back.
 
 After cancellation or resumption, Rust compares the finished stroke with its saved coordinates, checks that the partial stroke is gone and verifies Undo and Clear are enabled. The mock pad still requires a lift and report before release. This is not a test of the installed application shell, KDE, or physical input.

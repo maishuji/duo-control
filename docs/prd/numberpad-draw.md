@@ -63,6 +63,10 @@ The [offline lifecycle suite](../../tests/test_numberpad_draw_lifecycle.py) must
 
 If the policy process dies mid-stroke, the guardian must stop forwarding, reject the old generation and keep the simulated grab until a complete lift and report. No event may reach another consumer before release. The [process tests](../../tests/test_numberpad_draw_process.py) cover this with a simulated pad. Containing the loss of the guardian itself remains open and blocks physical testing.
 
+## J13c.8 — consecutive characters
+
+**Next character** (`Ctrl+Enter`) must empty the canvas between strokes without leaving Draw, reconnecting or sending anything to the owner. Refuse it while a finger is down. Keep exactly one previous character in memory and let Undo restore it on an empty canvas. Pressing it on an empty canvas must not discard that character. The [runtime test](../../tests/drawing_runtime.py) draws 十 then 口 in one Xvfb window. Recognition and insertion remain part of J14.
+
 ### Physical acceptance, separately authorized
 
 Follow the [preflight and rollback checklist](../draw-physical-trial.md). Require the [owner and recovery guarantees](../architecture/decisions/0006-numberpad-draw.md) first. Demonstrate that no pointer movement, clicks, numeric keys or activation gestures leak while drawing. Verify safe recovery on crash, held contact, unplug and session loss. Measure finger-to-visible-ink latency (proposed p95 ≤ 50 ms), comfort and accuracy with the owner. Never treat synthetic results as hardware acceptance.
