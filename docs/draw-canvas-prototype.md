@@ -57,7 +57,7 @@ python3 -B tests/draw_evdev_vm.py PATH_TO_QEMU_TREE
 python3 -B tests/draw_evdev_vm.py PATH_TO_QEMU_TREE services
 ```
 
-Expect `DUO-EVDEV-RESULT PASS 9` from the first command. The second copies the host's systemd into the guest, runs the guardian and keeper as [separate services](../tests/draw_services_guest.py) and ends with `PASS 10`. Nothing is installed on the host. The [launcher](../tests/draw_evdev_vm.py) boots a temporary VM with no disk, network, display or host input. The [guest tests](../tests/draw_evdev_guest.py) create a virtual touchpad and refuse to run outside that VM. CI does not run these tests.
+Expect `DUO-EVDEV-RESULT PASS 9` from the first command. The second copies the host's systemd into the guest, runs the guardian and keeper as [separate services](../tests/draw_services_guest.py) and ends with `PASS 11`. Nothing is installed on the host. The [launcher](../tests/draw_evdev_vm.py) boots a temporary VM with no disk, network, display or host input. The [guest tests](../tests/draw_evdev_guest.py) create a virtual touchpad and refuse to run outside that VM. CI does not run these tests.
 
 ## Exercise the three-process runtime
 
