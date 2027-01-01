@@ -61,7 +61,7 @@ class EvdevDevice:
         name = bytearray(64)
         fcntl.ioctl(fd, 0x8040552c, name)
         event, = glob.glob('/sys/class/input/%s/event*' % name.split(b'\0')[0].decode())
-        path = '/dev/input/' + os.path.basename(event)
+        self.path = path = '/dev/input/' + os.path.basename(event)
         self.node = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         self.rival = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         self.queue = Queue(self.node)

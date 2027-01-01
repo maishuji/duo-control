@@ -134,9 +134,9 @@ closing the last reference can release a grab while a finger is still down.
 
 The [guardian-loss test](../tests/test_numberpad_draw_guardian.py) closes the final simulated grab reference while a contact is held. Motion, lift and the report reach a competing consumer. The old generation is rejected, but that cannot undo the leak. A passing test reproduces the failure; it does not prove containment.
 
-The [J13c.7b keeper](architecture/decisions/0006-numberpad-draw.md#j13c7b--guardian-loss) contains this failure on the bench by holding a dormant reference to the same open file. A [disposable VM](draw-canvas-prototype.md#check-guardian-loss-on-a-virtual-touchpad) confirms this on a virtual evdev touchpad, not on the physical pad or its driver. Losing both processes together still leaks.
+The [J13c.7b keeper](architecture/decisions/0006-numberpad-draw.md#j13c7b--guardian-loss) contains this failure on the bench by holding a dormant reference to the same open file. A [disposable VM](draw-canvas-prototype.md#check-guardian-loss-on-a-virtual-touchpad) confirms this on a virtual evdev touchpad, not on the physical pad or its driver. The [J13c.7d services](architecture/decisions/0006-numberpad-draw.md#j13c7d--loss-of-both-processes) also contain the loss of both processes in that VM. They are not an installable launcher.
 
-**Do not start a physical trial.** First demonstrate protection against losing both processes and a verified all-up return with the real driver. A restart, expired lease or clean driver shutdown is not sufficient.
+**Do not start a physical trial.** First provide a reviewed launcher with these protections and a verified all-up return with the real driver. A restart, expired lease or clean driver shutdown is not sufficient.
 
 ## Evidence required for a future attended run
 
@@ -208,7 +208,7 @@ wait for lift to cancel drawing.
    tracking ID, touch state and buttons. Silence is not all-up. Restore only
    trial-owned settings against the same identity and verify baseline readback.
    Verify grab release separately from driver acknowledgement.
-3. **If uncertain, stop.** Loss of both guardian and keeper, device replacement, missing evidence
+3. **If uncertain, stop.** Loss of the guardian, keeper and stored copy, device replacement, missing evidence
    or uncertain release means **recovery unknown**. Use the independent rescue
    path and escalate to the owner. Do not retry release, reopen by path, start
    a competing driver or claim Pointer.
