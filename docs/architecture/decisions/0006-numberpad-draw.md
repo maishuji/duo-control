@@ -137,12 +137,12 @@ Without a service manager, losing both processes releases the grab mid-contact. 
 **Proposed: run the guardian and keeper as separate system services, and let systemd hold a third copy of the open pad.** The keeper puts the pad in its [file descriptor store](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#FileDescriptorStoreMax=) before drawing starts. PID 1 then keeps the grab while both processes are dead and passes it to the restarted keeper.
 
 - Store the guardian's pidfd with the pad. Without it, a restarted keeper could read beside a live guardian. Set `FDPOLL=0`, or systemd may drop the pidfd once the guardian exits.
-- systemd does not report a full or disabled store to the service. The keeper must check the stored count and refuse to arm if the copies are missing.
+- systemd does not report a full or disabled store to the service. The keeper must clear old entries, confirm that the store is empty, then check the count after storing. Otherwise a leftover entry can take the pad's place and still give the expected count.
 - Set `Restart=always` and disable the start limit. A failed unit loses its stored files.
 - A normal stop ends drawing and waits for the lift. After the stop timeouts, systemd kills the services and the pad returns to normal use even with a finger down.
 - If the finger lifts while no process is running, the pad stays blocked until the next complete touch.
 
-The [service tests](../../../tests/draw_services_guest.py) boot systemd in the disposable VM. They cover killing both services together, an out-of-memory kill of both, repeated keeper loss, manager re-execution and a normal stop. With the store disabled, the same failure leaks. The services run outside the user's session, but no test performs a real logout. The units are test fixtures, not an installable launcher. Permissions, the real pad and return of the original driver remain open.
+The [service tests](../../../tests/draw_services_guest.py) boot systemd in the disposable VM. They cover killing both services together, an out-of-memory kill of both, repeated keeper loss, a leftover stored entry, manager re-execution and a normal stop. With the store disabled, the same failure leaks. The services run outside the user's session, but no test performs a real logout. The units are test fixtures, not an installable launcher. Permissions, the real pad and return of the original driver remain open.
 
 Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Without a keeper, guardian loss releases the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
 

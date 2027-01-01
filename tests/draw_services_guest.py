@@ -45,6 +45,14 @@ def barrier():
         os.close(reader)
 
 
+def require_stored(count):
+    """A full or disabled store drops copies without telling the service."""
+    barrier()
+    if ('DUO_UNCHECKED_STORE' not in os.environ
+            and systemctl('show', '-P', 'NFileDescriptorStore', KEEPER) != str(count)):
+        raise SystemExit('unexpected stored copies; refusing to arm')
+
+
 def publish(name, *values):
     temporary = RUN / (name + '.new')
     temporary.write_text(json.dumps([os.getpid(), *values]))
@@ -94,16 +102,22 @@ def keeper_service():
                         return
                 link = server.accept()[0]
                 _, fds, _, _ = socket.recv_fds(link, 1, 2)
+                # A leftover entry would take the pad's place and still pass the count.
+                for name in ('pad', 'guardian'):
+                    notify('FDSTOREREMOVE=1\nFDNAME=' + name)
+                for fd in stored.values():
+                    os.close(fd)
+                require_stored(0)
                 stored = dict(zip(('pad', 'guardian'), fds))
                 # Store the watch first: a stored pad must always come with it.
                 # A dead guardian must not make the manager drop its pidfd.
                 for name in ('guardian', 'pad'):
                     notify('FDSTORE=1\nFDPOLL=0\nFDNAME=' + name, stored[name])
-                barrier()
-                # A full or disabled store drops copies without telling us.
-                if ('DUO_UNCHECKED_STORE' not in os.environ
-                        and systemctl('show', '-P', 'NFileDescriptorStore', KEEPER) != '2'):
-                    raise SystemExit('pad was not stored; refusing to arm')
+                    if (RUN / 'crash').exists():  # Die between the two entries.
+                        (RUN / 'crash').unlink()
+                        barrier()
+                        os.kill(os.getpid(), signal.SIGKILL)
+                require_stored(2)
                 own = os.pidfd_open(os.getpid())
                 socket.send_fds(link, [b'A'], [own])
                 os.close(own)
@@ -163,6 +177,9 @@ class ServiceTests(unittest.TestCase):
 
     def setUp(self):
         self.connect()
+        self.begin()
+
+    def begin(self):
         systemctl('start', GUARDIAN)
         self.assertEqual(self.guard()[1], 'DRAW')
         self.assertEqual(wait_until(lambda: self.keep()[1:], ['STANDBY', 0]), ['STANDBY', 0])
@@ -256,6 +273,19 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.keep()[1], 'DRAINING')
         self.assert_blocked()
         self.pad.emit((3, 57, 9), REPORT, LIFT, REPORT)
+        self.assert_returned()
+
+    def test_leftover_entry_cannot_replace_the_stored_pad(self):
+        self.doCleanups()
+        self.connect()
+        (RUN / 'crash').touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            systemctl('start', GUARDIAN)
+        self.assertFalse(self.pad.grabbed)
+        self.begin()
+        old = self.kill_both()
+        self.wait_keeper(old)
+        self.pad.emit(LIFT, REPORT)
         self.assert_returned()
 
     def test_repeated_keeper_loss_never_releases(self):
@@ -388,5 +418,5 @@ if __name__ == '__main__':
     else:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceTests)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
-        passed = result.wasSuccessful() and result.testsRun == 10 and not result.skipped
+        passed = result.wasSuccessful() and result.testsRun == 11 and not result.skipped
         print('DUO-EVDEV-RESULT', 'PASS' if passed else 'FAIL', result.testsRun, flush=True)
