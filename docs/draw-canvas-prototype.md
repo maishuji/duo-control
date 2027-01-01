@@ -48,6 +48,16 @@ python3 -B -m unittest discover -s tests -p 'test_numberpad_draw*.py'
 
 The [device model tests](../tests/test_numberpad_draw_guardian.py) exercise competing grabs, dropped reports, held buttons, stale snapshots and failed release. The [process tests](../tests/test_numberpad_draw_process.py) suspend, resume and kill only disposable test children. They use a simulated pad, not your NumberPad. A healthy guardian can restore the simulated pointer after driver loss, but losing the guardian itself must produce an unknown result. The separate [keeper tests](../tests/test_numberpad_draw_keeper.py) check that a standby process keeps input blocked after that loss. These tests do not run the GTK application or connect to its input devices.
 
+## Check guardian loss on a virtual touchpad
+
+You need `/dev/kvm` access, `bwrap`, `busybox`, `cpio`, a readable kernel image in `/boot` with matching modules, and an unpacked QEMU tree containing its libraries and firmware. Run:
+
+```sh
+python3 -B tests/draw_evdev_vm.py PATH_TO_QEMU_TREE
+```
+
+Expect nine passing tests and `DUO-EVDEV-RESULT PASS 9`. The [launcher](../tests/draw_evdev_vm.py) boots a temporary VM with no disk, network, display or host input. The [guest tests](../tests/draw_evdev_guest.py) create a virtual touchpad and refuse to run outside that VM. CI does not run this test.
+
 ## Exercise the three-process runtime
 
 On Linux with Python 3.11, `/proc` and PID file descriptor support, run:

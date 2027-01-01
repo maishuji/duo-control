@@ -118,14 +118,19 @@ Give the [guardian](../../../integrations/numberpad/draw_guardian.py) an optiona
 
 - Drawing must not start until the keeper is armed. The test fixture enforces this; a real launcher must do the same. If the keeper dies, the guardian stops drawing, waits for a complete lift, releases and refuses to restart.
 - After proven guardian exit, the keeper discards input. It releases only after consuming a report with every contact up. A failed watch is not proof of exit. It never forwards ink or resumes drawing.
-- If the guardian dies just after a lift, the keeper cannot tell whether the frame was complete. The pad stays blocked until the next complete touch, which is discarded.
+- If the guardian dies around a lift, the keeper cannot tell whether the last report was complete. The pad stays blocked until the next complete touch, which is discarded.
 - A frozen guardian keeps the grab and the keeper stays silent. Input stays blocked until the guardian resumes or exits.
 
 The [keeper tests](../../../tests/test_numberpad_draw_keeper.py) kill real processes. They use `flock`, which has the same last-reference lifetime, in place of the evdev grab. They do not exercise evdev itself.
 
+A [disposable VM test](../../../tests/draw_evdev_vm.py) repeats the scenarios with the same guardian and keeper on a virtual evdev touchpad. Another client receives nothing until release, including after a real buffer overflow or with a button held. It confirmed that a shared open file keeps the grab, and found two faults that the mocks had hidden:
+
+- **Early release.** Linux updates readable contact state before it delivers the lift report. Both processes now also require the delivered events to show every contact and key up. After a dropped report, the guardian still relies on readback and has a brief window where it could release too early. The keeper waits for another report.
+- **Key-state reads.** `EVIOCGKEY` returns a byte count, not zero. The contact reader rejected every successful read.
+
 The [combined runtime](../../../tests/drawing_runtime.py) also runs with a keeper. Its simulated pad lives in a shared file and queue, so it survives the guardian. Killing the guardian mid-stroke leaves input blocked until the lift and report. The keeper must exit before the original owner returns, because its reference is still open. Release by the keeper does not restart the original driver or prove that Pointer mode is back.
 
-**Losing both processes still releases the grab mid-contact.** A test reproduces this. Before any physical trial, run them so that logout, a service stop or an out-of-memory kill cannot end both together. Check the evdev behaviour in a disposable VM with a virtual device first.
+**Losing both processes still releases the grab mid-contact.** A test reproduces this. Before any physical trial, run them so that logout, a service stop or an out-of-memory kill cannot end both together.
 
 Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Without a keeper, guardian loss releases the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
 

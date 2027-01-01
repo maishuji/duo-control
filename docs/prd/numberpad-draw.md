@@ -65,7 +65,7 @@ If the policy process dies mid-stroke, the guardian must stop forwarding, reject
 
 ## J13c.7b — guardian loss during a stroke
 
-If the guardian dies mid-stroke, no event may reach another consumer before a complete lift and report. The keeper must not read while the guardian lives, including when it is frozen. Drawing must not start without an armed keeper and must stop if the keeper dies. The [keeper tests](../../tests/test_numberpad_draw_keeper.py) and the [combined runtime](../../tests/drawing_runtime.py) use real processes and a kernel file lock, not an input device. Losing both processes remains uncontained and blocks physical testing.
+If the guardian dies mid-stroke, no event may reach another consumer before a complete lift and report. The keeper must not read while the guardian lives, including when it is frozen. Drawing must not start without an armed keeper and must stop if the keeper dies. The [keeper tests](../../tests/test_numberpad_draw_keeper.py) and the [combined runtime](../../tests/drawing_runtime.py) use real processes and a kernel file lock. The [VM test](../draw-canvas-prototype.md#check-guardian-loss-on-a-virtual-touchpad) repeats the keeper scenarios on a virtual evdev touchpad. Release must wait for the lift report to be delivered, not only for device state to show the lift. Losing both processes remains uncontained and blocks physical testing.
 
 ## J13c.8 — consecutive characters
 

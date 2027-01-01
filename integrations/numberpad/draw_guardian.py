@@ -9,7 +9,8 @@ from select import POLLIN, poll
 from time import monotonic
 
 from .controlled_driver import SliceRefused
-from .gesture_gate import ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT
+from .gesture_gate import (ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, EV_SYN, SYN_DROPPED,
+                           SYN_REPORT)
 from .observation_policy import _finite_time
 
 
@@ -37,6 +38,40 @@ class PadSnapshot:
                 and type(self.slot) is int and 0 <= self.slot < len(self.contacts))
 
 
+class DeliveredState:
+    """Contacts and keys still held according to delivered events.
+
+    Linux updates readable device state before it delivers the matching report.
+    Releasing on readback alone would send that last report to another consumer.
+    """
+
+    def __init__(self):
+        self.known = False
+
+    def rebase(self, snapshot):
+        self._slot = snapshot.slot
+        self._held = {(EV_ABS, slot) for slot, contact in enumerate(snapshot.contacts) if contact != -1}
+        self._held |= {(EV_KEY, key) for key in snapshot.keys}
+        self.known = True
+
+    def account(self, event):
+        kind, code, value = event
+        if (kind, code) == (EV_SYN, SYN_DROPPED):
+            self.known = False
+        if not self.known:
+            return
+        if (kind, code) == (EV_ABS, ABS_MT_SLOT):
+            self._slot = value
+        elif (kind, code) == (EV_ABS, ABS_MT_TRACKING_ID):
+            (self._held.discard if value == -1 else self._held.add)((EV_ABS, self._slot))
+        elif kind == EV_KEY:
+            (self._held.add if value else self._held.discard)((EV_KEY, code))
+
+    @property
+    def idle(self):
+        return self.known and not self._held
+
+
 class SimulatedPad:
     """Two-slot fake device. Kernel state is separate from delivered reports."""
 
@@ -47,6 +82,7 @@ class SimulatedPad:
         self.slot = 1
         self.keys = set()
         self.drained = True
+        self.queued = 0
         self.outputs = dict(pointer=0, gesture=0, numeric=0)
         self.leaks = self.releases = 0
         self.fail_release = self.fail_verification = False
@@ -71,6 +107,9 @@ class SimulatedPad:
         self._refs -= 1
         if not self._refs:
             self._client = None
+
+    def empty(self):
+        return not self.queued
 
     def remove(self):
         self.present = False
@@ -161,6 +200,7 @@ class Guardian:
         self._clock = clock
         self._lifetime = pad.lifetime
         self._client = object()
+        self._delivered = DeliveredState()
         self.boundary_slot = None
         self._last = 0
         self._generation = self._deadline = None
@@ -186,6 +226,8 @@ class Guardian:
             raise SliceRefused('guardian not ready')
         self._generation = self.pad.grab(self._client)
         self._acquisition = self.pad.snapshot()
+        if self._acquisition is not None:
+            self._delivered.rebase(self._acquisition)
         self.boundary_slot = self.pad.slot
         self._last = now
         self._deadline = min(now + self.LEASE_SECONDS, self._limit)
@@ -250,6 +292,7 @@ class Guardian:
         except (SliceRefused, ValueError, TypeError):
             self.invalidate()
             return None
+        self._delivered.account(event)
         if self.state == State.ACQUIRING or (event[0] == EV_SYN and event != (EV_SYN, SYN_REPORT, 0)):
             self.revoke()
         return self._generation if self.state == State.DRAW else None
@@ -259,7 +302,12 @@ class Guardian:
         if self.state != State.QUARANTINE:
             return
         evidence = self.pad.snapshot()
-        if evidence is None or not evidence.idle or not self.pad.current(evidence):
+        if evidence is None:
+            return
+        if not self._delivered.known and evidence.drained:
+            # After a dropped report, readback is the only remaining evidence.
+            self._delivered.rebase(evidence)
+        if not (evidence.idle and self._delivered.idle and self.pad.current(evidence)):
             return
         if evidence.lifetime != self._lifetime or not self.pad.release(self._client, evidence):
             self.invalidate()
