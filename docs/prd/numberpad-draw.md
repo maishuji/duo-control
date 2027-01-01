@@ -71,6 +71,21 @@ If the guardian dies mid-stroke, no event may reach another consumer before a co
 
 If the guardian and keeper die together, including from lack of memory, input must stay blocked until a restarted keeper sees a complete lift. Drawing must not start unless the service manager holds its copy of the pad. The [service tests](../../tests/draw_services_guest.py) check this with systemd in a disposable VM. A reviewed launcher, a real logout and the physical pad remain untested and block physical use.
 
+## J13d — launcher requirements
+
+[ADR 0007](../architecture/decisions/0007-numberpad-draw-launcher.md) describes the design. Before any installation, tests in a disposable VM must show that:
+
+- drawing starts only on request from the active local session, and never at boot;
+- the services can open the NumberPad but no keyboard or other input device;
+- input stays blocked through a real logout until a complete lift, and a session never resumes after suspend;
+- drawing refuses to start, or stops, when Num Lock or numeric mode is on;
+- a frozen guardian, a removed pad and a driver restart end safely, without blocking the pad forever;
+- repeated requests cannot keep the pad blocked;
+- the pad works normally after every exit, including a forced stop and package removal, except that numeric mode may remain on after a forced stop or a ten-second wait for Num Lock;
+- the pad can be recovered from the keyboard alone.
+
+Real suspend, pad lights and tap-to-click need separate checks on the laptop.
+
 ## J13c.8 — consecutive characters
 
 **Next character** (`Ctrl+Enter`) must empty the canvas between strokes without leaving Draw, reconnecting or sending anything to the owner. Refuse it while a finger is down. Keep exactly one previous character in memory and let Undo restore it on an empty canvas. Pressing it on an empty canvas must not discard that character. The [runtime test](../../tests/drawing_runtime.py) draws 十 then 口 in one Xvfb window. Recognition and insertion remain part of J14.
