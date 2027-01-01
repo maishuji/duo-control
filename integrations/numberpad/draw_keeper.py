@@ -8,6 +8,7 @@ from enum import Enum, auto
 from select import POLLERR, POLLIN, POLLNVAL, poll
 
 from .controlled_driver import SliceRefused
+from .draw_guardian import DeliveredState
 from .gesture_gate import EV_SYN, SYN_REPORT
 
 
@@ -27,6 +28,7 @@ class Keeper:
         self._lifetime = pad.lifetime
         self._guardian = poll()
         self._guardian.register(guardian_pidfd, POLLIN)
+        self._delivered = DeliveredState()
         self._reported = False
         self.state = KeeperState.STANDBY
 
@@ -49,15 +51,25 @@ class Keeper:
         except (SliceRefused, ValueError, TypeError):
             self.state = KeeperState.UNKNOWN
             return
+        self._delivered.account(event)
         self._reported |= event == (EV_SYN, SYN_REPORT, 0)
 
     def tick(self):
-        # The guardian may have died inside a frame it had already read. Only a
-        # report consumed here proves a boundary, even if every contact is up.
-        if not self.may_read() or not self._reported:
+        if not self.may_read():
             return
         evidence = self.pad.snapshot()
-        if evidence is None or not evidence.idle or not self.pad.current(evidence):
+        if evidence is None:
+            return
+        if not self._delivered.known:
+            # History is missing after takeover or a dropped report. Start from
+            # readback once the backlog is gone. Readback may already include an
+            # undelivered lift, so only a later report proves a boundary.
+            if self.pad.empty():
+                self._delivered.rebase(evidence)
+                self._reported = False
+            return
+        if not (self._reported and evidence.idle and self._delivered.idle
+                and self.pad.current(evidence)):
             return
         released = (evidence.lifetime == self._lifetime
                     and self.pad.release(self._client, evidence))

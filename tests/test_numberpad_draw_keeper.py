@@ -140,12 +140,14 @@ class SharedPad:
 
     def snapshot(self):
         state = Device.load(self.node)
-        empty = not select.select([self.queue], [], [], 0)[0]
         return PadSnapshot(self.lifetime, state['revision'], state['slot'],
-                           tuple(state['contacts']), frozenset(), self.drained and empty)
+                           tuple(state['contacts']), frozenset(), self.drained and self.empty())
 
     def current(self, evidence):
         return self.snapshot() == evidence
+
+    def empty(self):
+        return not select.select([self.queue], [], [], 0)[0]
 
     def owns(self, _client):
         return self.grabbed
@@ -201,14 +203,22 @@ class SharedLab(Lab):
         return super().ioctl(handle, request, arg, mutate)
 
 
+ROLES = 'test_numberpad_draw_keeper'  # The evdev guest substitutes its own module.
+
+
+def open_pad(node, queue):
+    return SharedPad(node, socket.socket(fileno=queue))
+
+
 def spawn_role(role, *fds):
     control, endpoint = socket.socketpair(type=socket.SOCK_SEQPACKET)
     control.settimeout(3)
     with endpoint:
         child = subprocess.Popen(
             [sys.executable, '-B', '-c',
-             'import sys; sys.path.insert(0, "tests"); import test_numberpad_draw_keeper as t; '
-             'getattr(t, sys.argv[1])(*map(int, sys.argv[2:]))', role, *map(str, fds)],
+             'import sys, importlib; sys.path.insert(0, "tests"); '
+             'getattr(importlib.import_module(sys.argv[1]), sys.argv[2])(*map(int, sys.argv[3:]))',
+             ROLES, role, *map(str, fds)],
             cwd=Path(__file__).resolve().parents[1], stdin=endpoint, pass_fds=fds,
             stderr=subprocess.DEVNULL)
     return child, control
@@ -240,7 +250,7 @@ def ask(control, op='status'):
 
 def guardian_role(node, queue, armed, keeper_pidfd):
     control = socket.socket(fileno=0)
-    pad = SharedPad(node, socket.socket(fileno=queue))
+    pad = open_pad(node, queue)
     owner = Guardian(pad, keeper_pidfd=keeper_pidfd)
     os.set_blocking(armed, False)
     generation = None
@@ -266,7 +276,7 @@ def guardian_role(node, queue, armed, keeper_pidfd):
 def keeper_role(node, queue, armed):
     control = socket.socket(fileno=0)
     _, fds, _, _ = socket.recv_fds(control, 1, 1)
-    pad = SharedPad(node, socket.socket(fileno=queue))
+    pad = open_pad(node, queue)
     keeper = Keeper(pad, None, fds[0])
     os.write(armed, b'A')
     while True:
@@ -283,10 +293,13 @@ def keeper_role(node, queue, armed):
 
 @unittest.skipUnless(sys.platform == 'linux', 'requires pidfd and open file description locks')
 class GuardianLossTests(unittest.TestCase):
+    DEVICE = Device
+    QUEUED = 3  # Events readable from a full report plus an unreported lift.
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.pad = Device.create(Path(scratch.name) / 'pad')
+        self.pad = self.DEVICE.create(Path(scratch.name) / 'pad')
         self.addCleanup(self.pad.close)
         self.keeper, self.keeper_control, armed = spawn_keeper(self.pad)
         self.addCleanup(self.keeper_control.close)
@@ -336,8 +349,8 @@ class GuardianLossTests(unittest.TestCase):
         self.assertEqual(wait_until(self.keep, 'RELEASED'), 'RELEASED')
         self.assertFalse(self.pad.grabbed)
         self.assertEqual(self.pad.leaks, 0)
-        self.pad.emit(REPORT)
-        self.assertEqual(self.pad.leaks, 1)
+        self.pad.emit((3, 57, 99), REPORT)
+        self.assertEqual(self.pad.leaks, 2)
 
     def test_loss_mid_contact_is_contained_until_lift_and_report(self):
         self.hold()
@@ -356,8 +369,8 @@ class GuardianLossTests(unittest.TestCase):
         self.assertEqual(ask(self.keeper_control), ['STANDBY', 0])
         self.kill(self.guardian)
         # The queue belongs to the shared client, so nothing pending is lost.
-        self.assertEqual(wait_until(lambda: ask(self.keeper_control), ['DRAINING', 3]),
-                         ['DRAINING', 3])
+        self.assertEqual(wait_until(lambda: ask(self.keeper_control), ['DRAINING', self.QUEUED]),
+                         ['DRAINING', self.QUEUED])
         self.assert_contained()
         self.pad.emit(REPORT)
         self.assert_returned()
@@ -448,9 +461,35 @@ class KeeperTests(unittest.TestCase):
         self.assertEqual(keeper.state, KeeperState.UNKNOWN)
         self.assertTrue(self.pad.grabbed)
 
+    def test_readback_ahead_of_the_lift_report_does_not_release(self):
+        self.pad.contacts[1] = 8
+        keeper = self.keeper()
+        keeper.tick()
+        keeper.discard(REPORT)
+        self.pad.contacts[1] = -1  # Updated before the lift report is delivered.
+        keeper.tick()
+        self.assertEqual(keeper.state, KeeperState.DRAINING)
+        for event in (LIFT, REPORT):
+            keeper.discard(event)
+        keeper.tick()
+        self.assertEqual((keeper.state, self.pad.leaks), (KeeperState.RELEASED, 0))
+
+    def test_reports_queued_before_takeover_do_not_prove_a_lift(self):
+        keeper = self.keeper()
+        self.pad.queued = 1
+        keeper.discard(REPORT)
+        keeper.tick()
+        self.pad.queued = 0
+        keeper.tick()
+        self.assertEqual(keeper.state, KeeperState.DRAINING)
+        keeper.discard(REPORT)
+        keeper.tick()
+        self.assertEqual(keeper.state, KeeperState.RELEASED)
+
     def test_uncertain_release_is_not_retried(self):
         self.pad.fail_release = True
         keeper = self.keeper()
+        keeper.tick()
         keeper.discard(REPORT)
         keeper.tick()
         keeper.tick()

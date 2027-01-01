@@ -95,6 +95,25 @@ class GuardianTests(unittest.TestCase):
         self.g.tick()
         self.assertEqual(self.g.state, State.POINTER)
 
+    def test_readback_ahead_of_the_lift_report_does_not_release(self):
+        # Linux updates slot and key state before clients receive the report.
+        for field, held, up in (('contacts', DOWN, UP), ('keys', (1, 272, 1), (1, 272, 0))):
+            with self.subTest(field=field):
+                self.setUp()
+                self.start()
+                for event in (held, REPORT):
+                    self.g.route(event)
+                self.g.revoke()
+                setattr(self.pad, field, [-1, -1] if field == 'contacts' else set())
+                self.g.tick()
+                self.assertEqual(self.g.state, State.QUARANTINE)
+                self.assertTrue(self.pad.grabbed)
+                for event in (up, REPORT):
+                    self.g.route(event)
+                self.g.tick()
+                self.assertEqual(self.g.state, State.POINTER)
+                self.assertEqual(self.pad.leaks, 0)
+
     def test_expiry_at_boundary_and_stale_generation(self):
         first = self.start()
         self.now += self.g.LEASE_SECONDS

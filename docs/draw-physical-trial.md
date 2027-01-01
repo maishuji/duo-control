@@ -134,9 +134,9 @@ closing the last reference can release a grab while a finger is still down.
 
 The [guardian-loss test](../tests/test_numberpad_draw_guardian.py) closes the final simulated grab reference while a contact is held. Motion, lift and the report reach a competing consumer. The old generation is rejected, but that cannot undo the leak. A passing test reproduces the failure; it does not prove containment.
 
-The [J13c.7b keeper](architecture/decisions/0006-numberpad-draw.md#j13c7b--guardian-loss) contains this failure on the bench by holding a dormant reference to the same open file. Its tests use a file lock, not evdev. Losing both processes together still leaks.
+The [J13c.7b keeper](architecture/decisions/0006-numberpad-draw.md#j13c7b--guardian-loss) contains this failure on the bench by holding a dormant reference to the same open file. A [disposable VM](draw-canvas-prototype.md#check-guardian-loss-on-a-virtual-touchpad) confirms this on a virtual evdev touchpad, not on the physical pad or its driver. Losing both processes together still leaks.
 
-**Do not start a physical trial.** First demonstrate continuous suppression through guardian loss on a virtual evdev device, protection against losing both processes, and a verified all-up return. A restart, expired lease or clean driver shutdown is not sufficient.
+**Do not start a physical trial.** First demonstrate protection against losing both processes and a verified all-up return with the real driver. A restart, expired lease or clean driver shutdown is not sufficient.
 
 ## Evidence required for a future attended run
 
