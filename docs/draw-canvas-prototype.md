@@ -56,7 +56,7 @@ On Linux with Python 3.11, `/proc` and PID file descriptor support, run:
 cargo test --locked --offline --features desktop-alpha --bin duo-control-gui integrated_drawing_runtime -- --nocapture
 ```
 
-The [supervisor](../tests/drawing_runtime.py) runs twelve default scenarios and skips three [opt-in X11 tests](draw-rescue.md#run-the-isolated-x11-rescue-test). It launches a simulated guardian, a Python driver and the Rust test client, then compares each of the 31 decoded strokes with its original path. Failure tests suspend or kill fixture processes, interrupt a queued lift, inject a lost report and exercise cleanup after an interrupted test. The supervisor adopts orphaned test children. It never opens the physical pad. The default run is headless; the X11 option also exercises a minimal GTK canvas and the actual Rust Drawing page. Expect 15 Python tests (three skipped by default) and one Rust wrapper test.
+The [supervisor](../tests/drawing_runtime.py) runs thirteen default scenarios and skips three [opt-in X11 tests](draw-rescue.md#run-the-isolated-x11-rescue-test). It launches a simulated guardian, its standby keeper, a Python driver and the Rust test client, then compares each of the 31 decoded strokes with its original path. Failure tests suspend or kill fixture processes, interrupt a queued lift, inject a lost report and exercise cleanup after an interrupted test. The supervisor adopts orphaned test children. It never opens the physical pad. The default run is headless; the X11 option also exercises a minimal GTK canvas and the actual Rust Drawing page. Expect 16 Python tests (three skipped by default) and one Rust wrapper test.
 
 ## Stream synthetic reports into GTK
 

@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -17,6 +18,7 @@ from drawing_replay import events
 from fixtures.touch_owner_lab import enable_subreaper
 from integrations.numberpad.draw_channel import DrawChannel
 from integrations.numberpad.draw_guardian import Guardian
+from test_numberpad_draw_keeper import Device, MOVE, arm_keeper, ask, spawn_keeper, wait_until
 from test_numberpad_draw_owner import DrawingTests as _Case, SliceRefused
 from test_numberpad_draw_process import spawn_guardian, receive, send, DOWN, ESCAPE, LIFT, REPORT
 
@@ -166,7 +168,18 @@ class RuntimeTrials(unittest.TestCase):
             self.control, endpoint = pair()
             self.observer, monitor = pair()
             link, source = pair()
-            self.guard, self.keyboard = spawn_guardian(endpoint, link, runtime=True, canvas=x11)
+            scratch = stack.enter_context(tempfile.TemporaryDirectory())
+            self.pad = Device.create(os.path.join(scratch, 'pad'))
+            stack.callback(self.pad.close)
+            self.keeper, self.standby, armed = spawn_keeper(self.pad)
+            stack.enter_context(self.standby)
+            stack.callback(reap, self.keeper)
+            watch = os.pidfd_open(self.keeper.pid)
+            self.guard, self.keyboard = spawn_guardian(endpoint, link, runtime=True, canvas=x11, shared=(
+                self.pad.node, self.pad.queue.fileno(), self.pad.rival, self.pad.writer.fileno(), armed, watch))
+            os.close(watch)
+            os.close(armed)
+            self.pad.hand_over()
             stack.callback(self.keyboard.close)
             stack.callback(reap, self.guard)
             endpoint.close()
@@ -187,6 +200,7 @@ class RuntimeTrials(unittest.TestCase):
             source.close()
             monitor.close()
             self.assertEqual(receive(self.control), 'ready')
+            self.assertEqual(arm_keeper(self.standby, self.guard), ['STANDBY', 0])
             if workspace:
                 self.target = self.find_window('DuoDrawing')
                 self.xdo('windowfocus', self.target)
@@ -208,6 +222,11 @@ class RuntimeTrials(unittest.TestCase):
             released = ['stop', 'open', ['grab', 1], ['grab', 0], 'close']
             self.assertEqual(self.request('handoff'), [False, False, False, released])
             rescue.close()
+            # The keeper's reference must close before the original owner returns.
+            if self.keeper.poll() is None:
+                self.assertEqual(ask(self.standby), ['STANDBY', 0])
+            self.assertFalse(self.pad.grabbed)
+            reap(self.keeper)
             reap(self.driver)
             reap_adopted(self.guard.pid)
             expected = [fault is None, fault is not None, fault != 'rollback', released + ['restart']]
@@ -341,12 +360,35 @@ class RuntimeTrials(unittest.TestCase):
                 self.guard.send_signal(sig)
                 self.completed()
                 if sig == signal.SIGSTOP:
+                    self.pad.emit(MOVE, REPORT)
+                    self.assertEqual(ask(self.standby), ['STANDBY', 0])
+                    self.assertEqual((self.pad.grabbed, self.pad.leaks), (True, 0))
                     self.guard.send_signal(signal.SIGCONT)
                     self.lift()
                 else:
                     self.assertEqual(self.guard.wait(timeout=2), -signal.SIGKILL)
                     with self.assertRaises((EOFError, ConnectionResetError, BrokenPipeError)):
                         self.request('status')  # No restoration evidence.
+                    self.contained(0)
+                    for read, event in enumerate((MOVE, REPORT, LIFT), 1):
+                        self.pad.emit(event)
+                        self.contained(read)
+                    self.pad.emit(REPORT)
+                    self.assertEqual(wait_until(lambda: ask(self.standby), ['RELEASED', 4]), ['RELEASED', 4])
+                    self.assertEqual((self.pad.grabbed, self.pad.leaks), (False, 0))
+
+    def contained(self, reads):
+        expected = ['DRAINING', reads]
+        self.assertEqual(wait_until(lambda: ask(self.standby), expected), expected)
+        self.assertEqual((self.pad.grabbed, self.pad.leaks), (True, 0))
+
+    def test_keeper_death_stops_drawing(self):
+        with self.trial():
+            self.hold()
+            reap(self.keeper)
+            self.wait_state('QUARANTINE')
+            self.completed()
+            self.lift()
 
     def test_lost_or_stalled_rust_client(self):
         for op in ('kill', 'suspend'):
