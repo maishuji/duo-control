@@ -47,12 +47,12 @@ A failed exchange or expired lease shuts down the connection and requires recove
 
 The [guardian model](../../../integrations/numberpad/draw_guardian.py) separates acquisition from drawing policy **inside the synthetic owner**. The guardian holds the only simulated input client from acquisition through recovery. The driver receives detached events, never a duplicate device descriptor. This is a proposed change to the owner boundary, not a second reader alongside the installed driver.
 
-The model distinguishes an exclusive client from the process using it. Closing the last reference can release a grab; opening a new client after driver death is not a handoff. A duplicate reference also makes ownership uncertain. See the Linux [evdev grab and release implementation](https://github.com/torvalds/linux/blob/v6.1/drivers/input/evdev.c) and [input event semantics](https://docs.kernel.org/input/event-codes.html). The fixture models these constraints without opening an input node.
+The model distinguishes an exclusive client from the process using it. Closing the last reference can release a grab; opening a new client after driver death is not a handoff. An unplanned duplicate reference also makes ownership uncertain. J13c.7b proposes one deliberate exception. See the Linux [evdev grab and release implementation](https://github.com/torvalds/linux/blob/v6.1/drivers/input/evdev.c) and [input event semantics](https://docs.kernel.org/input/event-codes.html). The fixture models these constraints without opening an input node.
 
 1. Acquire only from an idle, drained two-slot device with no held keys or competing grab. Confirm ownership and the selected slot. A matching driver acknowledgement admits Drawing. Input during acquisition cancels admission.
 2. In the [separate process fixture](../../../tests/test_numberpad_draw_process.py), a healthy driver renews every 100 ms. A 500 ms lease, peer disconnect, emergency exit or lost report revokes the generation. The guardian discards revoked batches and continues consuming simulated input without forwarding it.
 3. Keep the grab through the next complete report if a frame was pending or lost. Require fresh device state with every contact and button released. Compare the lifetime, revision and selected slot before release and verify the result. Uncertain release is terminal: do not retry. A restored simulated pointer and a matching driver acknowledgement are separate facts. Neither restarts Drawing.
-4. If the guardian itself disappears, report **unknown**. This trial cannot demonstrate continued suppression after loss of the sole acquisition owner.
+4. If the guardian itself disappears, report **unknown**. This trial cannot demonstrate continued suppression after loss of the sole acquisition owner. J13c.7b addresses this separately.
 
 ## Combined offline runtime
 
@@ -110,9 +110,22 @@ The numeric adapter marks a mutation uncertain before transport. Its own complet
 
 ### J13c.7a — policy process loss
 
-Give the [guardian](../../../integrations/numberpad/draw_guardian.py) an optional process file descriptor (pidfd) for the policy process. It detects process exit without waiting for lease expiry or a message from that process. The guardian keeps the simulated grab, rejects the old generation and waits for a complete lift and report before release. The policy process never holds a copy of the pad handle. The [process tests](../../../tests/test_numberpad_draw_process.py) use a simulated pad. This does not cover loss of the guardian itself, which remains uncontained.
+Give the [guardian](../../../integrations/numberpad/draw_guardian.py) an optional process file descriptor (pidfd) for the policy process. It detects process exit without waiting for lease expiry or a message from that process. The guardian keeps the simulated grab, rejects the old generation and waits for a complete lift and report before release. The policy process never holds a copy of the pad handle. The [process tests](../../../tests/test_numberpad_draw_process.py) use a simulated pad. This does not cover loss of the guardian itself; see J13c.7b.
 
-Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Guardian loss can release the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
+### J13c.7b — guardian loss
+
+**Proposed: add a dormant [keeper](../../../integrations/numberpad/draw_keeper.py) process that inherits the guardian's own open file.** In Linux, an evdev grab and its event queue belong to the open file description. The kernel drops the grab [when the last reference closes](https://github.com/torvalds/linux/blob/v6.14/drivers/input/evdev.c), not when one process dies. The keeper is not a second reader: it opens nothing and does not read while the guardian lives.
+
+- Drawing must not start until the keeper is armed. The test fixture enforces this; a real launcher must do the same. If the keeper dies, the guardian stops drawing, waits for a complete lift, releases and refuses to restart.
+- After proven guardian exit, the keeper discards input. It releases only after consuming a report with every contact up. A failed watch is not proof of exit. It never forwards ink or resumes drawing.
+- If the guardian dies just after a lift, the keeper cannot tell whether the frame was complete. The pad stays blocked until the next complete touch, which is discarded.
+- A frozen guardian keeps the grab and the keeper stays silent. Input stays blocked until the guardian resumes or exits.
+
+The [keeper tests](../../../tests/test_numberpad_draw_keeper.py) kill real processes. They use `flock`, which has the same last-reference lifetime, in place of the evdev grab. They do not exercise evdev itself, and the keeper is not yet part of the combined runtime.
+
+**Losing both processes still releases the grab mid-contact.** A test reproduces this. Before any physical trial, run them so that logout, a service stop or an out-of-memory kill cannot end both together. Check the evdev behaviour in a disposable VM with a virtual device first.
+
+Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Without a keeper, guardian loss releases the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
 
 ## Boundaries
 

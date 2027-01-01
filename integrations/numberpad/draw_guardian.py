@@ -145,15 +145,17 @@ class Guardian:
 
     LEASE_SECONDS = 0.5
 
-    def __init__(self, pad, *, clock=monotonic, expires=None, policy_pidfd=None):
+    def __init__(self, pad, *, clock=monotonic, expires=None,
+                 policy_pidfd=None, keeper_pidfd=None):
         if expires is not None and not _finite_time(expires):
             raise SliceRefused('invalid guardian expiry')
-        # The launcher keeps this pidfd open for the entire custodian lifetime.
-        # Only the custodian owns the pad; the monitored policy owns no copy.
-        self._policy = None
-        if policy_pidfd is not None:
-            self._policy = poll()
-            self._policy.register(policy_pidfd, POLLIN)
+        # The launcher keeps these pidfds open for the entire custodian lifetime.
+        # The policy owns no copy of the pad. The keeper holds a dormant one, and
+        # drawing without it would leave guardian loss uncontained.
+        self._peers = poll()
+        for pidfd in (policy_pidfd, keeper_pidfd):
+            if pidfd is not None:
+                self._peers.register(pidfd, POLLIN)
         self._limit = float('inf') if expires is None else expires
         self.pad = pad
         self._clock = clock
@@ -164,9 +166,9 @@ class Guardian:
         self._generation = self._deadline = None
         self.state = State.POINTER if pad.present and not pad.grabbed else State.UNKNOWN
 
-    def _policy_lost(self):
-        # Exit, hangup and descriptor errors all end this policy lifetime.
-        return self._policy is not None and bool(self._policy.poll(0))
+    def _peer_lost(self):
+        # Exit, hangup and descriptor errors all end this peer's lifetime.
+        return bool(self._peers.poll(0))
 
     def _valid(self):
         return self.pad.lifetime == self._lifetime and self.pad.owns(self._client)
@@ -178,7 +180,7 @@ class Guardian:
 
     def acquire(self):
         now = self._clock()
-        if (self.state != State.POINTER or self._policy_lost()
+        if (self.state != State.POINTER or self._peer_lost()
                 or self.pad.lifetime != self._lifetime
                 or not _finite_time(now) or now < self._last or now >= self._limit):
             raise SliceRefused('guardian not ready')
@@ -206,7 +208,7 @@ class Guardian:
                 self.invalidate()
         elif not self._valid():
             self.invalidate()
-        elif self._deadline is not None and (now >= self._deadline or self._policy_lost()):
+        elif self._deadline is not None and (now >= self._deadline or self._peer_lost()):
             self.revoke()
 
     def ack(self, generation):
