@@ -130,7 +130,19 @@ A [disposable VM test](../../../tests/draw_evdev_vm.py) repeats the scenarios wi
 
 The [combined runtime](../../../tests/drawing_runtime.py) also runs with a keeper. Its simulated pad lives in a shared file and queue, so it survives the guardian. Killing the guardian mid-stroke leaves input blocked until the lift and report. The keeper must exit before the original owner returns, because its reference is still open. Release by the keeper does not restart the original driver or prove that Pointer mode is back.
 
-**Losing both processes still releases the grab mid-contact.** A test reproduces this. Before any physical trial, run them so that logout, a service stop or an out-of-memory kill cannot end both together.
+Without a service manager, losing both processes releases the grab mid-contact. J13c.7d covers this case.
+
+### J13c.7d — loss of both processes
+
+**Proposed: run the guardian and keeper as separate system services, and let systemd hold a third copy of the open pad.** The keeper puts the pad in its [file descriptor store](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#FileDescriptorStoreMax=) before drawing starts. PID 1 then keeps the grab while both processes are dead and passes it to the restarted keeper.
+
+- Store the guardian's pidfd with the pad. Without it, a restarted keeper could read beside a live guardian. Set `FDPOLL=0`, or systemd may drop the pidfd once the guardian exits.
+- systemd does not report a full or disabled store to the service. The keeper must check the stored count and refuse to arm if the copies are missing.
+- Set `Restart=always` and disable the start limit. A failed unit loses its stored files.
+- A normal stop ends drawing and waits for the lift. After the stop timeouts, systemd kills the services and the pad returns to normal use even with a finger down.
+- If the finger lifts while no process is running, the pad stays blocked until the next complete touch.
+
+The [service tests](../../../tests/draw_services_guest.py) boot systemd in the disposable VM. They cover killing both services together, an out-of-memory kill of both, repeated keeper loss, manager re-execution and a normal stop. With the store disabled, the same failure leaks. The services run outside the user's session, but no test performs a real logout. The units are test fixtures, not an installable launcher. Permissions, the real pad and return of the original driver remain open.
 
 Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Without a keeper, guardian loss releases the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
 

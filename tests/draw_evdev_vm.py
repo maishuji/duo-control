@@ -1,6 +1,9 @@
 """Boot a disposable VM and run the keeper scenarios on a virtual evdev touchpad.
 
-Usage: python3 -B tests/draw_evdev_vm.py QEMU_ROOT
+Usage: python3 -B tests/draw_evdev_vm.py QEMU_ROOT [services]
+
+With "services", the guest boots the host's systemd and runs the guardian and
+keeper as separate units. Nothing is installed on the host.
 
 QEMU_ROOT is an unpacked QEMU tree with its libraries and firmware. The VM has
 no disk, network, display or host input. Root is not needed. It uses the running
@@ -18,6 +21,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 RELEASE = os.uname().release
 MODULES = Path('/lib/modules', RELEASE, 'kernel/drivers/input')
+SYSTEMD = Path('/usr/lib/systemd/systemd')
 INIT = '''#!/usr/bin/busybox sh
 export PATH=/usr/bin
 busybox mount -t proc proc /proc
@@ -26,10 +30,12 @@ busybox mount -t devtmpfs dev /dev
 busybox mount -t tmpfs tmp /tmp
 busybox insmod /evdev.ko
 busybox insmod /uinput.ko
-cd /repo
+'''
+RUN_TESTS = '''cd /repo
 PYTHONPATH=tests:. python3 -B tests/draw_evdev_guest.py 2>&1
 busybox poweroff -f
 '''
+RUN_SYSTEMD = 'exec %s --log-level=warning --log-target=console\n' % SYSTEMD
 
 
 def copy(root, source):
@@ -46,7 +52,7 @@ def libraries(*binaries):
     return found
 
 
-def build(root):
+def build(root, services):
     for name in ('usr/bin', 'usr/lib', 'usr/lib64', 'proc', 'sys', 'dev', 'tmp'):
         (root / name).mkdir(parents=True)
     for name in ('lib', 'lib64', 'bin'):
@@ -66,15 +72,23 @@ def build(root):
             target = root / 'repo' / source.relative_to(REPO)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source, target)
-    (root / 'init').write_text(INIT)
+    if services:
+        sys.path[:0] = [str(REPO), str(REPO / 'tests')]
+        from draw_services_guest import install
+        install(root)
+        for program in (SYSTEMD, Path('/usr/bin/systemctl')):
+            copy(root, program)
+            for library in libraries(program):
+                copy(root, library)
+    (root / 'init').write_text(INIT + (RUN_SYSTEMD if services else RUN_TESTS))
     (root / 'init').chmod(0o755)
 
 
-def main(qemu):
+def main(qemu, services=False):
     with tempfile.TemporaryDirectory(prefix='duo-evdev-') as scratch:
         root, image = Path(scratch, 'root'), Path(scratch, 'initramfs')
         root.mkdir()
-        build(root)
+        build(root, services)
         names = b'\0'.join(str(p.relative_to(root)).encode() for p in sorted(root.rglob('*')))
         with image.open('wb') as output:
             subprocess.run(['cpio', '--null', '--create', '--format=newc', '--quiet', '--owner=0:0'],
@@ -100,6 +114,6 @@ def main(qemu):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['services']):
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1], services=len(sys.argv) == 3))

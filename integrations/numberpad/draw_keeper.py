@@ -32,6 +32,11 @@ class Keeper:
         self._reported = False
         self.state = KeeperState.STANDBY
 
+    @property
+    def ready(self):
+        """True once inherited events are gone and a later lift can be recognized."""
+        return self._delivered.known
+
     def may_read(self):
         """Permit reads only after proven guardian exit, never on a poll error."""
         if self.state == KeeperState.STANDBY:
