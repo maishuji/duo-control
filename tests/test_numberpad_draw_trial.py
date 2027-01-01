@@ -82,9 +82,10 @@ class Lab:
                             int(self.service), 'lifetime')
         return replace(baseline, **self.drift)
 
-    def handoff(self, pad, clock=time.monotonic):
+    def handoff(self, pad, clock=time.monotonic, **options):
         scope = TrialScope(self.baseline(), self.runtime, 'fixture', OPERATIONS, clock() + 60)
-        return TrialHandoff(self, pad, clock=clock, scope=scope, build='fixture', outputs=self.outputs)
+        return TrialHandoff(self, pad, clock=clock, scope=scope, build='fixture',
+                            outputs=self.outputs, **options)
 
     def owner(self):
         if self.fault == 'boolean-generation' and self.service:

@@ -181,10 +181,11 @@ class TrialHandoff:
     """Single serialized fixture transaction. Never undo an uncertain mutation."""
 
     def __init__(self, service: ServiceOps, pad: EvdevCandidate, *, clock, scope: TrialScope, build: str,
-                 outputs: OutputObserver):
+                 outputs: OutputObserver, keeper_pidfd=None):
         self.service, self.pad, self.clock = service, pad, clock
         self.scope, self.build, self.outputs = scope, build, outputs
         self.suppression_failed = False
+        self.keeper_pidfd = keeper_pidfd
         self.guardian = None
         self._used = self.unknown = self.restored = False
 
@@ -264,7 +265,8 @@ class TrialHandoff:
             self.pad.handle = self.pad.ops.open(self.pad.device)
             if self.pad.handle is None or isinstance(self.pad.handle, int):
                 raise SliceRefused('only opaque test handles are accepted')
-            self.guardian = Guardian(self.pad, clock=self.clock, expires=self._end)
+            self.guardian = Guardian(self.pad, clock=self.clock, expires=self._end,
+                                     keeper_pidfd=self.keeper_pidfd)
             generation = self.guardian.acquire()
             evidence = self.pad.snapshot()
             self._check_outputs()

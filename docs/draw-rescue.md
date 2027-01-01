@@ -28,7 +28,7 @@ From the repository root on Linux, use the desktop-alpha build dependencies, `/u
 DUO_DRAW_X11_LAB=1 cargo test --locked --offline --features desktop-alpha --bin duo-control-gui integrated_drawing_runtime -- --nocapture
 ```
 
-Expect 15 Python tests inside one Rust test. Without the flag, 12 run and three X11 tests are skipped. The private bus has no service activation directories.
+Expect 16 Python tests inside one Rust test. Without the flag, 13 run and three X11 tests are skipped. The private bus has no service activation directories.
 
 ### Minimal GTK fixture
 

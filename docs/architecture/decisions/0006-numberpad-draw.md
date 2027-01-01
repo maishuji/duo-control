@@ -121,7 +121,9 @@ Give the [guardian](../../../integrations/numberpad/draw_guardian.py) an optiona
 - If the guardian dies just after a lift, the keeper cannot tell whether the frame was complete. The pad stays blocked until the next complete touch, which is discarded.
 - A frozen guardian keeps the grab and the keeper stays silent. Input stays blocked until the guardian resumes or exits.
 
-The [keeper tests](../../../tests/test_numberpad_draw_keeper.py) kill real processes. They use `flock`, which has the same last-reference lifetime, in place of the evdev grab. They do not exercise evdev itself, and the keeper is not yet part of the combined runtime.
+The [keeper tests](../../../tests/test_numberpad_draw_keeper.py) kill real processes. They use `flock`, which has the same last-reference lifetime, in place of the evdev grab. They do not exercise evdev itself.
+
+The [combined runtime](../../../tests/drawing_runtime.py) also runs with a keeper. Its simulated pad lives in a shared file and queue, so it survives the guardian. Killing the guardian mid-stroke leaves input blocked until the lift and report. The keeper must exit before the original owner returns, because its reference is still open. Release by the keeper does not restart the original driver or prove that Pointer mode is back.
 
 **Losing both processes still releases the grab mid-contact.** A test reproduces this. Before any physical trial, run them so that logout, a service stop or an out-of-memory kill cannot end both together. Check the evdev behaviour in a disposable VM with a virtual device first.
 

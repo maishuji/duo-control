@@ -159,43 +159,47 @@ class RescuePipe:
         return 'failure'  # Never admit socket work behind an unbounded backlog.
 
 
-def spawn_guardian(endpoint, link, *, runtime=False, canvas=False, policy_pidfd=None):
+def spawn_guardian(endpoint, link, *, runtime=False, canvas=False, policy_pidfd=None, shared=()):
     keyboard, writer = os.pipe()
     with os.fdopen(keyboard, 'rb', buffering=0) as reader:
         abort = os.fdopen(writer, 'wb', buffering=0)
         try:
             script = Path(__file__).resolve()
-            fds = (keyboard,) if policy_pidfd is None else (keyboard, policy_pidfd)
+            # A runtime guardian inherits the pad; the process fixture watches a policy.
+            extra = shared if runtime else () if policy_pidfd is None else (policy_pidfd,)
             child = subprocess.Popen([
                 sys.executable, '-B', '-c',
                 'import sys; sys.path.insert(0, "tests"); '
                 'from test_numberpad_draw_process import guardian; '
                 'guardian(int(sys.argv[1]), runtime=sys.argv[2] != "process", canvas=sys.argv[2] == "canvas", '
-                'policy_pidfd=int(sys.argv[3]) if len(sys.argv) > 3 else None)',
+                'extra=tuple(map(int, sys.argv[3:])))',
                 str(reader.fileno()), 'canvas' if canvas else 'runtime' if runtime else 'process',
-                *map(str, fds[1:])],
-                cwd=script.parents[1], stdin=endpoint, stdout=link, pass_fds=fds)
+                *map(str, extra)],
+                cwd=script.parents[1], stdin=endpoint, stdout=link, pass_fds=(keyboard, *extra))
         except BaseException:
             abort.close()
             raise
     return child, abort
 
 
-def guardian(keyboard, *, runtime=False, canvas=False, policy_pidfd=None):
+def guardian(keyboard, *, runtime=False, canvas=False, extra=()):
     rescue = RescuePipe(keyboard, canvas)
     control = socket.socket(fileno=0)
     peer = socket.socket(fileno=1)
     control.settimeout(1)
     peer.setblocking(False)
     if runtime:
-        from test_numberpad_draw_trial import Lab, DEVICE, EvdevCandidate
-        pad = Lab()
+        from test_numberpad_draw_keeper import Device, SharedLab
+        from test_numberpad_draw_trial import DEVICE, EvdevCandidate
+        node, queue, rival, writer, armed, keeper_pidfd = extra
+        os.set_blocking(armed, False)
+        pad = SharedLab(node, socket.socket(fileno=queue), Device(rival, socket.socket(fileno=writer)))
         pad.exited = False
-        trial = pad.handoff(EvdevCandidate(pad, DEVICE, 'lifetime', 2, True))
+        trial = pad.handoff(EvdevCandidate(pad, DEVICE, 'lifetime', 2, True), keeper_pidfd=keeper_pidfd)
         g = None
     else:
         pad = SimulatedPad()
-        g = Guardian(pad, clock=time.monotonic, policy_pidfd=policy_pidfd)
+        g = Guardian(pad, clock=time.monotonic, policy_pidfd=extra[0] if extra else None)
 
     def route(events):
         if not runtime:
@@ -342,6 +346,8 @@ def guardian(keyboard, *, runtime=False, canvas=False, policy_pidfd=None):
         elif op == 'acquire':
             restored = None
             if runtime:
+                if os.read(armed, 1) != b'A':
+                    raise SliceRefused('keeper is not armed')
                 generation = result = trial.start()
                 g = trial.guardian
             else:

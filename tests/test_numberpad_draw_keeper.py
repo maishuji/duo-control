@@ -19,6 +19,8 @@ import unittest
 from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.draw_guardian import Guardian, PadSnapshot, SimulatedPad, State
 from integrations.numberpad.draw_keeper import Keeper, KeeperState
+from integrations.numberpad.draw_trial import EVIOCGRAB
+from test_numberpad_draw_trial import Lab
 
 DOWN = [(3, 57, 8), (3, 53, 12), (3, 54, 35), (0, 0, 0)]
 MOVE = (3, 53, 420)
@@ -46,18 +48,39 @@ def wait_until(probe, expected, timeout=2):
 
 
 class Device:
-    """The fake kernel: device state, one client queue and one rival consumer."""
+    """The fake kernel: device state, one client queue and one rival consumer.
 
-    def __init__(self, path):
-        self.node = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        self.rival = os.open(path, os.O_RDWR)  # A separate description, like another client.
-        self.writer, self.queue = socket.socketpair(type=socket.SOCK_SEQPACKET)
-        self.state = dict(revision=0, slot=1, contacts=[-1, -1])
-        self.leaked = []
-        self.publish()
+    State lives in the node file, so the device outlives any process using it.
+    """
 
-    def publish(self):
-        os.pwrite(self.rival, json.dumps(self.state).ljust(256).encode(), 0)
+    def __init__(self, rival, writer):
+        self.rival = rival
+        self.writer = writer
+
+    @classmethod
+    def create(cls, path):
+        node = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        rival = os.open(path, os.O_RDWR)  # A separate description, like another client.
+        writer, queue = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        device = cls(rival, writer)
+        device.node, device.queue = node, queue
+        device.publish(dict(revision=0, slot=1, contacts=[-1, -1], leaks=0))
+        return device
+
+    @staticmethod
+    def load(fd):
+        return json.loads(os.pread(fd, 256, 0))
+
+    @property
+    def state(self):
+        return self.load(self.rival)
+
+    @property
+    def leaks(self):
+        return self.state['leaks']
+
+    def publish(self, state):
+        os.pwrite(self.rival, json.dumps(state).ljust(256).encode(), 0)
 
     @property
     def grabbed(self):
@@ -71,14 +94,14 @@ class Device:
     def emit(self, *events):
         for event in events:
             kind, code, value = event
-            self.state['revision'] += 1
+            state = self.state
+            state['revision'] += 1
             if (kind, code) == (3, 47):
-                self.state['slot'] = value
+                state['slot'] = value
             elif (kind, code) == (3, 57):
-                self.state['contacts'][self.state['slot']] = value
-            self.publish()
-            if not self.grabbed:
-                self.leaked.append(event)
+                state['contacts'][state['slot']] = value
+            state['leaks'] += not self.grabbed
+            self.publish(state)
             try:
                 send(self.writer, event)
             except (BrokenPipeError, ConnectionResetError):
@@ -116,7 +139,7 @@ class SharedPad:
         return self.snapshot().slot
 
     def snapshot(self):
-        state = json.loads(os.pread(self.node, 256, 0))
+        state = Device.load(self.node)
         empty = not select.select([self.queue], [], [], 0)[0]
         return PadSnapshot(self.lifetime, state['revision'], state['slot'],
                            tuple(state['contacts']), frozenset(), self.drained and empty)
@@ -145,6 +168,74 @@ class SharedPad:
         fcntl.flock(self.node, fcntl.LOCK_UN)
         self.grabbed = False
         return True
+
+
+class SharedLab(Lab):
+    """Trial operations on the inherited client instead of in-memory state."""
+
+    def __init__(self, node, queue, device):
+        super().__init__()
+        self.node, self.queue, self.kernel = node, queue, device
+
+    def inject(self, events):
+        self.kernel.emit(*events)
+        self.leaks = self.kernel.leaks
+
+    def evidence(self, handle):
+        assert handle is self.handle
+        empty = not select.select([self.queue], [], [], 0)[0]
+        return Device.load(self.node)['revision'], empty, self.verified, self.held
+
+    def read(self, handle):
+        assert handle is self.handle
+        if not select.select([self.queue], [], [], 0)[0]:
+            raise BlockingIOError
+        return tuple(receive(self.queue))
+
+    def ioctl(self, handle, request, arg, mutate=False):
+        if request == EVIOCGRAB:
+            fcntl.flock(self.node, fcntl.LOCK_EX | fcntl.LOCK_NB if arg else fcntl.LOCK_UN)
+        else:
+            state = Device.load(self.node)
+            self.slot, (self.zero, self.contact) = state['slot'], state['contacts']
+        return super().ioctl(handle, request, arg, mutate)
+
+
+def spawn_role(role, *fds):
+    control, endpoint = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    control.settimeout(3)
+    with endpoint:
+        child = subprocess.Popen(
+            [sys.executable, '-B', '-c',
+             'import sys; sys.path.insert(0, "tests"); import test_numberpad_draw_keeper as t; '
+             'getattr(t, sys.argv[1])(*map(int, sys.argv[2:]))', role, *map(str, fds)],
+            cwd=Path(__file__).resolve().parents[1], stdin=endpoint, pass_fds=fds,
+            stderr=subprocess.DEVNULL)
+    return child, control
+
+
+def spawn_keeper(device):
+    """Return the keeper, its control socket and the reader of its armed signal."""
+    armed, arm = os.pipe()
+    try:
+        return *spawn_role('keeper_role', device.node, device.queue.fileno(), arm), armed
+    finally:
+        os.close(arm)
+
+
+def arm_keeper(control, guardian):
+    """The guardian must still be our unreaped child, so its PID is not reused."""
+    pidfd = os.pidfd_open(guardian.pid)
+    try:
+        socket.send_fds(control, [b'G'], [pidfd])
+    finally:
+        os.close(pidfd)
+    return ask(control)
+
+
+def ask(control, op='status'):
+    send(control, op)
+    return receive(control)
 
 
 def guardian_role(node, queue, armed, keeper_pidfd):
@@ -195,32 +286,19 @@ class GuardianLossTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.pad = Device(Path(scratch.name) / 'pad')
+        self.pad = Device.create(Path(scratch.name) / 'pad')
         self.addCleanup(self.pad.close)
-        self.armed, self.arm = os.pipe()
-        self.addCleanup(os.close, self.armed)
-        node, queue = self.pad.node, self.pad.queue.fileno()
-        self.keeper, self.keeper_control = self.spawn('keeper_role', node, queue, self.arm)
-        os.close(self.arm)
+        self.keeper, self.keeper_control, armed = spawn_keeper(self.pad)
+        self.addCleanup(self.keeper_control.close)
+        self.addCleanup(self.kill, self.keeper)
         watch_keeper = os.pidfd_open(self.keeper.pid)
-        self.guardian, self.guardian_control = self.spawn(
-            'guardian_role', node, queue, self.armed, watch_keeper)
+        self.guardian, self.guardian_control = spawn_role(
+            'guardian_role', self.pad.node, self.pad.queue.fileno(), armed, watch_keeper)
+        self.addCleanup(self.guardian_control.close)
+        self.addCleanup(self.kill, self.guardian)
         os.close(watch_keeper)
+        os.close(armed)
         self.pad.hand_over()
-
-    def spawn(self, role, *fds):
-        control, endpoint = socket.socketpair(type=socket.SOCK_SEQPACKET)
-        control.settimeout(3)
-        self.addCleanup(control.close)
-        with endpoint:
-            child = subprocess.Popen(
-                [sys.executable, '-B', '-c',
-                 'import sys; sys.path.insert(0, "tests"); import test_numberpad_draw_keeper as t; '
-                 'getattr(t, sys.argv[1])(*map(int, sys.argv[2:]))', role, *map(str, fds)],
-                cwd=Path(__file__).resolve().parents[1], stdin=endpoint, pass_fds=fds,
-                stderr=subprocess.DEVNULL)
-        self.addCleanup(self.kill, child)
-        return child, control
 
     @staticmethod
     def kill(child):
@@ -228,29 +306,20 @@ class GuardianLossTests(unittest.TestCase):
             child.kill()
         child.wait(timeout=2)
 
-    def ask(self, control, op='status'):
-        send(control, op)
-        return receive(control)
-
     def guard(self, op='status'):
-        return self.ask(self.guardian_control, op)[0]
+        return ask(self.guardian_control, op)[0]
 
     def keep(self):
-        return self.ask(self.keeper_control)[0]
+        return ask(self.keeper_control)[0]
 
     def arm_keeper(self):
-        pidfd = os.pidfd_open(self.guardian.pid)
-        try:
-            socket.send_fds(self.keeper_control, [b'G'], [pidfd])
-        finally:
-            os.close(pidfd)
-        self.assertEqual(self.keep(), 'STANDBY')
+        self.assertEqual(arm_keeper(self.keeper_control, self.guardian), ['STANDBY', 0])
 
     def hold(self):
         self.arm_keeper()
         self.assertEqual(self.guard('draw'), 'DRAW')
         self.pad.emit(*DOWN)
-        self.assertEqual(wait_until(lambda: self.ask(self.guardian_control), ['DRAW', 4]), ['DRAW', 4])
+        self.assertEqual(wait_until(lambda: ask(self.guardian_control), ['DRAW', 4]), ['DRAW', 4])
 
     def stop_guardian(self):
         self.guardian.send_signal(signal.SIGSTOP)
@@ -261,14 +330,14 @@ class GuardianLossTests(unittest.TestCase):
         time.sleep(0.05)  # Several keeper turns, none of which may release.
         self.assertEqual(self.keep(), state)
         self.assertTrue(self.pad.grabbed)
-        self.assertEqual(self.pad.leaked, [])
+        self.assertEqual(self.pad.leaks, 0)
 
     def assert_returned(self):
         self.assertEqual(wait_until(self.keep, 'RELEASED'), 'RELEASED')
         self.assertFalse(self.pad.grabbed)
-        self.assertEqual(self.pad.leaked, [])
+        self.assertEqual(self.pad.leaks, 0)
         self.pad.emit(REPORT)
-        self.assertEqual(self.pad.leaked, [REPORT])
+        self.assertEqual(self.pad.leaks, 1)
 
     def test_loss_mid_contact_is_contained_until_lift_and_report(self):
         self.hold()
@@ -284,10 +353,10 @@ class GuardianLossTests(unittest.TestCase):
         self.stop_guardian()
         self.pad.emit(MOVE, REPORT, LIFT)
         self.assert_contained('STANDBY')
-        self.assertEqual(self.ask(self.keeper_control), ['STANDBY', 0])
+        self.assertEqual(ask(self.keeper_control), ['STANDBY', 0])
         self.kill(self.guardian)
         # The queue belongs to the shared client, so nothing pending is lost.
-        self.assertEqual(wait_until(lambda: self.ask(self.keeper_control), ['DRAINING', 3]),
+        self.assertEqual(wait_until(lambda: ask(self.keeper_control), ['DRAINING', 3]),
                          ['DRAINING', 3])
         self.assert_contained()
         self.pad.emit(REPORT)
@@ -296,7 +365,7 @@ class GuardianLossTests(unittest.TestCase):
     def test_loss_after_lift_waits_for_the_next_complete_touch(self):
         self.hold()
         self.pad.emit(LIFT, REPORT)
-        self.assertEqual(wait_until(lambda: self.ask(self.guardian_control), ['DRAW', 6]), ['DRAW', 6])
+        self.assertEqual(wait_until(lambda: ask(self.guardian_control), ['DRAW', 6]), ['DRAW', 6])
         self.kill(self.guardian)
         self.assert_contained()
         self.pad.emit(*DOWN)
@@ -307,7 +376,9 @@ class GuardianLossTests(unittest.TestCase):
     def test_dropped_reports_and_a_second_finger_keep_the_grab(self):
         self.hold()
         self.kill(self.guardian)
-        self.pad.state['contacts'][0] = 9  # Known only from readback.
+        state = self.pad.state
+        state['contacts'][0] = 9  # Known only from readback.
+        self.pad.publish(state)
         self.pad.emit(DROPPED, LIFT)
         self.assert_contained()
         self.pad.emit(REPORT)
@@ -322,7 +393,7 @@ class GuardianLossTests(unittest.TestCase):
         self.pad.emit(LIFT)
         self.assertEqual(self.guard(), 'QUARANTINE')
         self.assertTrue(self.pad.grabbed)
-        self.assertEqual(self.pad.leaked, [])
+        self.assertEqual(self.pad.leaks, 0)
         self.pad.emit(REPORT)
         self.assertEqual(wait_until(self.guard, 'POINTER'), 'POINTER')
         self.assertEqual(self.guard('draw'), 'POINTER')
@@ -342,7 +413,7 @@ class GuardianLossTests(unittest.TestCase):
         self.kill(self.guardian)
         self.assertFalse(self.pad.grabbed)
         self.pad.emit(MOVE, REPORT)
-        self.assertEqual(self.pad.leaked, [MOVE, REPORT])
+        self.assertEqual(self.pad.leaks, 2)
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'requires pidfd')
