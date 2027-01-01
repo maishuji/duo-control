@@ -175,7 +175,7 @@ class Lab:
                 arg[272 // 8] |= 1
         else:
             raise AssertionError('unexpected ioctl')
-        return 0
+        return len(arg) if request == EVIOCGKEY_REQUEST else 0
 
 
 class TrialTests(unittest.TestCase):

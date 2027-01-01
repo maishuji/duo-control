@@ -109,8 +109,9 @@ class BorrowedContactReader:
     def read_keys(self, fd) -> bytes:
         buffer = bytearray(_KEY_BUFFER_SIZE)
         result = self._ioctl(fd, EVIOCGKEY_REQUEST, buffer, True)
-        if type(result) is not int or result != 0:
-            raise OSError("EVIOCGKEY returned an unexpected ioctl result")
+        # Unlike the two axis queries, success is the number of bytes copied.
+        if type(result) is not int or result != _KEY_BUFFER_SIZE:
+            raise OSError("EVIOCGKEY returned an unexpected byte count")
         return bytes(buffer)
 
     def read_touch(self, fd: int) -> int:
