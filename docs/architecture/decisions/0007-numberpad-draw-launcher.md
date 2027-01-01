@@ -41,7 +41,7 @@ Both services exit after each session, so the next request starts both again. Th
 
 This changes the `Restart=always` setting in ADR 0006, which would restart a keeper that exits normally. Use `Restart=on-failure`, and add `RestartForceExitStatus=` for the signals that systemd treats as a clean exit. The keeper may exit normally only after release.
 
-Before storing the pad, the keeper must clear old entries and confirm that the store is empty. The VM fixture checks only the final count. A leftover entry could therefore let it start drawing without a stored pad.
+Before storing the pad, the keeper must clear old entries and confirm that the store is empty. Checking only the final count is not enough: a leftover entry can take the pad's place. The VM fixture now tests this case.
 
 ### 2. Open the right device
 
@@ -128,7 +128,7 @@ Reject D and continue with A if the VM cannot show all of the following. The acc
 Each step needs the previous one to pass.
 
 1. Update ADR 0006 and the checklist to match this decision.
-2. Fix the fixture: leftover stored entries, device removal, frozen guardian, forced stop, the unverified-release state, and a new request while the keeper is still draining.
+2. Fix the fixture: device removal, frozen guardian, forced stop, the unverified-release state, and a new request while the keeper is still draining.
 3. Build a fuller VM with X11, D-Bus, logind, polkit and a fake Num Lock keyboard. The driver expects an I²C touchpad, so this needs a stub and a faked device listing. Record every substitute.
 4. Test D there with both the pinned and installed driver versions. They differ in the Num Lock code.
 5. Re-prove containment with the real accounts, device limits, logout, lock and simulated suspend.
