@@ -10,6 +10,7 @@ from integrations.numberpad.linux_contacts import (
     ABS_MT_SLOT,
     ABS_MT_TRACKING_ID,
     BTN_TOUCH,
+    EVIOCGKEY_REQUEST,
     LinuxTypeBContactProvider,
     TypeBContactSnapshot,
 )
@@ -68,7 +69,7 @@ class LinuxTypeBContactProviderTests(unittest.TestCase):
                 self.fill_current_slot(buffer, 1)
             else:
                 buffer[BTN_TOUCH // 8] |= 1 << (BTN_TOUCH % 8)
-            return 0
+            return len(buffer) if request == EVIOCGKEY_REQUEST else 0
 
         provider = self.provider(ioctl)
         snapshot = provider(timeout=1)
@@ -90,7 +91,7 @@ class LinuxTypeBContactProviderTests(unittest.TestCase):
                 self.fill_slots(buffer, (-1, -1))
             else:
                 self.fill_current_slot(buffer, 0)
-            return 0
+            return len(buffer) if request == EVIOCGKEY_REQUEST else 0
 
         snapshot = self.provider(ioctl, reports_touch=False)(timeout=1)
         self.assertIsNone(snapshot.touch)
@@ -107,7 +108,7 @@ class LinuxTypeBContactProviderTests(unittest.TestCase):
             else:
                 self.fill_slots(buffer, (6, -1))
             calls.append(request)
-            return 0
+            return len(buffer) if request == EVIOCGKEY_REQUEST else 0
 
         calls = []
         with self.assertRaisesRegex(InputIdentityError, "changed during contact snapshot"):
@@ -148,7 +149,7 @@ class LinuxTypeBContactProviderTests(unittest.TestCase):
                         self.fill_current_slot(buffer, current)
                     elif touch:
                         buffer[BTN_TOUCH // 8] |= 1 << (BTN_TOUCH % 8)
-                    return 0
+                    return len(buffer) if request == EVIOCGKEY_REQUEST else 0
                 with self.assertRaises(ValueError):
                     self.provider(ioctl)(timeout=1)
                 self.assertEqual(self.closed, [41])
@@ -166,7 +167,7 @@ class LinuxTypeBContactProviderTests(unittest.TestCase):
                 self.fill_slots(buffer, (-1, -1))
             elif request & 0xFF == 0x6F:
                 self.fill_current_slot(buffer, 0)
-            return 0
+            return len(buffer) if request == EVIOCGKEY_REQUEST else 0
         with self.assertRaises(ValueError):
             self.provider(valid, reports_touch=False, clock=lambda: float("nan"))(timeout=1)
         self.assertEqual(self.closed, [41])
