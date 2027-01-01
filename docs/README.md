@@ -32,6 +32,7 @@ The desktop alpha implements a subset of the recovery designs. The designs are n
 4. [Desktop pages, inventory and hardware actions](architecture/decisions/0004-desktop-ui-boundaries.md)
 5. [Native KDE command shortcuts on X11](architecture/decisions/0005-desktop-shortcuts.md) — proposed, not accepted.
 6. [NumberPad drawing ownership and recovery](architecture/decisions/0006-numberpad-draw.md) — proposed; [integration options](architecture/decisions/0006-numberpad-draw.md#j13c5--integration-options) and simulation only.
+7. [NumberPad drawing launcher](architecture/decisions/0007-numberpad-draw-launcher.md) — approved for VM work only; not implemented.
 
 ## Plans and investigations
 
