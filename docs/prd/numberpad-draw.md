@@ -61,7 +61,11 @@ The [offline lifecycle suite](../../tests/test_numberpad_draw_lifecycle.py) must
 
 ## J13c.7a — policy process loss during a stroke
 
-If the policy process dies mid-stroke, the guardian must stop forwarding, reject the old generation and keep the simulated grab until a complete lift and report. No event may reach another consumer before release. The [process tests](../../tests/test_numberpad_draw_process.py) cover this with a simulated pad. Containing the loss of the guardian itself remains open and blocks physical testing.
+If the policy process dies mid-stroke, the guardian must stop forwarding, reject the old generation and keep the simulated grab until a complete lift and report. No event may reach another consumer before release. The [process tests](../../tests/test_numberpad_draw_process.py) cover this with a simulated pad. Loss of the guardian itself is covered below.
+
+## J13c.7b — guardian loss during a stroke
+
+If the guardian dies mid-stroke, no event may reach another consumer before a complete lift and report. The keeper must not read while the guardian lives, including when it is frozen. Drawing must not start without an armed keeper and must stop if the keeper dies. The [keeper tests](../../tests/test_numberpad_draw_keeper.py) use real processes and a kernel file lock, not an input device. Losing both processes remains uncontained and blocks physical testing.
 
 ## J13c.8 — consecutive characters
 

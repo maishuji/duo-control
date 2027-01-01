@@ -127,14 +127,16 @@ establish the required return acknowledgement. Do not stop the original owner.
 The [integration comparison](architecture/decisions/0006-numberpad-draw.md#j13c5--integration-options)
 therefore prefers a future in-place transition. That would retain the same
 runtime instance, unlike the temporary restart described above. Neither path
-is authorized. Loss of the acquisition guardian remains a separate blocker:
+is authorized. Loss of every acquisition holder remains a separate blocker:
 closing the last reference can release a grab while a finger is still down.
 
 ## J13c.6 — stop if the guardian dies during contact
 
 The [guardian-loss test](../tests/test_numberpad_draw_guardian.py) closes the final simulated grab reference while a contact is held. Motion, lift and the report reach a competing consumer. The old generation is rejected, but that cannot undo the leak. A passing test reproduces the failure; it does not prove containment.
 
-**Do not start a physical trial.** First demonstrate continuous suppression through guardian loss and a verified all-up return. A restart, expired lease or clean driver shutdown is not sufficient.
+The [J13c.7b keeper](architecture/decisions/0006-numberpad-draw.md#j13c7b--guardian-loss) contains this failure on the bench by holding a dormant reference to the same open file. Its tests use a file lock, not evdev. Losing both processes together still leaks.
+
+**Do not start a physical trial.** First demonstrate continuous suppression through guardian loss on a virtual evdev device, protection against losing both processes, and a verified all-up return. A restart, expired lease or clean driver shutdown is not sufficient.
 
 ## Evidence required for a future attended run
 
@@ -183,7 +185,8 @@ non-restarting run. Confirm the installed owner has relinquished control before
 acquisition. Do not install or replace files, edit configuration, enable units
 or add autostart. Keep raw contacts and ink out of logs and persistent storage.
 
-The guardian must hold the only device client throughout recovery. Pass detached
+The guardian must hold the only device client throughout recovery. Only the
+keeper may share that client, without reading while the guardian lives. Pass detached
 reports to the driver, never a duplicate descriptor or a second GTK reader.
 Require drained, complete all-up state, no owned keys or pending gestures,
 verified exclusive suppression and a matching driver acknowledgement before
@@ -205,7 +208,7 @@ wait for lift to cancel drawing.
    tracking ID, touch state and buttons. Silence is not all-up. Restore only
    trial-owned settings against the same identity and verify baseline readback.
    Verify grab release separately from driver acknowledgement.
-3. **If uncertain, stop.** Guardian loss, device replacement, missing evidence
+3. **If uncertain, stop.** Loss of both guardian and keeper, device replacement, missing evidence
    or uncertain release means **recovery unknown**. Use the independent rescue
    path and escalate to the owner. Do not retry release, reopen by path, start
    a competing driver or claim Pointer.
