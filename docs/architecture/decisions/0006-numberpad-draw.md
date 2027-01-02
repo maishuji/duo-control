@@ -119,7 +119,7 @@ Give the [guardian](../../../integrations/numberpad/draw_guardian.py) an optiona
 - Drawing must not start until the keeper is armed. The test fixture enforces this; a real launcher must do the same. If the keeper dies, the guardian stops drawing, waits for a complete lift, releases and refuses to restart.
 - After proven guardian exit, the keeper discards input. It releases only after consuming a report with every contact up. A failed watch is not proof of exit. It never forwards ink or resumes drawing.
 - If the guardian dies around a lift, the keeper cannot tell whether the last report was complete. The pad stays blocked until the next complete touch, which is discarded.
-- A frozen guardian keeps the grab and the keeper stays silent. Input stays blocked until the guardian resumes or exits.
+- A frozen guardian keeps the grab and the keeper stays silent. Input stays blocked until the guardian resumes or exits. J13c.7d adds a time limit.
 
 The [keeper tests](../../../tests/test_numberpad_draw_keeper.py) kill real processes. They use `flock`, which has the same last-reference lifetime, in place of the evdev grab. They do not exercise evdev itself.
 
@@ -136,13 +136,18 @@ Without a service manager, losing both processes releases the grab mid-contact. 
 
 **Proposed: run the guardian and keeper as separate system services, and let systemd hold a third copy of the open pad.** The keeper puts the pad in its [file descriptor store](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#FileDescriptorStoreMax=) before drawing starts. PID 1 then keeps the grab while both processes are dead and passes it to the restarted keeper.
 
-- Store the guardian's pidfd with the pad. Without it, a restarted keeper could read beside a live guardian. Set `FDPOLL=0`, or systemd may drop the pidfd once the guardian exits.
+- Store the guardian's pidfd with the pad. Without it, a restarted keeper could read beside a live guardian. Set `FDPOLL=0` on the pidfd, or systemd may drop it once the guardian exits. Do not set it on the pad, so that systemd drops a pad that has been removed.
 - systemd does not report a full or disabled store to the service. The keeper must clear old entries, confirm that the store is empty, then check the count after storing. Otherwise a leftover entry can take the pad's place and still give the expected count.
 - Set `Restart=always` and disable the start limit. A failed unit loses its stored files.
-- A normal stop ends drawing and waits for the lift. After the stop timeouts, systemd kills the services and the pad returns to normal use even with a finger down.
+- A normal stop ends drawing and waits for the lift. After the stop timeouts, systemd kills the services and the pad returns to normal use even with a finger down. The fixture allows three seconds for the guardian and five for the keeper. They add up when the guardian stops first.
+- Use systemd's watchdog to kill a process that stops responding. The fixture allows three seconds for the guardian and five for the keeper. Killing a frozen guardian lets the keeper take over; killing a frozen keeper restarts it with the stored pad.
+- If the pad disappears, the session ends and the store is emptied. The keeper does not treat this as a failed release.
+- If a release fails or cannot be confirmed, nobody tries again. The keeper stores a marker, so a restarted keeper also leaves the pad blocked. Stopping both services closes every copy and returns the pad.
+- While the keeper is still finishing a session, it refuses a new one at once.
+- If the guardian dies after the keeper is armed but before it grabs the pad, nothing is blocked. The keeper still waits for one complete touch before it accepts a new session.
 - If the finger lifts while no process is running, the pad stays blocked until the next complete touch.
 
-The [service tests](../../../tests/draw_services_guest.py) boot systemd in the disposable VM. They cover killing both services together, an out-of-memory kill of both, repeated keeper loss, a leftover stored entry, manager re-execution and a normal stop. With the store disabled, the same failure leaks. The services run outside the user's session, but no test performs a real logout. The units are test fixtures, not an installable launcher. Permissions, the real pad and return of the original driver remain open.
+The [service tests](../../../tests/draw_services_guest.py) boot systemd in the disposable VM. They cover killing both services together, an out-of-memory kill of both, repeated keeper loss, a leftover stored entry, manager re-execution, and normal and forced stops. They also cover a removed pad, a frozen guardian or keeper, a failed release and a request during recovery. With the store disabled, losing both services leaks input. One gap remains: if a release fails and the keeper dies before storing its marker, the next keeper may try once more. The services run outside the user's session, but no test performs a real logout. The units are test fixtures, not an installable launcher. Permissions, the real pad and return of the original driver remain open.
 
 Reject A if any legacy producer can bypass the owner, or if no reviewed acquisition and recovery boundary can be maintained. Without a keeper, guardian loss releases the last grab mid-contact; driver restart cannot contain that failure. Treat this as unknown, not successful restoration. The [physical gates](../../draw-physical-trial.md) still require independent containment, session-loss rescue and evidence for all five channels.
 

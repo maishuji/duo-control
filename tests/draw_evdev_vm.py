@@ -106,8 +106,13 @@ def main(qemu, services=False):
               '-kernel', '/run/kernel', '-initrd', '/run/initramfs',
               '-append', 'console=ttyS0 quiet panic=-1 rdinit=/init duo_draw_evdev_guest=1',
               '-sandbox', 'on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
-        result = subprocess.run(sandbox + vm, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=120)
+        try:
+            result = subprocess.run(sandbox + vm, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=300)
+        except subprocess.TimeoutExpired as error:
+            print((error.stdout or b'').decode(errors='replace'))
+            print('The VM did not finish in time.')
+            return 1
     log = result.stdout.decode(errors='replace')
     print(log)
     return 0 if result.returncode == 0 and 'DUO-EVDEV-RESULT PASS' in log else 1
