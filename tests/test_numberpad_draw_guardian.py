@@ -1,6 +1,7 @@
 """Synthetic device state and ownership failures; no Linux device descriptors."""
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.draw_guardian import Guardian, SimulatedPad, State
@@ -152,6 +153,19 @@ class GuardianTests(unittest.TestCase):
             g.tick()
             self.assertEqual(g.state, State.UNKNOWN)
             self.assertEqual(pad.releases, 1)
+
+    def test_only_an_attempted_release_is_reported_as_unverified(self):
+        for method, unverified in (('snapshot', False), ('release', True)):
+            with self.subTest(method):
+                pad = SimulatedPad()
+                g = Guardian(pad)
+                self.assertTrue(g.ack(g.acquire()))
+                g.revoke()
+                with patch.object(pad, method, side_effect=OSError):
+                    g.tick()
+                g.tick()
+                self.assertEqual((g.state, g.release_unverified, pad.releases),
+                                 (State.UNKNOWN, unverified, 0))
 
     def test_guardian_loss_mid_contact_exposes_uncontained_input(self):
         generation = self.start()

@@ -202,6 +202,7 @@ class Guardian:
         self._client = object()
         self._delivered = DeliveredState()
         self.boundary_slot = None
+        self.release_unverified = False  # The keeper must then not retry it.
         self._last = 0
         self._generation = self._deadline = None
         self.state = State.POINTER if pad.present and not pad.grabbed else State.UNKNOWN
@@ -301,6 +302,12 @@ class Guardian:
         self._check()
         if self.state != State.QUARANTINE:
             return
+        try:
+            self._recover()
+        except OSError:  # The device failed or disappeared during the turn.
+            self.invalidate()
+
+    def _recover(self):
         evidence = self.pad.snapshot()
         if evidence is None:
             return
@@ -309,8 +316,13 @@ class Guardian:
             self._delivered.rebase(evidence)
         if not (evidence.idle and self._delivered.idle and self.pad.current(evidence)):
             return
-        if evidence.lifetime != self._lifetime or not self.pad.release(self._client, evidence):
+        if evidence.lifetime != self._lifetime:
             self.invalidate()
             return
+        self.release_unverified = True
+        if not self.pad.release(self._client, evidence):
+            self.invalidate()
+            return
+        self.release_unverified = False
         self.boundary_slot = evidence.slot
         self.state = State.POINTER

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.draw_guardian import Guardian, PadSnapshot, SimulatedPad, State
@@ -494,6 +495,36 @@ class KeeperTests(unittest.TestCase):
         keeper.tick()
         keeper.tick()
         self.assertEqual((keeper.state, self.pad.releases), (KeeperState.UNKNOWN, 1))
+
+    def test_a_failing_release_call_is_not_retried(self):
+        keeper = self.keeper()
+        keeper.tick()
+        keeper.discard(REPORT)
+        with patch.object(self.pad, 'release', side_effect=OSError) as release:
+            keeper.tick()
+            keeper.tick()
+        release.assert_called_once()
+        self.assertEqual(keeper.state, KeeperState.UNKNOWN)
+
+    def test_a_removed_device_ends_the_keeper(self):
+        for alive in (True, False):
+            with self.subTest(guardian_alive=alive):
+                self.setUp()
+                keeper = self.keeper(alive=alive)
+                keeper.tick()
+                self.pad.remove()
+                keeper.tick()
+                self.assertEqual((keeper.state, self.pad.releases), (KeeperState.REMOVED, 0))
+
+    def test_removal_during_a_turn_is_not_an_unverified_release(self):
+        keeper = self.keeper()
+
+        def vanish():
+            self.pad.remove()
+            raise OSError
+        with patch.object(self.pad, 'snapshot', side_effect=vanish):
+            keeper.tick()
+        self.assertEqual(keeper.state, KeeperState.REMOVED)
 
     def test_a_replaced_device_is_never_released(self):
         keeper = self.keeper()
