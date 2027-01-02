@@ -92,10 +92,19 @@ class EvdevDevice:
     def hand_over(self):
         os.close(self.node)
 
-    def close(self):
-        os.close(self.rival)
+    def forget(self):
+        """Count only leaks that happen after this point."""
+        self.seen -= self.leaks
+
+    def remove(self):
         fcntl.ioctl(self.uinput, 0x5502)
         os.close(self.uinput)
+        self.uinput = None
+
+    def close(self):
+        os.close(self.rival)
+        if self.uinput is not None:
+            self.remove()
 
 
 class EvdevPad(shared.SharedPad):
@@ -105,6 +114,17 @@ class EvdevPad(shared.SharedPad):
         super().__init__(node, Queue(node))
         self.contacts = BorrowedContactReader(2, lambda fd, request, arg, mutate=True:
                                               fcntl.ioctl(fd, request, arg, mutate))
+
+    @property
+    def present(self):
+        try:
+            self.contacts.read_current_slot(self.node)
+        except OSError as error:
+            return error.errno != errno.ENODEV
+        return True
+
+    def owns(self, client):
+        return super().owns(client) and self.present
 
     def read(self):
         self.reads += 1
@@ -129,7 +149,11 @@ class EvdevPad(shared.SharedPad):
     def release(self, _client, evidence):
         if not evidence.idle or not self.current(evidence):
             return False
-        fcntl.ioctl(self.node, EVIOCGRAB, 0)
+        try:
+            fcntl.ioctl(self.node, EVIOCGRAB, 0)
+        except OSError as error:
+            if error.errno != errno.EINVAL:  # This client holds no grab.
+                raise
         self.grabbed = False
         return True
 

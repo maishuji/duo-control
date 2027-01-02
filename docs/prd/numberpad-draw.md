@@ -69,7 +69,7 @@ If the guardian dies mid-stroke, no event may reach another consumer before a co
 
 ## J13c.7d — loss of both processes
 
-If the guardian and keeper die together, including from lack of memory, input must stay blocked until a restarted keeper sees a complete lift. Drawing must not start unless the service manager holds its copy of the pad. The [service tests](../../tests/draw_services_guest.py) check this with systemd in a disposable VM. A reviewed launcher, a real logout and the physical pad remain untested and block physical use.
+If the guardian and keeper die together, including from lack of memory, input must stay blocked until a restarted keeper sees a complete lift. Drawing must not start unless the service manager holds its copy of the pad. A frozen process must not block the pad without a time limit, and a forced stop must return it. Removing the pad must end the session without a restart loop. A release that cannot be confirmed must never be retried, even after a restart. A new session must be refused while the last one is still being recovered. The [service tests](../../tests/draw_services_guest.py) check this with systemd in a disposable VM. A reviewed launcher, a real logout and the physical pad remain untested and block physical use.
 
 ## J13d — launcher requirements
 

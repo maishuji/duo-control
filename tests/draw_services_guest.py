@@ -5,6 +5,7 @@ holds the grab while both processes are dead and hands it to the next keeper.
 These units are a test fixture, not an installable launcher.
 """
 from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import time
 import unittest
 
 from draw_evdev_guest import EvdevDevice, EvdevPad, require_guest
+from integrations.numberpad.controlled_driver import SliceRefused
 from integrations.numberpad.draw_guardian import Guardian, State
 from integrations.numberpad.draw_keeper import Keeper, KeeperState
 from test_numberpad_draw_keeper import DOWN, LIFT, MOVE, REPORT, wait_until
@@ -65,22 +67,104 @@ def stop_flag():
     return stopping
 
 
-def hold(node, pidfd, link=None):
-    """Keep one shared pad until the guardian reports release or a lift follows its death."""
-    pad = EvdevPad(node)
+class ServicePad(EvdevPad):
+    def release(self, client, evidence):
+        if (RUN / 'fail-release').exists():
+            raise OSError(errno.EIO, 'simulated release failure')
+        return super().release(client, evidence)
+
+
+def alive(last=[0.0]):
+    """Tell the manager that the event loop still turns."""
+    now = time.monotonic()
+    if now - last[0] >= 0.5:
+        last[0] = now
+        notify('WATCHDOG=1')
+
+
+def hold(node, pidfd, server, stopping, link, unverified):
+    """Keep one shared pad until it is released or removed. Return False to stop instead."""
+    pad = ServicePad(node)
     keeper = Keeper(pad, None, pidfd)
-    while keeper.state != KeeperState.RELEASED:
-        sources = [pad.queue] if keeper.may_read() else []
-        ready = select.select(sources + ([link] if link else []), [], [], 0.01)[0]
-        if pad.queue in ready:
-            keeper.discard(pad.read())
+    if unverified:  # An earlier keeper already gave up on this pad.
+        keeper.give_up()
+    while keeper.state not in (KeeperState.RELEASED, KeeperState.REMOVED):
+        alive()
+        sources = [server] + ([pad.queue] if keeper.may_read() else []) + ([link] if link else [])
+        ready = select.select(sources, [], [], 0.01)[0]
+        if server in ready:  # One pad, one session.
+            with server.accept()[0] as other:
+                try:
+                    other.send(b'B')
+                except OSError:
+                    pass
+        if link in ready:  # Before any release, which the guardian may rule out.
+            try:
+                message = link.recv(1)
+            except OSError:
+                message = b''
+            if message == b'R':
+                break
+            if message == b'U':
+                keeper.give_up()
+            link = None  # Only the pidfd proves guardian exit.
+        elif pad.queue in ready:
+            try:
+                keeper.discard(pad.read())
+            except (OSError, SliceRefused):
+                keeper.give_up()
         keeper.tick()
+        if keeper.state == KeeperState.UNKNOWN:
+            if not unverified:  # A restarted keeper must not try again.
+                unverified = True
+                with open('/dev/null', 'rb') as mark:
+                    notify('FDSTORE=1\nFDPOLL=0\nFDNAME=unverified', mark.fileno())
+                    barrier()
+            if stopping:  # Waiting longer cannot help. A full stop closes every copy.
+                return False
         backlog = keeper.state == KeeperState.DRAINING and not keeper.ready
         publish('keeper', 'BACKLOG' if backlog else keeper.state.name, pad.reads)
-        if link in ready:
-            if link.recv(1) == b'R':
-                break
-            link = None  # Only the pidfd proves guardian exit.
+    return True
+
+
+def clear(stored):
+    for name in ('pad', 'guardian', 'unverified'):
+        notify('FDSTOREREMOVE=1\nFDNAME=' + name)
+    for fd in stored.values():
+        os.close(fd)
+    stored.clear()
+    barrier()
+
+
+def arm(server, stored):
+    """Store one guardian's pad, then allow it to grab. Return its link, or None."""
+    link = server.accept()[0]
+    try:
+        link.settimeout(1)
+        _, fds, _, _ = socket.recv_fds(link, 1, 2)
+        if len(fds) != 2:
+            raise ConnectionError('guardian left before sending its pad')
+        # A leftover entry would take the pad's place and still pass the count.
+        require_stored(0)
+        stored.update(zip(('pad', 'guardian'), fds))
+        # Store the watch first: a stored pad must always come with it. A dead
+        # guardian must not make the manager drop its pidfd, a removed pad should.
+        for name, option in (('guardian', 'FDPOLL=0\n'), ('pad', '')):
+            notify('FDSTORE=1\n' + option + 'FDNAME=' + name, stored[name])
+            if (RUN / 'crash').exists():  # Die between the two entries.
+                (RUN / 'crash').unlink()
+                barrier()
+                os.kill(os.getpid(), signal.SIGKILL)
+        require_stored(2)
+        own = os.pidfd_open(os.getpid())
+        try:
+            socket.send_fds(link, [b'A'], [own])
+        finally:
+            os.close(own)
+        return link
+    except OSError:  # The guardian is gone. Without the answer it never grabbed.
+        link.close()
+        return None
 
 
 def keeper_service():
@@ -93,41 +177,22 @@ def keeper_service():
         server.bind(str(path))
         server.listen(1)
         notify('READY=1')
+        link = None
         while True:
-            link = None
-            if 'pad' not in stored:
-                publish('keeper', 'IDLE', 0)
-                while not select.select([server], [], [], 0.01)[0]:
-                    if stopping:
-                        return
-                link = server.accept()[0]
-                _, fds, _, _ = socket.recv_fds(link, 1, 2)
-                # A leftover entry would take the pad's place and still pass the count.
-                for name in ('pad', 'guardian'):
-                    notify('FDSTOREREMOVE=1\nFDNAME=' + name)
-                for fd in stored.values():
-                    os.close(fd)
-                require_stored(0)
-                stored = dict(zip(('pad', 'guardian'), fds))
-                # Store the watch first: a stored pad must always come with it.
-                # A dead guardian must not make the manager drop its pidfd.
-                for name in ('guardian', 'pad'):
-                    notify('FDSTORE=1\nFDPOLL=0\nFDNAME=' + name, stored[name])
-                    if (RUN / 'crash').exists():  # Die between the two entries.
-                        (RUN / 'crash').unlink()
-                        barrier()
-                        os.kill(os.getpid(), signal.SIGKILL)
-                require_stored(2)
-                own = os.pidfd_open(os.getpid())
-                socket.send_fds(link, [b'A'], [own])
-                os.close(own)
-            hold(stored['pad'], stored['guardian'], link)
-            for name in ('pad', 'guardian'):
-                notify('FDSTOREREMOVE=1\nFDNAME=' + name)
-                os.close(stored.pop(name))
-            barrier()
-            if link:
-                link.close()
+            if 'pad' in stored:
+                if not hold(stored['pad'], stored['guardian'], server, stopping, link, 'unverified' in stored):
+                    return
+                if link:
+                    link.close()
+            clear(stored)
+            publish('keeper', 'IDLE', 0)
+            while not select.select([server], [], [], 0.01)[0]:
+                alive()
+                if stopping:
+                    return
+            link = arm(server, stored)
+            if link is None:
+                clear(stored)
 
 
 def guardian_service():
@@ -135,33 +200,44 @@ def guardian_service():
     node = os.open((RUN / 'pad').read_text(), os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
         link.settimeout(5)
-        link.connect(str(RUN / 'keeper.sock'))
         own = os.pidfd_open(os.getpid())
-        socket.send_fds(link, [b'G'], [node, own])
+        try:
+            link.connect(str(RUN / 'keeper.sock'))
+            socket.send_fds(link, [b'G'], [node, own])
+            answer, fds, _, _ = socket.recv_fds(link, 1, 1)
+        except OSError:
+            answer = b''  # A busy keeper may close the link before reading.
         os.close(own)
-        armed, fds, _, _ = socket.recv_fds(link, 1, 1)
-        if armed != b'A':
-            raise SystemExit('keeper is not armed')
-        pad = EvdevPad(node)
+        if answer != b'A':
+            raise SystemExit('keeper is busy or not armed')
+        if (RUN / 'crash-guardian').exists():
+            os.kill(os.getpid(), signal.SIGKILL)  # Armed, but nothing is grabbed yet.
+        pad = ServicePad(node)
         owner = Guardian(pad, keeper_pidfd=fds[0])
         generation = owner.acquire()
         owner.ack(generation)
         publish('guardian', owner.state.name, 0)
         notify('READY=1')
         while owner.state not in (State.POINTER, State.UNKNOWN):
+            alive()
             if select.select([pad.queue], [], [], 0.01)[0]:
-                owner.route(pad.read())
+                try:
+                    owner.route(pad.read())
+                except OSError:
+                    owner.invalidate()
             if stopping:
                 owner.revoke()
             elif owner.state == State.DRAW:
                 owner.ack(generation)  # Stand in for a healthy policy process.
             owner.tick()
             publish('guardian', owner.state.name, pad.reads)
-        if owner.state == State.POINTER:
+        # Otherwise the keeper drains after this process exits.
+        message = b'R' if owner.state == State.POINTER else b'U' if owner.release_unverified else None
+        if message:
             try:
-                link.send(b'R')
+                link.send(message)
             except OSError:
-                pass  # The keeper was lost; nothing is grabbed any more.
+                pass  # The keeper was lost, and its replacement has no link.
 
 
 def systemctl(*args, check=True):
@@ -179,12 +255,12 @@ class ServiceTests(unittest.TestCase):
         self.connect()
         self.begin()
 
-    def begin(self):
+    def begin(self, events=4):
         systemctl('start', GUARDIAN)
         self.assertEqual(self.guard()[1], 'DRAW')
         self.assertEqual(wait_until(lambda: self.keep()[1:], ['STANDBY', 0]), ['STANDBY', 0])
         self.pad.emit(*DOWN)
-        self.assertEqual(wait_until(lambda: self.guard()[1:], ['DRAW', 4]), ['DRAW', 4])
+        self.assertEqual(wait_until(lambda: self.guard()[1:], ['DRAW', events]), ['DRAW', events])
 
     def clean(self):
         systemctl('stop', '--no-block', KEEPER, GUARDIAN)
@@ -192,7 +268,7 @@ class ServiceTests(unittest.TestCase):
         systemctl('stop', KEEPER, GUARDIAN)
         systemctl('reset-failed', check=False)
         self.pad.close()
-        for name in ('keeper', 'guardian'):
+        for name in ('keeper', 'guardian', 'crash', 'crash-guardian', 'fail-release'):
             (RUN / name).unlink(missing_ok=True)
 
     @staticmethod
@@ -214,8 +290,19 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.pad.grabbed)
         self.assertEqual(self.pad.leaks, 0)
 
-    def wait_keeper(self, old, state='DRAINING'):
-        self.assertEqual(wait_until(lambda: self.keep()[0] != old and self.keep()[1] == state, True, 5), True)
+    def wait_state(self, state, timeout=5):
+        self.assertEqual(wait_until(lambda: self.keep()[1], state, timeout), state)
+
+    def wait_inactive(self, unit, timeout=5):
+        active = lambda: systemctl('show', '-P', 'ActiveState', unit) in ('active', 'deactivating')
+        self.assertFalse(wait_until(active, False, timeout))
+
+    def refused(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            systemctl('start', GUARDIAN)
+
+    def wait_keeper(self, old, state='DRAINING', timeout=5):
+        self.assertEqual(wait_until(lambda: self.keep()[0] != old and self.keep()[1] == state, True, timeout), True)
         self.assert_blocked()
 
     def assert_returned(self):
@@ -355,6 +442,117 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.pad.grabbed)
         self.assertEqual(self.pad.leaks, 0)
 
+    def test_removed_pad_ends_the_session_once(self):
+        self.pad.remove()
+        self.wait_inactive(GUARDIAN)
+        self.wait_state('IDLE')
+        time.sleep(0.5)  # A crash loop would show here.
+        self.assertEqual(systemctl('show', '-P', 'NRestarts', KEEPER), '0')
+        self.assertEqual(systemctl('show', '-P', 'NFileDescriptorStore', KEEPER), '0')
+        self.doCleanups()
+        self.setUp()  # A new pad works.
+
+    def test_pad_removed_during_the_outage(self):
+        old = self.kill_both()
+        self.pad.remove()
+        self.assertTrue(wait_until(lambda: self.keep()[0] != old and self.keep()[1] == 'IDLE', True, 5))
+        time.sleep(0.5)
+        self.assertEqual(systemctl('show', '-P', 'NRestarts', KEEPER), '1')
+        self.assertEqual(systemctl('show', '-P', 'NFileDescriptorStore', KEEPER), '0')
+
+    def test_frozen_guardian_is_replaced_by_the_keeper(self):
+        os.kill(self.guard()[0], signal.SIGSTOP)
+        self.pad.emit(MOVE, REPORT)
+        self.wait_state('DRAINING', 8)
+        self.assertEqual(systemctl('show', '-P', 'Result', GUARDIAN), 'watchdog')
+        self.assert_blocked()
+        self.pad.emit(LIFT, REPORT)
+        self.assert_returned()
+
+    def test_frozen_keeper_is_restarted(self):
+        os.kill(self.guard()[0], signal.SIGKILL)
+        self.wait_state('DRAINING')
+        old = self.keep()[0]
+        os.kill(old, signal.SIGSTOP)
+        self.wait_keeper(old, timeout=8)
+        self.pad.emit(LIFT, REPORT)
+        self.assert_returned()
+
+    def test_forced_stop_returns_the_pad_with_a_finger_down(self):
+        started = time.monotonic()
+        # The slow order, as in a shutdown: the keeper waits for the guardian.
+        systemctl('stop', '--no-block', GUARDIAN, KEEPER)
+        time.sleep(2)
+        self.assert_blocked()
+        self.assertFalse(wait_until(lambda: self.pad.grabbed, False, 12))
+        elapsed = time.monotonic() - started
+        for unit in (GUARDIAN, KEEPER):
+            self.wait_inactive(unit)
+        self.assertEqual(self.pad.leaks, 0)
+        self.pad.emit(MOVE, REPORT)
+        self.assertEqual(self.pad.leaks, 2)
+        self.assertGreater(elapsed, 7)  # Both timeouts, one after the other.
+
+    def test_unverified_release_survives_a_keeper_restart(self):
+        (RUN / 'fail-release').touch()
+        os.kill(self.guard()[0], signal.SIGKILL)
+        self.wait_state('DRAINING')
+        self.pad.emit(LIFT, REPORT)
+        self.wait_state('UNKNOWN')
+        self.assert_blocked()
+        (RUN / 'fail-release').unlink()  # A retry would now succeed.
+        old = self.keep()[0]
+        os.kill(old, signal.SIGKILL)
+        self.wait_keeper(old, 'UNKNOWN')
+        self.pad.emit((3, 57, 9), REPORT, LIFT, REPORT)
+        time.sleep(0.2)
+        self.assertEqual(self.keep()[1:], ['UNKNOWN', 0])
+        self.assert_blocked()
+        self.refused()
+        systemctl('stop', KEEPER, GUARDIAN)  # A full stop is the way out.
+        self.assertFalse(self.pad.grabbed)
+        self.begin(2)
+
+    def test_unverified_guardian_release_is_not_retried(self):
+        (RUN / 'fail-release').touch()
+        self.pad.emit(LIFT, REPORT)
+        systemctl('stop', '--no-block', GUARDIAN)
+        self.wait_inactive(GUARDIAN)
+        self.wait_state('UNKNOWN')
+        (RUN / 'fail-release').unlink()
+        self.pad.emit((3, 57, 9), REPORT, LIFT, REPORT)
+        time.sleep(0.2)
+        self.assertEqual(self.keep()[1], 'UNKNOWN')
+        self.assert_blocked()
+
+    def test_new_request_is_refused_while_the_keeper_drains(self):
+        os.kill(self.guard()[0], signal.SIGKILL)
+        self.wait_state('DRAINING')
+        self.wait_inactive(GUARDIAN)
+        keeper, started = self.keep()[0], time.monotonic()
+        self.refused()
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(self.keep()[:2], [keeper, 'DRAINING'])
+        self.assert_blocked()
+        self.pad.emit(LIFT, REPORT)
+        self.assert_returned()
+        self.pad.emit(LIFT, REPORT)
+        self.pad.forget()
+        self.begin(2)  # The kernel drops coordinates that did not change.
+
+    def test_guardian_dies_before_it_grabs(self):
+        self.doCleanups()
+        self.connect()
+        (RUN / 'crash-guardian').touch()
+        self.refused()
+        (RUN / 'crash-guardian').unlink()
+        self.assertFalse(self.pad.grabbed)
+        self.wait_state('DRAINING')
+        self.pad.emit((3, 57, 9), REPORT, LIFT, REPORT)  # Nothing was held back.
+        self.wait_state('IDLE')
+        self.pad.forget()
+        self.begin()
+
     def test_services_are_outside_the_requesting_session(self):
         groups = {Path('/proc', str(pid), 'cgroup').read_text().strip()
                   for pid in (self.guard()[0], self.keep()[0])}
@@ -369,9 +567,11 @@ StartLimitIntervalSec=0
 Type=notify
 ExecStart=/usr/bin/python3 -B tests/draw_services_guest.py keeper
 Restart=always
-RestartSec=0
-FileDescriptorStoreMax=2
-TimeoutStopSec=30
+RestartSec=100ms
+FileDescriptorStoreMax=3
+WatchdogSec=5
+WatchdogSignal=SIGKILL
+TimeoutStopSec=5
 ''',
     GUARDIAN: '''[Unit]
 DefaultDependencies=no
@@ -380,7 +580,10 @@ After=duo-keeper.service
 [Service]
 Type=notify
 ExecStart=/usr/bin/python3 -B tests/draw_services_guest.py guardian
-TimeoutStopSec=10
+TimeoutStartSec=10
+WatchdogSec=3
+WatchdogSignal=SIGKILL
+TimeoutStopSec=3
 ''',
     'duo-test.service': '''[Unit]
 DefaultDependencies=no
@@ -418,5 +621,5 @@ if __name__ == '__main__':
     else:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceTests)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
-        passed = result.wasSuccessful() and result.testsRun == 11 and not result.skipped
+        passed = result.wasSuccessful() and result.testsRun == 20 and not result.skipped
         print('DUO-EVDEV-RESULT', 'PASS' if passed else 'FAIL', result.testsRun, flush=True)
